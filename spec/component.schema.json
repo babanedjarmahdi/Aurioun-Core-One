@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Aurioun component manifest",
+  "type": "object",
+  "required": [
+    "id", "version", "kind", "protocol", "entrypoint", "capabilities", "dependencies",
+    "runtime", "hardware", "memory", "execution_modes", "compatibility", "health", "errors"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,62}$"},
+    "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+    "kind": {
+      "enum": [
+        "expert", "tool", "language-model", "inference-engine", "knowledge-provider",
+        "memory-provider", "training-backend", "execution-provider", "core-module"
+      ]
+    },
+    "description": {"type": "string"},
+    "protocol": {"const": 1},
+    "entrypoint": {
+      "type": "object",
+      "required": ["command", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "command": {"type": "string", "description": "Executable name or ${runtime} placeholder"},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "description", "input_schema", "output_schema"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]+$"},
+          "description": {"type": "string"},
+          "languages": {"type": "array", "items": {"type": "string"}},
+          "input_schema": {"type": "object"},
+          "output_schema": {"type": "object"}
+        }
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "required": ["components", "packages"],
+      "additionalProperties": false,
+      "properties": {
+        "components": {"type": "array", "items": {"type": "string"}},
+        "packages": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": ["language", "requires"],
+      "additionalProperties": false,
+      "properties": {
+        "language": {"type": "string"},
+        "requires": {"type": "string", "description": "e.g. python>=3.10, node>=18, native"}
+      }
+    },
+    "hardware": {
+      "type": "object",
+      "required": ["cpu_features", "gpu"],
+      "additionalProperties": false,
+      "properties": {
+        "arch": {"type": "array", "items": {"type": "string"}},
+        "cpu_features": {"type": "array", "items": {"type": "string"}, "description": "Features that MUST be present, e.g. sse4.1"},
+        "gpu": {"enum": ["none", "optional", "required"]}
+      }
+    },
+    "memory": {
+      "type": "object",
+      "required": ["idle_mb", "loaded_mb"],
+      "additionalProperties": false,
+      "properties": {
+        "idle_mb": {"type": "number"},
+        "loaded_mb": {"type": "number"},
+        "measured": {"type": "boolean", "description": "true only if the numbers come from a benchmark run"}
+      }
+    },
+    "execution_modes": {"type": "array", "minItems": 1, "items": {"enum": ["process", "in-process", "remote"]}},
+    "concurrency": {"type": "integer", "minimum": 1},
+    "compatibility": {
+      "type": "object",
+      "required": ["core", "os"],
+      "additionalProperties": false,
+      "properties": {
+        "core": {"type": "string", "description": "Supported Core versions, e.g. >=0.1"},
+        "os": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "health": {
+      "type": "object",
+      "required": ["startup_timeout_ms", "invoke_timeout_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "startup_timeout_ms": {"type": "integer"},
+        "invoke_timeout_ms": {"type": "integer"},
+        "idle_unload_s": {"type": "integer"}
+      }
+    },
+    "errors": {
+      "type": "object",
+      "required": ["on_crash", "max_restarts"],
+      "additionalProperties": false,
+      "properties": {
+        "on_crash": {"enum": ["restart", "disable"]},
+        "max_restarts": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

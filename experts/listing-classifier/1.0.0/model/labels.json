@@ -1,0 +1,36 @@
+{
+  "model_version": "terraflow-mlm-0.2.0-20261116-194552",
+  "tasks": {
+    "property_type": [
+      "أرض",
+      "شقة",
+      "فيلا",
+      "كراج",
+      "كركاس",
+      "محل تجاري",
+      "مزرعة",
+      "منزل"
+    ],
+    "status": [
+      "متوفر",
+      "للإيجار",
+      "مبادلة"
+    ],
+    "deed_type": [
+      "acte_notarie",
+      "livret_foncier",
+      "certificat_possession",
+      "decision_attribution",
+      "acte_sous_seing_prive",
+      "papier_timbre",
+      "non_specifie"
+    ]
+  },
+  "temperatures": {
+    "property_type": 1.2109,
+    "status": 1.3089,
+    "deed_type": 1.0518
+  },
+  "abstain_threshold": 0.6126,
+  "feature_dim": 4516
+}

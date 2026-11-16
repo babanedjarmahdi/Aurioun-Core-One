@@ -1,0 +1,49 @@
+{
+  "id": "listing-classifier",
+  "version": "1.0.0",
+  "kind": "expert",
+  "description": "Classifies Arabic / Darija / French real-estate listing text: property type, status, deed type (TF-IDF + wide & deep network, ONNX INT8).",
+  "protocol": 1,
+  "entrypoint": {"command": "${python}", "args": ["server.py"], "env": {"AURIOUN_PRECISION": "int8", "AURIOUN_THREADS": "1"}},
+  "capabilities": [
+    {
+      "name": "listing.classify",
+      "description": "Classify listing texts. Returns one prediction per input text, in order.",
+      "languages": ["ar", "fr"],
+      "input_schema": {
+        "type": "object",
+        "required": ["texts"],
+        "properties": {"texts": {"type": "array", "maxItems": 256, "items": {"type": "string"}}}
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["predictions"],
+        "properties": {
+          "predictions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["property_type", "status", "deed_type", "abstain"],
+              "properties": {
+                "property_type": {"type": "object", "required": ["label", "confidence"]},
+                "status": {"type": "object", "required": ["label", "confidence"]},
+                "deed_type": {"type": "object", "required": ["label", "confidence"]},
+                "abstain": {"type": "boolean"}
+              }
+            }
+          },
+          "model_version": {"type": "string"}
+        }
+      }
+    }
+  ],
+  "dependencies": {"components": [], "packages": ["numpy", "scipy", "scikit-learn", "joblib", "onnxruntime"]},
+  "runtime": {"language": "python", "requires": "python>=3.10"},
+  "hardware": {"arch": ["x86_64"], "cpu_features": ["sse4.1"], "gpu": "none"},
+  "memory": {"idle_mb": 15, "loaded_mb": 140, "measured": true},
+  "execution_modes": ["process"],
+  "concurrency": 1,
+  "compatibility": {"core": ">=0.1", "os": ["windows", "linux"]},
+  "health": {"startup_timeout_ms": 10000, "invoke_timeout_ms": 30000, "idle_unload_s": 300},
+  "errors": {"on_crash": "restart", "max_restarts": 3}
+}

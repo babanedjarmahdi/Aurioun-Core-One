@@ -1,0 +1,21 @@
+{
+    "label":  "this-machine",
+    "when_utc":  "2026-11-16T23:00:42Z",
+    "cpu_name":  "12th Gen Intel(R) Core(TM) i5-12400F",
+    "physical_cores":  6,
+    "logical_processors":  12,
+    "max_clock_mhz":  2500,
+    "ram_total_mb":  16237,
+    "ram_free_mb":  3649,
+    "os":  "Microsoft Windows 11 Pro 10.0.26200",
+    "cpu_features":  {
+                         "sse2":  true,
+                         "sse3":  true,
+                         "ssse3":  true,
+                         "sse4.1":  true,
+                         "sse4.2":  true,
+                         "avx":  true,
+                         "avx2":  true,
+                         "avx512f":  false
+                     }
+}

@@ -1,0 +1,5 @@
+.venv-experts/
+__pycache__/
+*.pyc
+node_modules/
+*.log
