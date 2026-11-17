@@ -1,6 +1,6 @@
 # Management and capability API
 
-`aurioun serve [--port N]` serves HTTP/1.1 + JSON on **127.0.0.1 only** (no
+`aurioun serve [--port N]` serves the web console at `/` and HTTP/1.1 + JSON on **127.0.0.1 only** (no
 authentication). On start it prints one line:
 `{"listening": "http://127.0.0.1:PORT", "pid": N}`. Errors are
 `{"error": {"code", "message"}}` with a matching HTTP status. The CLI calls the same
@@ -49,3 +49,5 @@ Example `/v1/ask` response (trimmed):
   "timing_ms": {"understand": 0.09, "total": 1.9}
 }
 ```
+
+Caller checks (no authentication, so these stop other websites): Host must be 127.0.0.1 / localhost / [::1] on this port; a browser Origin must be this server; POST must be `Content-Type: application/json`. Violations get 403.

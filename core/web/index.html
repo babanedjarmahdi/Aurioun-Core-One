@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aurioun Core One</title>
+<style>
+/* TerraFlow "Ink & Brass" tokens (TerraFlow-CRM apps/web/src/tokens.css), trimmed to what
+   this console uses. No web fonts are fetched: the console works offline and makes no
+   third-party requests; IBM Plex Sans Arabic is used when installed. */
+:root {
+  color-scheme: light;
+  --background: #f5f4f0; --surface: #ffffff; --surface-muted: #f1efea; --surface-subtle: #f7f6f2; --surface-sunken: #ebe9e3;
+  --border: #e4e1da; --border-subtle: #eeece6; --border-strong: #d2cec5;
+  --text: #17191e; --text-secondary: #5a5e68; --text-muted: #6b6f79; --text-tertiary: #9a9da5;
+  --accent: #1f3a5f; --accent-hover: #162b47; --accent-subtle: rgba(31,58,95,.08); --accent-contrast: #fff;
+  --brand: #a07a3c; --brand-subtle: rgba(160,122,60,.12);
+  --success: #1f7a4d; --success-subtle: #edf6f0; --success-border: #c6e3d1;
+  --warning: #a8670f; --warning-subtle: #fbf3e4; --warning-border: #efd7a8;
+  --danger: #b4372a; --danger-subtle: #fbeeec; --danger-border: #efc6c0;
+  --info: #2c6aa8; --info-subtle: #ecf3fa; --info-border: #c3d8ee;
+  --icon: #747883;
+  --radius-sm: 6px; --radius-input: 8px; --radius-card: 12px; --radius-modal: 16px; --radius-pill: 9999px;
+  --elevation-card: 0 1px 2px rgba(23,25,30,.04), 0 2px 8px -2px rgba(23,25,30,.05);
+  --focus-ring: 0 0 0 3px rgba(31,58,95,.18);
+  --text-xs: 12px; --text-sm: 13px; --text-base: 14px; --text-md: 16px; --text-lg: 20px; --text-xl: 24px;
+  --font: 'IBM Plex Sans Arabic', 'Segoe UI', 'Noto Sans Arabic', Tahoma, sans-serif;
+  --mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  --sidebar: 248px; --topbar: 56px;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #0d0e11; --surface: #14161a; --surface-muted: #1b1d22; --surface-subtle: #181a1e; --surface-sunken: #101114;
+  --border: rgba(255,255,255,.08); --border-subtle: rgba(255,255,255,.05); --border-strong: rgba(255,255,255,.15);
+  --text: #ececee; --text-secondary: #a3a6ae; --text-muted: #868a93; --text-tertiary: #6c7079;
+  --accent: #44699f; --accent-hover: #5579ad; --accent-subtle: rgba(68,105,159,.16);
+  --brand: #c9a265; --brand-subtle: rgba(201,162,101,.14);
+  --success: #4fae7d; --success-subtle: rgba(79,174,125,.12); --success-border: rgba(79,174,125,.3);
+  --warning: #d69a3c; --warning-subtle: rgba(214,154,60,.12); --warning-border: rgba(214,154,60,.3);
+  --danger: #e0705f; --danger-subtle: rgba(224,112,95,.12); --danger-border: rgba(224,112,95,.3);
+  --info: #6aa0d8; --info-subtle: rgba(106,160,216,.12); --info-border: rgba(106,160,216,.3);
+  --icon: #8b8f98;
+  --elevation-card: 0 1px 2px rgba(0,0,0,.3);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--background); color: var(--text); font: 400 var(--text-base)/1.6 var(--font); }
+button, input, select, textarea { font: inherit; color: inherit; }
+.shell { display: grid; grid-template-columns: var(--sidebar) 1fr; grid-template-rows: var(--topbar) 1fr; height: 100vh; }
+[dir="ltr"] .shell { grid-template-columns: var(--sidebar) 1fr; }
+
+/* Sidebar (start side: right in Arabic, left in English) */
+.sidebar { grid-row: 1 / 3; background: var(--surface); border-inline-end: 1px solid var(--border); display: flex; flex-direction: column; }
+.brand { height: var(--topbar); display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.brand svg { height: 22px; width: auto; color: var(--text); }
+.nav { padding: 12px 8px; flex: 1; overflow-y: auto; }
+.nav-label { font-size: var(--text-xs); color: var(--text-muted); padding: 12px 12px 6px; }
+.nav a { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 12px; border-radius: var(--radius-input);
+  color: var(--text-secondary); text-decoration: none; position: relative; font-size: var(--text-base); }
+.nav a svg { width: 18px; height: 18px; stroke: var(--icon); flex: none; }
+.nav a:hover { background: var(--surface-subtle); color: var(--text); }
+.nav a.active { background: var(--brand-subtle); color: var(--text); font-weight: 500; }
+.nav a.active svg { stroke: var(--brand); }
+.nav a.active::before { content: ""; position: absolute; inset-inline-start: -8px; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: var(--brand); }
+.sidebar-foot { padding: 12px 16px; border-top: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
+
+/* Top bar */
+.topbar { grid-column: 2; height: var(--topbar); display: flex; align-items: center; gap: 12px; padding: 0 24px;
+  background: var(--surface); border-bottom: 1px solid var(--border); }
+.crumbs { font-size: var(--text-md); color: var(--text-secondary); }
+.crumbs b { color: var(--text); font-weight: 500; }
+.spacer { flex: 1; }
+.conn { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--text-secondary); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-tertiary); }
+.dot.ok { background: var(--success); } .dot.bad { background: var(--danger); }
+.icon-btn { width: 34px; height: 34px; display: inline-grid; place-items: center; border: 1px solid var(--border); border-radius: var(--radius-input);
+  background: var(--surface); cursor: pointer; }
+.icon-btn:hover { background: var(--surface-subtle); }
+.icon-btn svg { width: 16px; height: 16px; stroke: var(--icon); }
+.lang { height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-input); background: var(--surface); cursor: pointer; font-size: var(--text-sm); }
+
+main { grid-column: 2; overflow-y: auto; padding: 24px; }
+.page-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
+h1 { font-size: var(--text-xl); font-weight: 600; margin: 0; }
+h2 { font-size: var(--text-md); font-weight: 600; margin: 0 0 12px; }
+.sub { color: var(--text-muted); font-size: var(--text-sm); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--elevation-card); padding: 16px; margin-bottom: 16px; }
+.grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom: 16px; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px 16px; }
+.stat .k { font-size: var(--text-xs); color: var(--text-muted); }
+.stat .v { font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.btn { height: 36px; padding: 0 14px; border-radius: var(--radius-input); border: 1px solid var(--border-strong); background: var(--surface);
+  cursor: pointer; font-size: var(--text-sm); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+.btn:hover { background: var(--surface-subtle); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn.danger { color: var(--danger); border-color: var(--danger-border); }
+.btn.sm { height: 28px; padding: 0 10px; font-size: var(--text-xs); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .nav a:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+input[type=text], select, textarea { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-input); padding: 7px 10px; }
+textarea { width: 100%; resize: vertical; min-height: 84px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+th { text-align: start; font-weight: 500; color: var(--text-secondary); background: var(--surface-muted); padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 9px 12px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; line-height: 1.4; }
+tr:last-child td { border-bottom: 0; }
+.table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); overflow: auto; margin-bottom: 16px; }
+.mono { font-family: var(--mono); font-size: var(--text-xs); }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--text-muted); }
+
+.pill { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 500;
+  border: 1px solid var(--border); background: var(--surface-muted); color: var(--text-secondary); white-space: nowrap; }
+.pill.ok { background: var(--success-subtle); border-color: var(--success-border); color: var(--success); }
+.pill.warn { background: var(--warning-subtle); border-color: var(--warning-border); color: var(--warning); }
+.pill.bad { background: var(--danger-subtle); border-color: var(--danger-border); color: var(--danger); }
+.pill.info { background: var(--info-subtle); border-color: var(--info-border); color: var(--info); }
+
+.notice { border-radius: var(--radius-input); padding: 10px 12px; font-size: var(--text-sm); margin-bottom: 12px; border: 1px solid; }
+.notice.warn { background: var(--warning-subtle); border-color: var(--warning-border); color: var(--warning); }
+.notice.bad { background: var(--danger-subtle); border-color: var(--danger-border); color: var(--danger); }
+.notice.info { background: var(--info-subtle); border-color: var(--info-border); color: var(--info); }
+.empty { text-align: center; color: var(--text-muted); padding: 32px 16px; }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: var(--text-sm); }
+pre { background: var(--surface-sunken); border-radius: var(--radius-input); padding: 12px; overflow: auto; max-height: 360px; direction: ltr; text-align: left; }
+.conflict td { background: var(--warning-subtle); }
+.result-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.q { font-weight: 500; }
+.id-cell { min-width: 220px; max-width: 320px; }
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.nowrap { flex-wrap: nowrap; white-space: nowrap; }
+.ltr { direction: ltr; unicode-bidi: isolate; display: inline-block; }
+.hint { font-size: var(--text-xs); color: var(--text-muted); margin-top: 6px; }
+.toast { position: fixed; inset-block-end: 20px; inset-inline-start: 50%; transform: translateX(50%); background: var(--text); color: var(--background);
+  padding: 8px 14px; border-radius: var(--radius-input); font-size: var(--text-sm); opacity: 0; transition: opacity .14s; pointer-events: none; }
+[dir="ltr"] .toast { transform: translateX(-50%); }
+.toast.show { opacity: 1; }
+@media (max-width: 900px) {
+  .shell { grid-template-columns: 1fr; }
+  .sidebar { display: none; }
+  .topbar, main { grid-column: 1; }
+  .mobile-nav { display: flex !important; }
+}
+.mobile-nav { display: none; gap: 6px; overflow-x: auto; padding-bottom: 12px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand" aria-label="Aurioun">
+      <!-- Aurioun wordmark (from TerraFlow-CRM/aurioun_logo.svg); letters follow the text colour -->
+      <svg viewBox="40 95 1120 230" role="img" aria-label="Aurioun">
+        <g fill="currentColor">
+          <path fill-rule="evenodd" d="M170,110 L280,310 L242,310 L217,264 L123,264 L98,310 L60,310 Z M170,175 L204,238 L136,238 Z"/>
+          <path d="M305,195 L337,195 L337,267 A24,24 0 0,0 361,291 L389,291 A24,24 0 0,0 413,267 L413,195 L445,195 L445,267 A56,56 0 0,1 389,310 L361,310 A56,56 0 0,1 305,267 Z"/>
+          <path d="M470,195 L502,195 L502,217 A45,45 0 0,1 545,195 L568,195 L568,227 L545,227 A22,22 0 0,0 502,249 L502,310 L470,310 Z"/>
+          <rect x="592" y="195" width="32" height="115" rx="3"/>
+          <path fill-rule="evenodd" d="M672,195 L744,195 A56,56 0 0,1 800,251 L800,254 A56,56 0 0,1 744,310 L672,310 A56,56 0 0,1 616,254 L616,251 A56,56 0 0,1 672,195 Z M672,225 A26,26 0 0,0 646,251 L646,254 A26,26 0 0,0 672,280 L744,280 A26,26 0 0,0 770,254 L770,251 A26,26 0 0,0 744,225 Z"/>
+          <path d="M825,195 L857,195 L857,267 A24,24 0 0,0 881,291 L909,291 A24,24 0 0,0 933,267 L933,195 L965,195 L965,267 A56,56 0 0,1 909,310 L881,310 A56,56 0 0,1 825,267 Z"/>
+          <path d="M990,310 L990,195 L1022,195 L1022,217 A56,56 0 0,1 1076,195 L1084,195 A56,56 0 0,1 1140,251 L1140,310 L1108,310 L1108,251 A24,24 0 0,0 1084,227 L1076,227 A24,24 0 0,0 1022,251 L1022,310 Z"/>
+        </g>
+        <path d="M608,105 Q608,145 646,145 Q608,145 608,185 Q608,145 570,145 Q608,145 608,105 Z" fill="var(--brand)"/>
+      </svg>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot"><div data-t="tagline"></div><div id="ver" class="num"></div></div>
+  </aside>
+  <header class="topbar">
+    <div class="crumbs">Aurioun Core One <span class="muted">/</span> <b id="crumb"></b></div>
+    <div class="spacer"></div>
+    <span class="conn"><span class="dot" id="conn-dot"></span><span id="conn-text"></span></span>
+    <button class="lang" id="lang-btn" type="button"></button>
+    <button class="icon-btn" id="theme-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
+  </header>
+  <main>
+    <div class="mobile-nav" id="mobile-nav"></div>
+    <div id="page"></div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+// ---------------------------------------------------------------- text (ar / en)
+const T = {
+  ar: {
+    tagline: 'نواة ذكاء محلية تعمل على المعالج', sec_work: 'العمل', sec_system: 'النظام',
+    ask: 'الطلبات', experts: 'الخبراء', memory: 'الذاكرة', system: 'حالة النظام',
+    online: 'متصل', offline: 'غير متصل', theme: 'تبديل المظهر',
+    ask_title: 'الطلبات', ask_sub: 'إعلان عقاري، عملية حسابية، أو ملاحظة للذاكرة',
+    ask_ph: 'مثال: شقة F3 للكراء 80m2 عقد موثق — أو: احسب (1250 × 3) / 4',
+    send: 'إرسال', examples: 'أمثلة', no_requests: 'لا توجد طلبات بعد في هذه الجلسة.',
+    field: 'الحقل', value: 'القيمة', sources: 'المصادر', expert: 'الخبير', version: 'الإصدار', result: 'النتيجة', latency: 'الزمن',
+    raw: 'الاستجابة الكاملة (JSON)', conflict_note: 'الخبراء مختلفون في الحقول المظللة؛ لم يتم اختيار أي قيمة.',
+    uncertain_note: 'ثقة منخفضة: تعامل مع هذه الإجابة بحذر.', partial_note: 'أجاب بعض الخبراء فقط.',
+    abstain_note: 'لم تستطع النواة الإجابة. هي ليست نموذج لغة عاماً؛ تعالج الإعلانات العقارية والحسابات والذاكرة.',
+    st_ok: 'تم', st_partial: 'جزئي', st_conflict: 'تعارض', st_uncertain: 'غير مؤكد', st_abstained: 'امتناع', st_error: 'خطأ',
+    f_property_type: 'نوع العقار', f_status: 'الحالة', f_deed_type: 'نوع العقد', f_area_m2: 'المساحة (م²)', f_price_in_million: 'السعر (مليون)',
+    f_price_per_meter: 'سعر المتر', f_phone: 'الهاتف', f_location: 'الموقع',
+    calc_result: 'النتيجة', saved: 'حُفظت في الذاكرة.', from_memory: 'من الذاكرة',
+    experts_title: 'الخبراء', experts_sub: 'المكونات المثبتة وإصداراتها', id: 'المعرّف', active: 'النشط', versions: 'الإصدارات',
+    runtime: 'البيئة', capabilities: 'القدرات', mem_decl: 'الذاكرة المعلنة', state: 'الحالة', actions: 'الإجراءات',
+    usable: 'جاهز', not_usable: 'غير جاهز', disabled: 'معطّل', enable: 'تفعيل', disable: 'تعطيل', activate: 'تنشيط', rollback: 'تراجع',
+    load: 'تحميل', unload: 'إيقاف', remove: 'حذف إصدار', install: 'تثبيت إصدار من مجلد', install_ph: 'مسار المجلد الذي يحتوي component.json',
+    install_btn: 'تثبيت', activate_now: 'تنشيطه مباشرة', confirm_remove: 'حذف الإصدار {v} من {id} نهائياً من القرص؟',
+    measured: 'مقيسة', declared: 'معلنة', problems: 'مشاكل',
+    memory_title: 'الذاكرة', memory_sub: 'ملاحظات محفوظة محلياً، بحث بالكلمات', add_note: 'إضافة ملاحظة', note_ph: 'نص الملاحظة',
+    save: 'حفظ', search: 'بحث', search_ph: 'كلمات البحث', no_hits: 'لا توجد ملاحظات مطابقة.', score: 'الدرجة', created: 'التاريخ', text: 'النص',
+    system_title: 'حالة النظام', system_sub: 'يتم التحديث كل 5 ثوانٍ', core_mem: 'ذاكرة النواة', total_mem: 'الذاكرة الإجمالية',
+    budget: 'ميزانية الذاكرة', evictions: 'عمليات الإخلاء', uptime: 'مدة التشغيل', running: 'يعمل', stopped: 'متوقف',
+    tree_mem: 'ذاكرة الشجرة', calls: 'الاستدعاءات', failures: 'الإخفاقات', circuit: 'الدائرة', open: 'مفتوحة', closed: 'مغلقة',
+    hardware: 'العتاد', cpu_features: 'تعليمات المعالج', cpus: 'أنوية منطقية', ram: 'الذاكرة العشوائية', diagnose: 'فحص كل الخبراء',
+    healthy: 'سليم', unhealthy: 'غير سليم', no_components_run: 'لم يتم تشغيل أي خبير بعد.', s: 'ث', mb: 'م.ب',
+    error: 'خطأ', done: 'تم',
+  },
+  en: {
+    tagline: 'Local, CPU-first intelligence core', sec_work: 'Work', sec_system: 'System',
+    ask: 'Requests', experts: 'Experts', memory: 'Memory', system: 'System status',
+    online: 'Online', offline: 'Offline', theme: 'Toggle theme',
+    ask_title: 'Requests', ask_sub: 'A real-estate listing, a calculation, or a note to remember',
+    ask_ph: 'e.g. Appartement F3 à louer 80m2 acte notarié — or: calculate (1250 * 3) / 4',
+    send: 'Send', examples: 'Examples', no_requests: 'No requests yet in this session.',
+    field: 'Field', value: 'Value', sources: 'Sources', expert: 'Expert', version: 'Version', result: 'Result', latency: 'Latency',
+    raw: 'Full response (JSON)', conflict_note: 'The Experts disagree on the highlighted fields; no value was chosen.',
+    uncertain_note: 'Low confidence: treat this answer with care.', partial_note: 'Only some Experts answered.',
+    abstain_note: 'The Core could not answer. It is not a general language model; it handles listings, calculations and memory.',
+    st_ok: 'ok', st_partial: 'partial', st_conflict: 'conflict', st_uncertain: 'uncertain', st_abstained: 'abstained', st_error: 'error',
+    f_property_type: 'Property type', f_status: 'Status', f_deed_type: 'Deed type', f_area_m2: 'Area (m²)', f_price_in_million: 'Price (million)',
+    f_price_per_meter: 'Price per m²', f_phone: 'Phone', f_location: 'Location',
+    calc_result: 'Result', saved: 'Saved to memory.', from_memory: 'From memory',
+    experts_title: 'Experts', experts_sub: 'Installed components and their versions', id: 'ID', active: 'Active', versions: 'Versions',
+    runtime: 'Runtime', capabilities: 'Capabilities', mem_decl: 'Declared memory', state: 'State', actions: 'Actions',
+    usable: 'Ready', not_usable: 'Not ready', disabled: 'Disabled', enable: 'Enable', disable: 'Disable', activate: 'Activate', rollback: 'Roll back',
+    load: 'Load', unload: 'Stop', remove: 'Remove version', install: 'Install a version from a folder', install_ph: 'Path of the folder that contains component.json',
+    install_btn: 'Install', activate_now: 'Activate immediately', confirm_remove: 'Permanently delete version {v} of {id} from disk?',
+    measured: 'measured', declared: 'declared', problems: 'Problems',
+    memory_title: 'Memory', memory_sub: 'Notes stored locally, keyword search', add_note: 'Add a note', note_ph: 'Note text',
+    save: 'Save', search: 'Search', search_ph: 'Search words', no_hits: 'No matching notes.', score: 'Score', created: 'Date', text: 'Text',
+    system_title: 'System status', system_sub: 'Refreshes every 5 seconds', core_mem: 'Core memory', total_mem: 'Total memory',
+    budget: 'Memory budget', evictions: 'Evictions', uptime: 'Uptime', running: 'Running', stopped: 'Stopped',
+    tree_mem: 'Process-tree memory', calls: 'Calls', failures: 'Failures', circuit: 'Circuit', open: 'open', closed: 'closed',
+    hardware: 'Hardware', cpu_features: 'CPU instruction sets', cpus: 'Logical CPUs', ram: 'RAM', diagnose: 'Health-check all Experts',
+    healthy: 'healthy', unhealthy: 'unhealthy', no_components_run: 'No Expert has been started yet.', s: 's', mb: 'MB',
+    error: 'Error', done: 'Done',
+  },
+};
+const EXAMPLES = ['شقة F3 للكراء 80m2 عقد موثق هاتف 0770123456', 'Appartement F3 à louer centre ville 80m2 acte notarié',
+  'فيلا للبيع 240 متر مربع دفتر عقاري طالب 3 مليار', 'احسب (1250 × 3) / 4', 'help'];
+
+let lang = localStorage.getItem('aurioun.lang') || 'ar';
+const t = (k, vars) => { let s = (T[lang] && T[lang][k]) || T.en[k] || k; for (const [a, b] of Object.entries(vars || {})) s = s.replace(`{${a}}`, b); return s; };
+
+// ---------------------------------------------------------------- tiny DOM helper (text only: never innerHTML with data)
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+const ICONS = {
+  ask: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  experts: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  memory: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M8 7h8M8 11h6"/>',
+  system: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+};
+function icon(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('fill', 'none'); s.setAttribute('stroke-width', '1.75');
+  s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
+  s.innerHTML = ICONS[name]; // static markup above, never data
+  return s;
+}
+function toast(msg) { const el = document.getElementById('toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2400); }
+
+// ---------------------------------------------------------------- API
+async function api(method, path, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((data.error && (data.error.message || data.error.code)) || `HTTP ${r.status}`);
+  return data;
+}
+async function act(fn, okMsg) { try { const r = await fn(); toast(okMsg || t('done')); return r; } catch (e) { toast(`${t('error')}: ${e.message}`); throw e; } }
+
+// ---------------------------------------------------------------- shell
+const PAGES = [['ask', 'sec_work'], ['experts', 'sec_work'], ['memory', 'sec_work'], ['system', 'sec_system']];
+let current = (location.hash || '#ask').slice(1); if (!PAGES.some(p => p[0] === current)) current = 'ask';
+let timer = null;
+
+function renderShell() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
+  document.getElementById('lang-btn').textContent = lang === 'ar' ? 'English' : 'العربية';
+  document.getElementById('theme-btn').setAttribute('aria-label', t('theme'));
+  document.getElementById('theme-btn').title = t('theme');
+  const nav = document.getElementById('nav'); nav.replaceChildren();
+  const mob = document.getElementById('mobile-nav'); mob.replaceChildren();
+  let section = null;
+  for (const [id, sec] of PAGES) {
+    if (sec !== section) { nav.append(h('div', { class: 'nav-label' }, t(sec))); section = sec; }
+    nav.append(h('a', { href: `#${id}`, class: id === current ? 'active' : null, 'aria-current': id === current ? 'page' : null }, icon(id), t(id)));
+    mob.append(h('a', { href: `#${id}`, class: 'btn sm' + (id === current ? ' primary' : '') }, t(id)));
+  }
+  document.getElementById('crumb').textContent = t(current);
+  document.title = `${t(current)} · Aurioun Core One`;
+}
+
+async function checkConnection() {
+  const dot = document.getElementById('conn-dot'), txt = document.getElementById('conn-text');
+  try { const r = await api('GET', '/v1/health'); dot.className = 'dot ok'; txt.textContent = t('online'); document.getElementById('ver').textContent = `v${r.core_version}`; }
+  catch { dot.className = 'dot bad'; txt.textContent = t('offline'); }
+}
+
+function show(page) {
+  current = page; clearInterval(timer); timer = null;
+  renderShell();
+  const root = document.getElementById('page'); root.replaceChildren();
+  ({ ask: pageAsk, experts: pageExperts, memory: pageMemory, system: pageSystem })[page](root);
+}
+
+function head(titleKey, subKey, ...extra) { return h('div', { class: 'page-head' }, h('h1', {}, t(titleKey)), h('span', { class: 'sub' }, t(subKey)), h('div', { class: 'spacer' }), ...extra); }
+const STATUS_CLASS = { ok: 'ok', partial: 'warn', conflict: 'warn', uncertain: 'warn', abstained: 'info', error: 'bad' };
+const statusPill = s => h('span', { class: `pill ${STATUS_CLASS[s] || ''}` }, t(`st_${s}`) || s);
+const fmt = v => v == null ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+const fieldName = k => T[lang][`f_${k}`] || k;
+
+// ---------------------------------------------------------------- page: requests
+const history = [];
+function pageAsk(root) {
+  const ta = h('textarea', { id: 'ask-input', placeholder: t('ask_ph'), 'aria-label': t('ask'), dir: 'auto' });
+  const send = h('button', { class: 'btn primary', type: 'button', onclick: submit }, t('send'));
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit(); });
+  const ex = h('div', { class: 'row', style: 'margin-top:10px' }, h('span', { class: 'sub' }, `${t('examples')}:`),
+    EXAMPLES.map(x => h('button', { class: 'btn sm', type: 'button', dir: 'auto', onclick: () => { ta.value = x; ta.focus(); } }, x)));
+  const list = h('div', { id: 'results' });
+  root.append(head('ask_title', 'ask_sub'), h('div', { class: 'card' }, ta, h('div', { class: 'row', style: 'margin-top:10px' }, send, h('span', { class: 'hint' }, 'Ctrl + Enter')), ex), list);
+  drawHistory();
+
+  async function submit() {
+    const text = ta.value.trim(); if (!text) return;
+    send.disabled = true;
+    try { history.unshift({ text, r: await api('POST', '/v1/ask', { text }) }); ta.value = ''; }
+    catch (e) { history.unshift({ text, err: e.message }); }
+    finally { send.disabled = false; drawHistory(); }
+  }
+  function drawHistory() {
+    list.replaceChildren(...(history.length ? history.map(resultCard) : [h('div', { class: 'card empty' }, t('no_requests'))]));
+  }
+}
+
+function resultCard({ text, r, err }) {
+  const card = h('div', { class: 'card' });
+  const q = h('div', { class: 'q', dir: 'auto' }, text);
+  if (err) { card.append(h('div', { class: 'result-head' }, statusPill('error'), q), h('div', { class: 'notice bad' }, err)); return card; }
+  const intent = (r.understanding && r.understanding.intent && r.understanding.intent.type) || '';
+  card.append(h('div', { class: 'result-head' }, statusPill(r.status), q, h('div', { class: 'spacer' }),
+    h('span', { class: 'sub num ltr' }, `${(r.timing_ms && r.timing_ms.total != null) ? r.timing_ms.total.toFixed(1) : '?'} ms · ${r.understanding ? r.understanding.language : ''}`)));
+  const note = { conflict: ['warn', 'conflict_note'], uncertain: ['warn', 'uncertain_note'], partial: ['warn', 'partial_note'], abstained: ['info', 'abstain_note'] }[r.status];
+  if (note) card.append(h('div', { class: `notice ${note[0]}` }, t(note[1]) + (r.reason ? ` (${r.reason})` : '')));
+  if (r.status === 'error' && r.error) card.append(h('div', { class: 'notice bad' }, r.error.message || r.error.code));
+
+  if (intent === 'calculate' && r.answer) {
+    card.append(h('div', { class: 'stat' }, h('div', { class: 'k mono' }, r.answer.expression), h('div', { class: 'v num' }, fmt(r.answer.result))));
+  } else if (intent === 'remember' && r.status === 'ok') {
+    card.append(h('div', { class: 'notice info' }, t('saved')));
+  } else if (intent === 'recall' && r.answer) {
+    card.append(h('h2', {}, t('from_memory')), h('ul', {}, r.answer.memories.map(m => h('li', { dir: 'auto' }, m.text))));
+  } else if (intent === 'capabilities' && r.answer) {
+    card.append(h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, t('capabilities')), h('th', {}, t('expert')), h('th', {}, ''))),
+      h('tbody', {}, r.answer.capabilities.map(c => h('tr', {}, h('td', { class: 'mono' }, c.capability), h('td', {}, c.provider), h('td', { dir: 'auto' }, c.description)))))));
+  } else if (intent === 'delegate' && r.reconciliation) {
+    const fields = r.reconciliation.fields || {};
+    card.append(h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, t('field')), h('th', {}, t('value')), h('th', {}, t('sources')))),
+      h('tbody', {}, Object.entries(fields).map(([k, f]) => h('tr', { class: f.status === 'conflict' ? 'conflict' : null },
+        h('td', {}, fieldName(k)),
+        h('td', { dir: 'auto' }, f.status === 'conflict' ? statusPill('conflict') : fmt(r.answer[k])),
+        h('td', { dir: 'auto', class: 'muted' }, Object.entries(f.values).map(([s, v]) => `${s}: ${fmt(v)}`).join(' · '))))))));
+    card.append(h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, t('expert')), h('th', {}, t('version')), h('th', {}, t('result')), h('th', {}, t('latency')))),
+      h('tbody', {}, (r.steps || []).map(s => h('tr', {}, h('td', { class: 'mono' }, s.component), h('td', { class: 'num' }, s.version || '—'),
+        h('td', {}, s.ok ? h('span', { class: 'pill ok' }, t('st_ok')) : h('span', { class: 'pill bad', title: s.error && s.error.message }, (s.error && s.error.code) || t('st_error'))),
+        h('td', { class: 'num', dir: 'ltr' }, s.latency_ms != null ? `${s.latency_ms.toFixed(1)} ms${s.cold_start ? ' ·  cold' : ''}` : '—')))))));
+  }
+  card.append(h('details', {}, h('summary', {}, t('raw')), h('pre', { class: 'mono' }, JSON.stringify(r, null, 2))));
+  return card;
+}
+
+// ---------------------------------------------------------------- page: experts
+async function pageExperts(root) {
+  const path = h('input', { type: 'text', placeholder: t('install_ph'), style: 'flex:1;min-width:260px', dir: 'ltr' });
+  const now = h('input', { type: 'checkbox', id: 'act-now' });
+  const install = h('div', { class: 'card' }, h('h2', {}, t('install')), h('div', { class: 'row' }, path,
+    h('label', { class: 'row sub' }, now, t('activate_now')),
+    h('button', { class: 'btn', type: 'button', onclick: async () => {
+      if (!path.value.trim()) return;
+      await act(() => api('POST', '/v1/components/install', { path: path.value.trim(), activate: now.checked })).catch(() => {});
+      redraw();
+    } }, t('install_btn'))));
+  const wrap = h('div');
+  root.append(head('experts_title', 'experts_sub'), wrap, install);
+  async function redraw() {
+    let data;
+    try { data = await api('GET', '/v1/components'); } catch (e) { wrap.replaceChildren(h('div', { class: 'notice bad' }, e.message)); return; }
+    const rows = data.components.map(c => {
+      const state = !c.enabled ? h('span', { class: 'pill' }, t('disabled')) : c.usable ? h('span', { class: 'pill ok' }, t('usable')) : h('span', { class: 'pill bad' }, t('not_usable'));
+      const sel = h('select', { 'aria-label': t('version') }, c.versions.map(v => h('option', { value: v, selected: v === c.active }, v)));
+      const run = (fn) => async () => { await act(fn).catch(() => {}); redraw(); };
+      return h('tr', {},
+        h('td', { class: 'id-cell' }, h('div', { class: 'mono' }, c.id), h('div', { class: 'sub clamp', dir: 'auto', title: c.description || '' }, c.description || '')),
+        h('td', { class: 'num' }, c.active || '—'),
+        h('td', {}, h('div', { class: 'row nowrap' }, sel,
+          h('button', { class: 'btn sm', type: 'button', onclick: run(() => api('POST', `/v1/components/${c.id}/activate`, { version: sel.value })) }, t('activate')),
+          h('button', { class: 'btn sm', type: 'button', onclick: run(() => api('POST', `/v1/components/${c.id}/rollback`, {})) }, t('rollback')),
+          h('button', { class: 'btn sm danger', type: 'button', onclick: async () => {
+            if (!confirm(t('confirm_remove', { v: sel.value, id: c.id }))) return;
+            await run(() => api('DELETE', `/v1/components/${c.id}/versions/${sel.value}`))();
+          } }, t('remove')))),
+        h('td', {}, c.runtime || '—'),
+        h('td', { class: 'mono' }, (c.capabilities || []).join(', ')),
+        h('td', { class: 'num' }, c.memory ? h('span', {}, h('span', { class: 'ltr' }, `${c.memory.loaded_mb} ${t('mb')}`), h('div', { class: 'sub' }, c.memory.measured ? t('measured') : t('declared'))) : '—'),
+        h('td', {}, state, c.problems && c.problems.length ? h('div', { class: 'sub', style: 'color:var(--danger);margin-top:4px' }, c.problems.join(' · ')) : null),
+        h('td', {}, h('div', { class: 'row nowrap' },
+          c.enabled ? h('button', { class: 'btn sm', type: 'button', onclick: run(() => api('POST', `/v1/components/${c.id}/disable`, {})) }, t('disable'))
+                    : h('button', { class: 'btn sm', type: 'button', onclick: run(() => api('POST', `/v1/components/${c.id}/enable`, {})) }, t('enable')),
+          h('button', { class: 'btn sm', type: 'button', disabled: !c.usable, onclick: run(() => api('POST', `/v1/components/${c.id}/load`, {})) }, t('load')),
+          h('button', { class: 'btn sm', type: 'button', onclick: run(() => api('POST', `/v1/components/${c.id}/unload`, {})) }, t('unload')))));
+    });
+    wrap.replaceChildren(h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['id', 'active', 'versions', 'runtime', 'capabilities', 'mem_decl', 'state', 'actions'].map(k => h('th', {}, t(k))))),
+      h('tbody', {}, rows))));
+  }
+  redraw();
+}
+
+// ---------------------------------------------------------------- page: memory
+function pageMemory(root) {
+  const note = h('textarea', { placeholder: t('note_ph'), dir: 'auto', style: 'min-height:60px' });
+  const q = h('input', { type: 'text', placeholder: t('search_ph'), dir: 'auto', style: 'flex:1;min-width:220px' });
+  const out = h('div');
+  const search = async () => {
+    if (!q.value.trim()) { out.replaceChildren(); return; }
+    try {
+      const r = await api('GET', `/v1/memory?q=${encodeURIComponent(q.value.trim())}&k=20`);
+      out.replaceChildren(r.memories.length ? h('div', { class: 'table-wrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', {}, t('text')), h('th', {}, t('created')), h('th', {}, t('score')))),
+        h('tbody', {}, r.memories.map(m => h('tr', {}, h('td', { dir: 'auto' }, m.text), h('td', { class: 'num' }, (m.created || '').replace('T', ' ').replace('Z', '')), h('td', { class: 'num' }, m.score))))))
+        : h('div', { class: 'card empty' }, t('no_hits')));
+    } catch (e) { out.replaceChildren(h('div', { class: 'notice bad' }, e.message)); }
+  };
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+  root.append(head('memory_title', 'memory_sub'),
+    h('div', { class: 'card' }, h('h2', {}, t('add_note')), note, h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+        if (!note.value.trim()) return;
+        await act(() => api('POST', '/v1/memory', { text: note.value.trim() }), t('saved')).catch(() => {});
+        note.value = '';
+      } }, t('save')))),
+    h('div', { class: 'card' }, h('div', { class: 'row' }, q, h('button', { class: 'btn', type: 'button', onclick: search }, t('search')))), out);
+}
+
+// ---------------------------------------------------------------- page: system
+function pageSystem(root) {
+  const stats = h('div', { class: 'grid' }), comps = h('div'), hw = h('div'), diag = h('div');
+  root.append(head('system_title', 'system_sub', h('button', { class: 'btn', type: 'button', onclick: async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api('POST', '/v1/diagnose', {});
+      diag.replaceChildren(h('div', { class: 'table-wrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', {}, t('id')), h('th', {}, t('active')), h('th', {}, t('state')), h('th', {}, t('latency')))),
+        h('tbody', {}, r.components.map(c => h('tr', {}, h('td', { class: 'mono' }, c.id), h('td', { class: 'num' }, c.active || '—'),
+          h('td', {}, c.healthy ? h('span', { class: 'pill ok' }, t('healthy')) : h('span', { class: 'pill bad', title: (c.error && c.error.message) || (c.problems || []).join('; ') }, t('unhealthy'))),
+          h('td', { class: 'num' }, c.start_and_load_ms != null ? `${c.start_and_load_ms.toFixed(1)} ms` : '—')))))));
+    } catch (err) { diag.replaceChildren(h('div', { class: 'notice bad' }, err.message)); }
+    finally { e.target.disabled = false; refresh(); }
+  } }, t('diagnose'))), stats, diag, comps, hw);
+  async function refresh() {
+    let s;
+    try { s = await api('GET', '/v1/status'); } catch (e) { stats.replaceChildren(h('div', { class: 'notice bad' }, e.message)); return; }
+    const rt = s.runtime;
+    const stat = (k, v) => h('div', { class: 'stat' }, h('div', { class: 'k' }, t(k)), h('div', { class: 'v num' }, v));
+    stats.replaceChildren(stat('core_mem', `${rt.core_rss_mb} ${t('mb')}`), stat('total_mem', `${rt.total_rss_mb} ${t('mb')}`),
+      stat('budget', `${rt.committed_mb} / ${rt.memory_budget_mb} ${t('mb')}`), stat('evictions', rt.evictions), stat('uptime', `${s.uptime_s} ${t('s')}`));
+    comps.replaceChildren(rt.components.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['id', 'version', 'state', 'tree_mem', 'calls', 'failures', 'circuit'].map(k => h('th', {}, t(k))))),
+      h('tbody', {}, rt.components.map(c => h('tr', {}, h('td', { class: 'mono' }, c.id), h('td', { class: 'num' }, c.version),
+        h('td', {}, c.running ? h('span', { class: 'pill ok' }, t('running')) : h('span', { class: 'pill' }, t('stopped'))),
+        h('td', { class: 'num' }, c.tree_rss_mb != null ? `${c.tree_rss_mb} ${t('mb')}` : '—'), h('td', { class: 'num' }, c.calls),
+        h('td', { class: 'num', title: c.last_error || '' }, c.failures),
+        h('td', {}, c.circuit_open ? h('span', { class: 'pill bad' }, t('open')) : h('span', { class: 'pill' }, t('closed')))))))) : h('div', { class: 'card empty' }, t('no_components_run')));
+    const hwr = s.hardware;
+    hw.replaceChildren(h('div', { class: 'card' }, h('h2', {}, t('hardware')), h('div', { class: 'grid', style: 'margin:0' },
+      stat('cpus', hwr.logical_cpus), stat('ram', `${hwr.ram_available_mb} / ${hwr.ram_total_mb} ${t('mb')}`), stat('runtime', `${hwr.os} · ${hwr.arch}`)),
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('span', { class: 'sub' }, `${t('cpu_features')}:`), hwr.cpu_features.map(f => h('span', { class: 'pill info' }, f)))));
+  }
+  refresh(); timer = setInterval(refresh, 5000);
+}
+
+// ---------------------------------------------------------------- boot
+document.getElementById('lang-btn').addEventListener('click', () => { lang = lang === 'ar' ? 'en' : 'ar'; try { localStorage.setItem('aurioun.lang', lang); } catch {} show(current); });
+document.getElementById('theme-btn').addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  try { localStorage.setItem('aurioun.theme', dark ? 'dark' : 'light'); } catch {}
+});
+try { const th = localStorage.getItem('aurioun.theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); document.documentElement.dataset.theme = th; } catch {}
+window.addEventListener('hashchange', () => show((location.hash || '#ask').slice(1)));
+show(current);
+checkConnection(); setInterval(checkConnection, 10000);
+</script>
+</body>
+</html>

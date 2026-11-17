@@ -18,6 +18,8 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 | `listing-classifier` 1.0.0 (Python, kept) | 19/19 protocol checks |
 | `listing-rules` 1.0.0 (Node) | 19/19 protocol checks; 6 unit tests |
 | MCP server (`aurioun mcp`) | 2 tests; OpenCode reports it connected; Hermes Agent 0.21.0 reported "Connected, Tools discovered: 8" (registration since lost: Hermes was reinstalled) |
+| Web console (served at `/`, TerraFlow CRM design) | used in the browser: requests, Experts, memory, system pages; Arabic/English, light/dark |
+| API caller checks (Host, Origin, JSON content type) | unit test + probes: own origin 200, foreign origin / host 403 |
 | OpenAI-compatible chat endpoint for OpenCode | 5 unit tests; OpenCode 1.19.6 sessions: listing, calculation, memory, refusal; title requests not executed |
 | Build and packaging (`build.ps1 -Package`) | zip unpacked into an unrelated folder and run from there |
 
@@ -36,7 +38,7 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 ## Designed only (no code)
 
 - Ollama adapter (`docs/INTEGRATIONS.md`): no model is installed in Ollama, so nothing to verify against.
-- Graphical management interface. Every operation it needs exists in the management API.
+- A fuller graphical management interface (the web console covers the main operations).
 - Binary payloads in the protocol (needed for image, audio and video Experts).
 - Packaging `terraflow-mlm` training as a reusable training backend component.
 
@@ -60,7 +62,7 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 - **Warm request latency has a tail.** p50 is 1-2 ms, but p95 is 15-25 ms even for a pure
   calculation. 15.6 ms is the Windows timer tick, so the cause is probably on the HTTP
   path; not investigated.
-- **No authentication on the management API.** It binds to 127.0.0.1 only.
+- **No authentication on the management API.** It binds to 127.0.0.1 only and refuses requests from other websites (Host / Origin / content-type checks), but any local program can call it.
 - **The Python Expert's model file is a pickle** (`vectorizer.joblib`): load only trusted
   packages. The native Expert reads JSON and raw floats only.
 - **Hard memory ceiling.** It applies to committed memory (Windows Job Object), which can

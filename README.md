@@ -62,7 +62,7 @@ target/release/aurioun.exe components
 target/release/aurioun.exe serve
 ```
 
-`serve` runs the management and capability API on `http://127.0.0.1:7311`
+`serve` runs the management and capability API, and the **web console**, on `http://127.0.0.1:7311` (open it in a browser; see `docs/WEB_CONSOLE.md`)
 (see `docs/MANAGEMENT_API.md`). `aurioun mcp` runs the same capabilities as an MCP server
 for agent hosts such as Hermes Agent (see `docs/INTEGRATIONS.md`).
 
@@ -92,6 +92,7 @@ Results and their interpretation: `docs/BENCHMARKS.md`, `docs/COMPATIBILITY.md`.
 | Training and model deployment | `docs/TRAINING_AND_DEPLOYMENT.md` |
 | Configuration | `docs/CONFIGURATION.md` |
 | Management API | `docs/MANAGEMENT_API.md` |
+| Web console | `docs/WEB_CONSOLE.md` |
 | Dependencies | `docs/DEPENDENCIES.md` |
 | Benchmark report | `docs/BENCHMARKS.md` |
 | CPU compatibility (target laptops) | `docs/COMPATIBILITY.md` |

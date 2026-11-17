@@ -43,6 +43,9 @@ pub struct Request {
     pub path: String,
     pub query: Vec<(String, String)>,
     pub body: Value,
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    pub content_type: Option<String>,
 }
 
 fn pct_decode(s: &str) -> String {
@@ -78,14 +81,22 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
     let method = parts.next().unwrap_or("").to_uppercase();
     let target = parts.next().unwrap_or("/").to_string();
     let mut len = 0usize;
+    let (mut host, mut origin, mut content_type) = (None, None, None);
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
             break;
         }
         if let Some((k, v)) = h.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
+            let k = k.trim();
+            if k.eq_ignore_ascii_case("content-length") {
                 len = v.trim().parse().map_err(|_| CoreError::new(ErrorCode::BadRequest, "bad Content-Length"))?;
+            } else if k.eq_ignore_ascii_case("host") {
+                host = Some(v.trim().to_ascii_lowercase());
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin = Some(v.trim().to_ascii_lowercase());
+            } else if k.eq_ignore_ascii_case("content-type") {
+                content_type = Some(v.trim().to_ascii_lowercase());
             }
         }
     }
@@ -108,7 +119,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
             (pct_decode(k), pct_decode(v))
         })
         .collect();
-    Ok(Request { method, path: pct_decode(path), query, body })
+    Ok(Request { method, path: pct_decode(path), query, body, host, origin, content_type })
 }
 
 fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
@@ -128,6 +139,41 @@ fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
         text.len()
     );
     let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(text.as_bytes()));
+}
+
+/// The web console (core/web/index.html), compiled into the binary.
+const WEB_CONSOLE: &str = include_str!("../web/index.html");
+
+/// Reject requests that a web page on another site could have triggered.
+/// - Host must be this server on loopback (defeats DNS rebinding).
+/// - A browser Origin, when present, must be this server (blocks cross-site requests).
+/// - POST bodies must be declared JSON, so a cross-site form or "simple" request cannot
+///   reach a mutating endpoint without a CORS preflight, which this server never grants.
+pub fn check_caller(req: &Request, port: u16) -> std::result::Result<(), String> {
+    let allowed = |h: &str| ["127.0.0.1", "localhost", "[::1]"].iter().any(|n| h == format!("{n}:{port}") || h == *n);
+    if let Some(h) = &req.host {
+        if !allowed(h) {
+            return Err(format!("host '{h}' is not this server"));
+        }
+    }
+    if let Some(o) = &req.origin {
+        let ok = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|b| *o == format!("{b}:{port}"));
+        if !ok {
+            return Err(format!("requests from origin '{o}' are not accepted"));
+        }
+    }
+    if req.method == "POST" && !req.content_type.as_deref().map_or(false, |c| c.starts_with("application/json")) {
+        return Err("POST requests must have Content-Type: application/json".into());
+    }
+    Ok(())
+}
+
+fn respond_raw(stream: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body));
 }
 
 fn is_chat_path(path: &str) -> bool {
@@ -211,6 +257,12 @@ pub fn serve(engine: Arc<Engine>, port: u16, ready: impl FnOnce(u16)) -> Result<
         std::thread::spawn(move || {
             let (status, body, quit) = match read_request(&mut stream) {
                 Err(e) => (e.code.http_status(), json!({"error": e.to_json()}), false),
+                Ok(req) if let Err(why) = check_caller(&req, bound) => (403, json!({"error": {"code": "FORBIDDEN", "message": why}}), false),
+                Ok(req) if req.method == "GET" && matches!(req.path.as_str(), "/" | "/index.html") => {
+                    respond_raw(&mut stream, 200, "text/html; charset=utf-8", WEB_CONSOLE.as_bytes());
+                    active2.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                }
                 // OpenAI-compatible chat (OpenCode etc.); may answer as server-sent events.
                 Ok(req) if req.method == "POST" && is_chat_path(&req.path) => match crate::openai::complete(&engine, &req.body) {
                     Ok(crate::openai::Completion::Json(v)) => (200, v, false),
@@ -245,6 +297,35 @@ pub fn serve(engine: Arc<Engine>, port: u16, ready: impl FnOnce(u16)) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn req(method: &str, host: Option<&str>, origin: Option<&str>, ct: Option<&str>) -> Request {
+        Request {
+            method: method.into(),
+            path: "/v1/ask".into(),
+            query: vec![],
+            body: Value::Null,
+            host: host.map(String::from),
+            origin: origin.map(String::from),
+            content_type: ct.map(String::from),
+        }
+    }
+
+    #[test]
+    fn caller_checks() {
+        let json = Some("application/json");
+        // the console, curl and OpenCode
+        assert!(check_caller(&req("POST", Some("127.0.0.1:7311"), Some("http://127.0.0.1:7311"), json), 7311).is_ok());
+        assert!(check_caller(&req("POST", Some("localhost:7311"), None, Some("application/json; charset=utf-8")), 7311).is_ok());
+        assert!(check_caller(&req("GET", Some("127.0.0.1:7311"), None, None), 7311).is_ok());
+        // another website in the browser
+        assert!(check_caller(&req("POST", Some("127.0.0.1:7311"), Some("https://evil.example"), json), 7311).is_err());
+        assert!(check_caller(&req("GET", Some("127.0.0.1:7311"), Some("http://localhost:3000"), None), 7311).is_err());
+        // DNS rebinding: a foreign host name pointing at 127.0.0.1
+        assert!(check_caller(&req("GET", Some("evil.example:7311"), None, None), 7311).is_err());
+        // a cross-site "simple" form post without a JSON content type
+        assert!(check_caller(&req("POST", Some("127.0.0.1:7311"), None, Some("text/plain")), 7311).is_err());
+        assert!(check_caller(&req("POST", Some("127.0.0.1:7311"), None, None), 7311).is_err());
+    }
 
     #[test]
     fn percent_decoding() {
