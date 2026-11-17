@@ -1,0 +1,30 @@
+# Dependency inventory
+
+## Production path (what runs on a target laptop)
+
+| Piece | Dependencies | Size on disk |
+| --- | --- | --- |
+| `aurioun.exe` (Core) | Rust crates `serde`, `serde_json` (compiled in); Windows `kernel32` | 1.1 MB |
+| `listing-classifier` 2.0.0 | Rust crates `serde_json`, `regex` (compiled in); model files | 1.7 MB binary + 15.2 MB weights + 0.1 MB model.json |
+| `listing-rules` 1.0.0 | Node.js ≥ 18 runtime; no npm packages | 0.2 MB (+ Node runtime) |
+
+No Python, no ONNX Runtime, no GPU driver, no network access.
+
+## Optional
+
+| Piece | Dependencies | Why optional |
+| --- | --- | --- |
+| `listing-classifier` 1.0.0 | Python ≥ 3.10, numpy, scipy, scikit-learn, joblib, onnxruntime | Kept for comparison and rollback; 2.0.0 gives identical predictions |
+| Benchmark and conformance tools | Python ≥ 3.10, standard library only | Measuring, not running |
+| Hermes Agent | its own installation and model provider | Agent front end via MCP |
+| Ollama | its own installation and models | Not integrated (designed only) |
+
+## Build and training
+
+| Purpose | Dependencies |
+| --- | --- |
+| Build | Rust stable (tested 1.100.0, `x86_64-pc-windows-gnu`, self-contained linker, no Visual Studio) |
+| Rule Expert tests | Node ≥ 18 |
+| Exporting a trained classifier | the training environment: Python, torch, scikit-learn, joblib |
+
+Exact crate versions are pinned in `Cargo.lock`.

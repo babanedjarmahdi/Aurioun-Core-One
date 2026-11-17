@@ -72,8 +72,15 @@ class Component:
             if name == "__env__":
                 continue
             cmd = cmd.replace("${" + name + "}", path)
+        cmd = cmd.replace("${dir}", directory)
         if "${" in cmd:
             raise SystemExit(f"no runtime given for {ep['command']} (pass --python / --node)")
+        # Same rule as the Core: a command with a path separator is relative to the
+        # component directory; on Windows ".exe" may be omitted.
+        if ("/" in cmd or "\\" in cmd) and not os.path.isabs(cmd):
+            cmd = os.path.join(directory, cmd)
+        if os.name == "nt" and ("/" in cmd or "\\" in cmd) and not os.path.exists(cmd) and os.path.exists(cmd + ".exe"):
+            cmd += ".exe"
         env = {**os.environ, **ep.get("env", {}), "PYTHONUTF8": "1", **runtimes.get("__env__", {})}
         self.t_spawn = time.perf_counter()
         self.proc = subprocess.Popen([cmd, *ep["args"]], cwd=directory, env=env, stdin=subprocess.PIPE,

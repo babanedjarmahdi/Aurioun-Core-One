@@ -1,1 +1,1 @@
-Reserved. Nothing is implemented here yet; see STATUS.md.
+Ollama adapter: designed, not implemented. See docs/INTEGRATIONS.md.

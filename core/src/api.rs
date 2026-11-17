@@ -1,0 +1,232 @@
+//! Management and capability API: HTTP/1.1 + JSON on 127.0.0.1 only, no dependencies.
+//!
+//! | Method | Path                                   | Body                          |
+//! |--------|----------------------------------------|-------------------------------|
+//! | GET    | /v1/health                             |                               |
+//! | GET    | /v1/status                             |                               |
+//! | GET    | /v1/config                             |                               |
+//! | GET    | /v1/hardware                           |                               |
+//! | GET    | /v1/capabilities                       |                               |
+//! | GET    | /v1/components                         |                               |
+//! | GET    | /v1/components/{id}                    |                               |
+//! | POST   | /v1/components/install                 | {"path": dir, "activate": b}  |
+//! | POST   | /v1/components/{id}/activate           | {"version": v}                |
+//! | POST   | /v1/components/{id}/rollback           |                               |
+//! | POST   | /v1/components/{id}/enable|disable     |                               |
+//! | POST   | /v1/components/{id}/load|unload        |                               |
+//! | DELETE | /v1/components/{id}/versions/{v}       |                               |
+//! | POST   | /v1/diagnose                           |                               |
+//! | POST   | /v1/refresh                            |                               |
+//! | POST   | /v1/ask                                | {"text": s}                   |
+//! | POST   | /v1/invoke                             | {"capability", "input", "component"?} |
+//! | POST   | /v1/memory                             | {"text": s}                   |
+//! | GET    | /v1/memory?q=...&k=5                   |                               |
+//! | POST   | /v1/shutdown                           |                               |
+//!
+//! There is no authentication; the socket is bound to loopback only.
+
+use crate::engine::Engine;
+use crate::error::{CoreError, ErrorCode, Result};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+const MAX_BODY: usize = 4 * 1024 * 1024;
+const MAX_CONNECTIONS: usize = 32;
+
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub body: Value,
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(v) => {
+                        out.push(v);
+                        i += 3;
+                        continue;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Request> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_uppercase();
+    let target = parts.next().unwrap_or("/").to_string();
+    let mut len = 0usize;
+    loop {
+        let mut h = String::new();
+        if reader.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse().map_err(|_| CoreError::new(ErrorCode::BadRequest, "bad Content-Length"))?;
+            }
+        }
+    }
+    if len > MAX_BODY {
+        return Err(CoreError::new(ErrorCode::BadRequest, "body too large"));
+    }
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf)?;
+    let body = if buf.iter().all(u8::is_ascii_whitespace) {
+        Value::Null
+    } else {
+        serde_json::from_slice(&buf).map_err(|e| CoreError::new(ErrorCode::BadRequest, format!("body is not JSON: {e}")))?
+    };
+    let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
+    let query = qs
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (pct_decode(k), pct_decode(v))
+        })
+        .collect();
+    Ok(Request { method, path: pct_decode(path), query, body })
+}
+
+fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
+    let text = serde_json::to_string(body).unwrap_or_else(|_| "{}".into());
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        text.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(text.as_bytes()));
+}
+
+fn body_str<'a>(req: &'a Request, key: &str) -> Result<&'a str> {
+    req.body.get(key).and_then(Value::as_str).ok_or_else(|| CoreError::new(ErrorCode::BadRequest, format!("body needs a string '{key}'")))
+}
+
+/// Route one request. Returns (value, shutdown_requested).
+pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
+    let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
+    let m = req.method.as_str();
+    let r = match (m, segs.as_slice()) {
+        ("GET", ["v1", "health"]) => Ok(json!({"ok": true, "core_version": crate::CORE_VERSION})),
+        ("GET", ["v1", "status"]) => Ok(engine.status()),
+        ("GET", ["v1", "config"]) => Ok(engine.config_json()),
+        ("GET", ["v1", "hardware"]) => Ok(crate::hw::report()),
+        ("GET", ["v1", "capabilities"]) => Ok(engine.capabilities()),
+        ("GET", ["v1", "components"]) => Ok(engine.components()),
+        ("POST", ["v1", "components", "install"]) => body_str(req, "path").and_then(|p| {
+            engine.install(Path::new(p), req.body.get("activate").and_then(Value::as_bool).unwrap_or(false))
+        }),
+        ("GET", ["v1", "components", id]) => engine.component(id),
+        ("POST", ["v1", "components", id, "activate"]) => body_str(req, "version").and_then(|v| engine.activate(id, v)),
+        ("POST", ["v1", "components", id, "rollback"]) => engine.rollback(id),
+        ("POST", ["v1", "components", id, "enable"]) => engine.set_enabled(id, true),
+        ("POST", ["v1", "components", id, "disable"]) => engine.set_enabled(id, false),
+        ("POST", ["v1", "components", id, "load"]) => engine.load(id),
+        ("POST", ["v1", "components", id, "unload"]) => engine.unload(id),
+        ("DELETE", ["v1", "components", id, "versions", v]) => engine.remove(id, v),
+        ("POST", ["v1", "diagnose"]) => Ok(engine.diagnose()),
+        ("POST", ["v1", "refresh"]) => engine.refresh().map(|_| engine.components()),
+        ("POST", ["v1", "ask"]) => body_str(req, "text").map(|t| engine.ask(t)),
+        ("POST", ["v1", "invoke"]) => body_str(req, "capability").and_then(|c| {
+            engine.invoke(c, req.body.get("input").unwrap_or(&Value::Null), req.body.get("component").and_then(Value::as_str))
+        }),
+        ("POST", ["v1", "memory"]) => body_str(req, "text").and_then(|t| engine.remember(t)),
+        ("GET", ["v1", "memory"]) => {
+            let q = req.query.iter().find(|(k, _)| k == "q").map(|(_, v)| v.as_str()).unwrap_or("");
+            let k = req.query.iter().find(|(k, _)| k == "k").and_then(|(_, v)| v.parse().ok()).unwrap_or(5);
+            engine.recall(q, k)
+        }
+        ("POST", ["v1", "shutdown"]) => return (Ok(json!({"shutting_down": true})), true),
+        _ => Err(CoreError::new(ErrorCode::NotFound, format!("no route {m} {}", req.path))),
+    };
+    (r, false)
+}
+
+/// Serve until POST /v1/shutdown. Blocks the calling thread.
+pub fn serve(engine: Arc<Engine>, port: u16, ready: impl FnOnce(u16)) -> Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let bound = listener.local_addr()?.port();
+    ready(bound);
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicUsize::new(0));
+    for conn in listener.incoming() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(mut stream) = conn else { continue };
+        if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+            respond(&mut stream, 503, &json!({"error": {"code": "RESOURCE_EXHAUSTED", "message": "too many connections"}}));
+            continue;
+        }
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+        let engine = Arc::clone(&engine);
+        let stop2 = Arc::clone(&stop);
+        let active2 = Arc::clone(&active);
+        active.fetch_add(1, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let (status, body, quit) = match read_request(&mut stream) {
+                Err(e) => (e.code.http_status(), json!({"error": e.to_json()}), false),
+                Ok(req) => {
+                    let (r, quit) = handle(&engine, &req);
+                    match r {
+                        Ok(v) => (200, v, quit),
+                        Err(e) => (e.code.http_status(), json!({"error": e.to_json()}), false),
+                    }
+                }
+            };
+            respond(&mut stream, status, &body);
+            active2.fetch_sub(1, Ordering::Relaxed);
+            if quit {
+                stop2.store(true, Ordering::Relaxed);
+                // wake the accept loop
+                let _ = TcpStream::connect(("127.0.0.1", bound));
+            }
+        });
+    }
+    engine.shutdown();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(pct_decode("a+b%20c"), "a b c");
+        assert_eq!(pct_decode("%D9%81"), "ف");
+        assert_eq!(pct_decode("100%"), "100%");
+    }
+}

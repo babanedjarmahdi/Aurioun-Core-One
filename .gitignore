@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 node_modules/
 *.log
+target/
+dist/
+data/
+experts/*/*/bin/

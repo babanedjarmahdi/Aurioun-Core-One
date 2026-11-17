@@ -136,11 +136,12 @@ export class MlmRuntime {
 
     // 2. Status Extraction (Sale vs Rental vs Exchange)
     let status = 'متوفر';
-    if (/للكراء|للإيجار|إيجار|كراء|location|a louer/i.test(rawText)) {
+    // Arabic, French (with or without accents) and English forms.
+    if (/للكراء|للإيجار|إيجار|كراء|(?:^|[^\p{L}])location(?![\p{L}])|[àa]\s*louer|(?:^|[^\p{L}])louer(?![\p{L}])|for\s+rent|to\s+let/iu.test(rawText)) {
       status = 'للإيجار';
-    } else if (/مباع|تم البيع|vendu/i.test(rawText)) {
+    } else if (/مباع|تم البيع|(?:^|[^\p{L}])vendu(?![\p{L}])|(?:^|[^\p{L}])sold(?![\p{L}])/iu.test(rawText)) {
       status = 'مباع';
-    } else if (/مبادلة|تبادل|échange|echange/i.test(rawText)) {
+    } else if (/مبادلة|تبادل|[ée]change|exchange|swap/iu.test(rawText)) {
       status = 'مبادلة';
     }
 
@@ -209,19 +210,22 @@ export class MlmRuntime {
     let notes = null;
     const deedWords = [];
 
-    if (/دفتر\s*عقاري|كدستر|كادستر|كارني|الكارني|مسح\s*الاراضي/i.test(norm)) {
+    // French forms are matched on the raw text. A bare "acte" is deliberately not enough
+    // ("acte non précisé" occurs in real listings).
+    if (/دفتر\s*عقاري|كدستر|كادستر|كارني|الكارني|مسح\s*الاراضي/i.test(norm) || /livret\s*foncier|cadastr/i.test(rawText)) {
       deedType = 'livret_foncier';
       deedWords.push('دفتر عقاري / كادستر');
-    } else if (/عقد\s*مشهر|مشهر|عقد\s*مسجل|مسجل|عقد\s*توثيقي|توثيقي|بوتكي|بوتيكي|ابوتيكي|عقد\s*رسمي|عقد\s*ملكية|عقد\s*موثق|عقد\s*مريقل|مريقل/i.test(norm)) {
+    } else if (/عقد\s*مشهر|مشهر|عقد\s*مسجل|مسجل|عقد\s*توثيقي|توثيقي|بوتكي|بوتيكي|ابوتيكي|عقد\s*رسمي|عقد\s*ملكية|عقد\s*موثق|عقد\s*مريقل|مريقل/i.test(norm)
+      || /acte\s*notari[ée]|acte\s*authentique|acte\s*de\s*propri[ée]t[ée]|acte\s*(?:enregistr|publi)[ée]/iu.test(rawText)) {
       deedType = 'acte_notarie';
       deedWords.push('عقد موثق / مسجل');
-    } else if (/عقد\s*عرفي|عرفي|ورقة\s*عرفية/i.test(norm)) {
+    } else if (/عقد\s*عرفي|عرفي|ورقة\s*عرفية/i.test(norm) || /sous\s*seing\s*priv[ée]/iu.test(rawText)) {
       deedType = 'acte_sous_seing_prive';
       deedWords.push('عقد عرفي');
-    } else if (/حيازة|شهادة\s*حيازة|عقد\s*حيازة/i.test(norm)) {
+    } else if (/حيازة|شهادة\s*حيازة|عقد\s*حيازة/i.test(norm) || /certificat\s*de\s*possession/i.test(rawText)) {
       deedType = 'certificat_possession';
       deedWords.push('شهادة حيازة');
-    } else if (/استفادة|عقد\s*استفادة|عقد\s*اعانة|قرار\s*استفادة/i.test(norm)) {
+    } else if (/استفادة|عقد\s*استفادة|عقد\s*اعانة|قرار\s*استفادة/i.test(norm) || /d[ée]cision\s*d'?\s*attribution/iu.test(rawText)) {
       deedType = 'decision_attribution';
       deedWords.push('عقد استفادة');
     }

@@ -1,0 +1,353 @@
+//! Supervisor, registry and engine behaviour with deliberately misbehaving components.
+
+use aurioun::config::Config;
+use aurioun::engine::Engine;
+use aurioun::ErrorCode;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const FIXTURE: &str = env!("CARGO_BIN_EXE_acp-fixture");
+
+struct Sandbox {
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Sandbox {
+        let root = std::env::temp_dir().join(format!("aurioun-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("experts")).unwrap();
+        Sandbox { root }
+    }
+
+    fn component(&self, id: &str, version: &str, mode: &str, extra: Value) -> PathBuf {
+        let dir = self.root.join("experts").join(id).join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = json!({
+            "id": id, "version": version, "kind": "expert", "protocol": 1,
+            "entrypoint": {"command": FIXTURE, "args": [], "env": {"FIXTURE_MODE": mode, "FIXTURE_ID": id, "FIXTURE_VERSION": version,
+                "FIXTURE_PIDFILE": self.root.join(format!("{id}.pid")).to_string_lossy()}},
+            "capabilities": [{"name": "fixture.echo", "description": "echo", "input_schema": {"type": "object"},
+                              "output_schema": {"type": "object", "required": ["echo"]}}],
+            "dependencies": {"components": [], "packages": []},
+            "runtime": {"language": "rust", "requires": "native"},
+            "hardware": {"cpu_features": [], "gpu": "none"},
+            "memory": {"idle_mb": 1, "loaded_mb": 10, "measured": false},
+            "execution_modes": ["process"],
+            "compatibility": {"core": ">=0.1", "os": ["windows", "linux", "macos"]},
+            "health": {"startup_timeout_ms": 2000, "invoke_timeout_ms": 1500, "idle_unload_s": 0},
+            "errors": {"on_crash": "restart", "max_restarts": 2}
+        });
+        merge(&mut m, extra);
+        std::fs::write(dir.join("component.json"), serde_json::to_string_pretty(&m).unwrap()).unwrap();
+        dir
+    }
+
+    fn engine(&self, tweak: impl FnOnce(&mut Config)) -> Engine {
+        let mut cfg = Config::load(&self.root, None).unwrap();
+        tweak(&mut cfg);
+        Engine::new(cfg).unwrap()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn merge(a: &mut Value, b: Value) {
+    if let (Some(ao), Value::Object(bo)) = (a.as_object_mut(), b) {
+        for (k, v) in bo {
+            match ao.get_mut(&k) {
+                Some(slot) if slot.is_object() && v.is_object() => merge(slot, v),
+                _ => {
+                    ao.insert(k, v);
+                }
+            }
+        }
+    }
+}
+
+fn code(r: Result<Value, aurioun::CoreError>) -> ErrorCode {
+    r.expect_err("expected an error").code
+}
+
+fn alive(pid: u32) -> bool {
+    !aurioun::osproc::descendants(pid).is_empty()
+}
+
+#[test]
+fn healthy_component_answers_and_reuses_its_process() {
+    let s = Sandbox::new("ok");
+    s.component("echo", "1.0.0", "ok", json!({}));
+    let e = s.engine(|_| {});
+    let a = e.invoke("fixture.echo", &json!({"x": 1}), None).unwrap();
+    assert_eq!(a["output"]["echo"], json!({"x": 1}));
+    assert_eq!(a["cold_start"], true);
+    let b = e.invoke("fixture.echo", &json!({"x": 2}), None).unwrap();
+    assert_eq!(b["cold_start"], false);
+    assert_eq!(a["output"]["pid"], b["output"]["pid"], "second call must reuse the process");
+    e.shutdown();
+}
+
+#[test]
+fn crash_is_reported_then_recovered_then_circuit_opens() {
+    let s = Sandbox::new("crash");
+    s.component("crashy", "1.0.0", "crash", json!({}));
+    let e = s.engine(|_| {});
+    for _ in 0..3 {
+        assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Crashed);
+    }
+    // max_restarts = 2: the 3rd consecutive failure opens the circuit
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Unavailable);
+    let st = e.status();
+    let c = &st["runtime"]["components"][0];
+    assert_eq!(c["circuit_open"], true);
+    assert_eq!(c["failures"], 3);
+}
+
+#[test]
+fn hung_component_is_killed_at_the_deadline() {
+    let s = Sandbox::new("hang");
+    s.component("hangs", "1.0.0", "hang", json!({}));
+    let e = s.engine(|_| {});
+    let t0 = Instant::now();
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Timeout);
+    let took = t0.elapsed();
+    assert!(took >= Duration::from_millis(1400) && took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(e.status()["runtime"]["components"][0]["running"], false);
+}
+
+#[test]
+fn hung_component_tree_is_killed_including_grandchildren() {
+    let s = Sandbox::new("tree");
+    s.component("forks", "1.0.0", "grandchild", json!({}));
+    let e = s.engine(|_| {});
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Timeout);
+    let pid: u32 = std::fs::read_to_string(s.root.join("forks.pid")).unwrap().trim().parse().unwrap();
+    let t0 = Instant::now();
+    while alive(pid) && t0.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(pid), "grandchild {pid} survived its parent's termination");
+}
+
+#[test]
+fn garbage_output_lines_are_tolerated() {
+    let s = Sandbox::new("garbage");
+    s.component("noisy", "1.0.0", "garbage", json!({}));
+    let e = s.engine(|_| {});
+    // first a non-JSON line arrives; the supervisor reports it rather than guessing
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Internal);
+}
+
+#[test]
+fn identity_mismatch_is_refused() {
+    let s = Sandbox::new("wrongid");
+    s.component("liar", "1.0.0", "wrong-id", json!({}));
+    let e = s.engine(|_| {});
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Incompatible);
+}
+
+#[test]
+fn slow_start_beyond_startup_timeout_is_a_timeout() {
+    let s = Sandbox::new("slow");
+    s.component("sleepy", "1.0.0", "slow-start", json!({}));
+    let e = s.engine(|_| {});
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Timeout);
+}
+
+#[cfg(windows)]
+#[test]
+fn memory_runaway_is_stopped_by_the_ceiling() {
+    let s = Sandbox::new("leak");
+    s.component("leaky", "1.0.0", "leak", json!({}));
+    // ceiling = max(10 MB x 3, 128 MB) = 128 MB; the fixture tries to take 600 MB
+    let e = s.engine(|c| c.hard_memory_factor = 3.0);
+    let err = e.invoke("fixture.echo", &json!({}), None).unwrap_err();
+    assert!(matches!(err.code, ErrorCode::Crashed | ErrorCode::Timeout), "{err}");
+    // and without a ceiling the same component completes, proving the limit did the work
+    let e2 = s.engine(|c| c.hard_memory_factor = 0.0);
+    assert_eq!(e2.invoke("fixture.echo", &json!({}), None).unwrap()["output"]["echo"], "survived");
+}
+
+#[test]
+fn input_and_output_schemas_are_enforced() {
+    let s = Sandbox::new("schema");
+    s.component("echo", "1.0.0", "ok", json!({"capabilities": [{"name": "fixture.echo", "description": "echo",
+        "input_schema": {"type": "object", "required": ["text"]},
+        "output_schema": {"type": "object", "required": ["not_there"]}}]}));
+    let e = s.engine(|_| {});
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::InvalidInput);
+    let err = e.invoke("fixture.echo", &json!({"text": "x"}), None).unwrap_err();
+    assert!(err.message.contains("output violates schema"), "{err}");
+}
+
+#[test]
+fn memory_budget_evicts_least_recently_used() {
+    let s = Sandbox::new("budget");
+    for id in ["alpha", "beta", "gamma"] {
+        s.component(id, "1.0.0", "ok", json!({"memory": {"loaded_mb": 40}, "capabilities": [{"name": format!("{id}.echo"),
+            "description": "echo", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}]}));
+    }
+    let e = s.engine(|c| c.memory_budget_mb = 100.0); // room for two
+    e.invoke("alpha.echo", &json!({}), None).unwrap();
+    e.invoke("beta.echo", &json!({}), None).unwrap();
+    e.invoke("gamma.echo", &json!({}), None).unwrap(); // must evict alpha (LRU)
+    let st = e.status();
+    let running: Vec<String> = st["runtime"]["components"].as_array().unwrap().iter()
+        .filter(|c| c["running"] == true).map(|c| c["id"].as_str().unwrap().to_string()).collect();
+    assert!(!running.contains(&"alpha".to_string()), "{running:?}");
+    assert_eq!(running.len(), 2);
+    assert_eq!(st["runtime"]["evictions"], 1);
+}
+
+#[test]
+fn simultaneous_cold_starts_cannot_overshoot_the_budget() {
+    let s = Sandbox::new("race");
+    for id in ["left", "right"] {
+        s.component(id, "1.0.0", "ok", json!({"memory": {"loaded_mb": 40}, "capabilities": [{"name": format!("{id}.echo"),
+            "description": "echo", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}]}));
+    }
+    let e = std::sync::Arc::new(s.engine(|c| {
+        c.memory_budget_mb = 60.0; // room for one of the two
+        c.max_concurrency = 4;
+    }));
+    for round in 0..20 {
+        let hs: Vec<_> = ["left", "right"]
+            .iter()
+            .map(|id| {
+                let e = e.clone();
+                let cap = format!("{id}.echo");
+                std::thread::spawn(move || e.invoke(&cap, &json!({}), None))
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap().unwrap_or_else(|err| panic!("round {round}: {err}"));
+        }
+        let running = e.status()["runtime"]["components"].as_array().unwrap().iter().filter(|c| c["running"] == true).count();
+        assert!(running <= 1, "round {round}: {running} components running within a 60 MB budget");
+    }
+    assert!(e.status()["runtime"]["evictions"].as_u64().unwrap() >= 19);
+}
+
+#[test]
+fn component_too_big_for_budget_is_reported_incompatible() {
+    let s = Sandbox::new("toobig");
+    s.component("huge", "1.0.0", "ok", json!({"memory": {"loaded_mb": 5000}}));
+    let e = s.engine(|c| c.memory_budget_mb = 1000.0);
+    let comps = e.components();
+    assert_eq!(comps["components"][0]["usable"], false);
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::UnknownCapability);
+}
+
+#[test]
+fn install_activate_rollback_remove_disable() {
+    let s = Sandbox::new("lifecycle");
+    let staging = s.root.join("staging");
+    // build two versions outside the experts dir, then install them through the engine
+    let mk = |v: &str| -> PathBuf {
+        let tmp = Sandbox { root: staging.join(v) };
+        std::fs::create_dir_all(tmp.root.join("experts")).unwrap();
+        let d = tmp.component("echo", v, "ok", json!({}));
+        std::mem::forget(tmp);
+        d
+    };
+    let (v1, v2) = (mk("1.0.0"), mk("2.0.0"));
+    let e = s.engine(|_| {});
+    assert_eq!(e.install(&v1, false).unwrap()["active"], true, "first version becomes active");
+    assert_eq!(e.install(&v2, false).unwrap()["active"], false);
+    assert_eq!(code(e.install(&v2, false)), ErrorCode::Conflict);
+    let comp = |e: &Engine| e.component("echo").unwrap();
+    assert_eq!(comp(&e)["active"], "1.0.0");
+    e.activate("echo", "2.0.0").unwrap();
+    assert_eq!(comp(&e)["active"], "2.0.0");
+    assert_eq!(code(e.remove("echo", "2.0.0")), ErrorCode::Conflict, "active version cannot be removed");
+    e.rollback("echo").unwrap();
+    assert_eq!(comp(&e)["active"], "1.0.0");
+    assert_eq!(code(e.rollback("echo")), ErrorCode::NotFound, "history is consumed");
+    e.remove("echo", "2.0.0").unwrap();
+    assert_eq!(comp(&e)["versions"], json!(["1.0.0"]));
+    e.set_enabled("echo", false).unwrap();
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::UnknownCapability);
+    e.set_enabled("echo", true).unwrap();
+    assert!(e.invoke("fixture.echo", &json!({}), None).is_ok());
+    assert_eq!(code(e.activate("echo", "9.9.9")), ErrorCode::NotFound);
+    assert_eq!(code(e.component("nope")), ErrorCode::NotFound);
+    e.shutdown();
+    let _ = std::fs::remove_dir_all(staging);
+}
+
+#[test]
+fn activation_switches_the_running_process() {
+    let s = Sandbox::new("switch");
+    s.component("echo", "1.0.0", "ok", json!({}));
+    s.component("echo", "2.0.0", "ok", json!({}));
+    std::fs::write(s.root.join("experts/echo/ACTIVE"), "1.0.0").unwrap();
+    let e = s.engine(|_| {});
+    let a = e.invoke("fixture.echo", &json!({}), None).unwrap();
+    assert_eq!(a["version"], "1.0.0");
+    e.activate("echo", "2.0.0").unwrap();
+    let b = e.invoke("fixture.echo", &json!({}), None).unwrap();
+    assert_eq!(b["version"], "2.0.0");
+    assert_ne!(a["output"]["pid"], b["output"]["pid"]);
+}
+
+#[test]
+fn broken_manifest_does_not_break_the_registry() {
+    let s = Sandbox::new("broken");
+    s.component("good", "1.0.0", "ok", json!({}));
+    let bad = s.root.join("experts/bad/1.0.0");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("component.json"), "{ not json").unwrap();
+    let e = s.engine(|_| {});
+    let comps = e.components();
+    let list = comps["components"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    let bad = list.iter().find(|c| c["id"] == "bad").unwrap();
+    assert_eq!(bad["usable"], false);
+    assert!(!bad["problems"].as_array().unwrap().is_empty());
+    assert!(e.invoke("fixture.echo", &json!({}), None).is_ok());
+}
+
+#[test]
+fn concurrent_calls_respect_the_global_limit() {
+    let s = Sandbox::new("conc");
+    for id in ["a1", "a2", "a3", "a4"] {
+        s.component(id, "1.0.0", "ok", json!({"capabilities": [{"name": format!("{id}.echo"), "description": "e",
+            "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}]}));
+    }
+    let e = std::sync::Arc::new(s.engine(|c| c.max_concurrency = 2));
+    let handles: Vec<_> = (0..40)
+        .map(|i| {
+            let e = e.clone();
+            std::thread::spawn(move || e.invoke(&format!("a{}.echo", i % 4 + 1), &json!({"i": i}), None).map(|v| v["output"]["echo"]["i"].clone()))
+        })
+        .collect();
+    let mut ok = 0;
+    for (i, h) in handles.into_iter().enumerate() {
+        assert_eq!(h.join().unwrap().unwrap(), json!(i));
+        ok += 1;
+    }
+    assert_eq!(ok, 40);
+}
+
+#[test]
+fn ask_without_any_experts_still_works() {
+    let s = Sandbox::new("bare");
+    let e = s.engine(|_| {});
+    assert_eq!(e.ask("calculate (12 + 8) * 3")["answer"]["result"], 60);
+    assert_eq!(e.ask("2 * 3 > 5")["answer"]["result"], true);
+    assert_eq!(e.ask("remember that the meeting is on Monday")["status"], "ok");
+    let r = e.ask("what do you know about the meeting?");
+    assert_eq!(r["status"], "ok");
+    assert!(r["answer"]["memories"][0]["text"].as_str().unwrap().contains("Monday"));
+    assert_eq!(e.ask("فيلا للبيع في وهران 300م")["status"], "abstained");
+    assert_eq!(e.ask("tell me a joke")["status"], "abstained");
+    assert_eq!(e.ask("1 / 0")["status"], "error");
+}
+
+#[allow(dead_code)]
+fn _unused(_: &Path) {}

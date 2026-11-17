@@ -1,0 +1,207 @@
+{
+ "label": "this-machine",
+ "when_utc": "2026-11-17T09:28:55Z",
+ "machine": {
+  "platform": "Windows-10-10.0.26200-SP0",
+  "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+  "cpu_count": 12
+ },
+ "binary_mb": 1.09,
+ "components": {
+  "listing-classifier": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "python"
+  },
+  "listing-rules": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "javascript"
+  }
+ },
+ "startup": {
+  "process_to_listening_ms": 26.0,
+  "process_to_first_answer_ms": 36.7
+ },
+ "idle": {
+  "core_rss_mb": 6.3,
+  "cpu_percent_of_one_core": 0.0,
+  "components_running": 0
+ },
+ "isolation": {
+  "core_modules": [
+   "advapi32.dll",
+   "aurioun.exe",
+   "bcryptprimitives.dll",
+   "kernel32.dll",
+   "kernelbase.dll",
+   "msvcrt.dll",
+   "mswsock.dll",
+   "ntdll.dll",
+   "rpcrt4.dll",
+   "sechost.dll",
+   "ucrtbase.dll",
+   "windhawk.dll",
+   "ws2_32.dll"
+  ],
+  "module_count": 13,
+  "gpu_or_llm_or_python_modules": []
+ },
+ "first_listing_request": {
+  "ms": 3278.4,
+  "status": "ok",
+  "steps": [
+   {
+    "component": "listing-classifier",
+    "version": "1.0.0",
+    "ok": true,
+    "cold_start": true,
+    "latency_ms": 3276.971
+   },
+   {
+    "component": "listing-rules",
+    "version": "1.0.0",
+    "ok": true,
+    "cold_start": true,
+    "latency_ms": 191.772
+   }
+  ],
+  "answer": {
+   "area_m2": 80,
+   "deed_type": "acte_notarie",
+   "phone": "0770123456",
+   "property_type": "شقة",
+   "status": "للإيجار"
+  }
+ },
+ "latency_end_to_end": {
+  "listing": {
+   "n": 300,
+   "p50_ms": 3.8,
+   "p95_ms": 27.607,
+   "p99_ms": 28.398,
+   "mean_ms": 11.316,
+   "statuses": {
+    "ok": 200,
+    "conflict": 100
+   }
+  },
+  "calculation": {
+   "n": 300,
+   "p50_ms": 1.023,
+   "p95_ms": 15.763,
+   "p99_ms": 16.823,
+   "mean_ms": 6.813,
+   "statuses": {
+    "ok": 150,
+    "abstained": 150
+   }
+  },
+  "memory_recall": {
+   "n": 300,
+   "p50_ms": 0.885,
+   "p95_ms": 15.617,
+   "p99_ms": 24.835,
+   "mean_ms": 6.377,
+   "statuses": {
+    "ok": 300
+   }
+  }
+ },
+ "memory_after_warm": {
+  "core_rss_mb": 7.8,
+  "components": {
+   "listing-rules": 65.3,
+   "listing-classifier": 152.4
+  },
+  "total_tree_rss_mb": 225.4
+ },
+ "concurrency": {
+  "1": {
+   "requests": 75,
+   "errors": 0,
+   "wall_s": 0.82,
+   "requests_per_s": 91.2,
+   "p95_ms": 26.33
+  },
+  "2": {
+   "requests": 150,
+   "errors": 0,
+   "wall_s": 1.01,
+   "requests_per_s": 148.1,
+   "p95_ms": 28.934
+  },
+  "4": {
+   "requests": 300,
+   "errors": 0,
+   "wall_s": 1.1,
+   "requests_per_s": 272.0,
+   "p95_ms": 30.829
+  },
+  "8": {
+   "requests": 600,
+   "errors": 0,
+   "wall_s": 1.38,
+   "requests_per_s": 434.8,
+   "p95_ms": 33.386
+  }
+ },
+ "crash_recovery": {
+  "note": "Expert process killed externally with taskkill /T /F",
+  "killed_pids": [
+   "30180"
+  ],
+  "next_requests": [
+   {
+    "status": "partial",
+    "ms": 21.6,
+    "classifier": "CRASHED"
+   },
+   {
+    "status": "ok",
+    "ms": 2503.5,
+    "classifier": true
+   },
+   {
+    "status": "ok",
+    "ms": 4.2,
+    "classifier": true
+   }
+  ]
+ },
+ "soak": {
+  "requests": 3000,
+  "failed": 0,
+  "seconds": 29.0,
+  "total_rss_mb_samples": [
+   226.5,
+   226.7,
+   226.7,
+   226.7,
+   226.8,
+   226.9,
+   227.0,
+   227.1,
+   227.1,
+   227.2
+  ]
+ },
+ "memory_pressure": {
+  "budget_mb": 145,
+  "declared_loaded_mb": {
+   "listing-rules": 55,
+   "listing-classifier": 140
+  },
+  "n": 60,
+  "p50_ms": 2735.838,
+  "p95_ms": 2895.408,
+  "p99_ms": 2927.162,
+  "mean_ms": 2543.705,
+  "statuses": {
+   "ok": 40,
+   "conflict": 20
+  },
+  "evictions": 111,
+  "total_rss_mb": 69.7
+ }
+}

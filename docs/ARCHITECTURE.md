@@ -1,80 +1,84 @@
-# Aurioun Core One - architecture
-
-Status of this document: the contract layer and two Experts are implemented and measured.
-The native Core described in section 3 is **designed but not built** (see `STATUS.md`).
+# Architecture
 
 ## 1. Shape
 
 ```
-                 management API (HTTP/JSON, localhost)      future GUI talks only to this
-                              |
-   +--------------------------+---------------------------+
-   |                    Aurioun Core (native)             |
-   |  understand -> plan -> route -> verify               |
-   |  registry | supervisor | scheduler | memory | logic  |
-   +----+-----------------+----------------+--------------+
-        | ACP v1 (JSON lines over stdio, one process per component)
-   +----+-----+     +-----+------+    +----+---------+
-   | Expert   |     | Expert     |    | Adapter      |
-   | (Python) |     | (Node)     |    | Ollama / MCP |
-   +----------+     +------------+    +--------------+
+   GUI (future) ──HTTP/JSON──┐        agent host (Hermes) ──MCP/stdio──┐
+                             v                                         v
+   +---------------------------------------------------------------------------+
+   |                         aurioun (one native process)                      |
+   |  api.rs / mcp.rs / main.rs   thin front ends over engine.rs               |
+   |  engine.rs        ask: understand -> plan -> run in parallel -> verify    |
+   |  understand.rs    intents + manifest-declared routing; else abstain       |
+   |  logic.rs         exact arithmetic and comparisons                        |
+   |  orchestrator.rs  flatten answers, agreement / conflict / uncertainty     |
+   |  memory.rs        MemoryProvider trait; default JSONL + BM25 index        |
+   |  registry.rs      on-disk components, versions, activation, rollback      |
+   |  manifest.rs      parse, validate, compatibility (CPU features via CPUID) |
+   |  supervisor.rs    processes, deadlines, restarts, circuit, budget, LRU    |
+   |  osproc.rs        Windows Job Objects: tree kill, memory ceiling          |
+   +-------------+------------------------+-------------------------+---------+
+                 | ACP v1: JSON lines over stdin/stdout, one process per component
+        +--------+--------+      +--------+--------+       +--------+---------+
+        | listing-        |      | listing-        |       | any future       |
+        | classifier 2.0  |      | rules 1.0       |       | Expert, any      |
+        | Rust, 22 MB     |      | Node, 65 MB     |       | language         |
+        +-----------------+      +-----------------+       +------------------+
 ```
 
-The Core decides *what* has to happen. Experts do the work that needs a model or a
-specialised algorithm. Nothing in the Core imports an Expert; it only reads manifests and
+The Core decides what has to happen; Experts do the work that needs a model or a
+specialised algorithm. The Core never imports an Expert. It reads manifests and
 exchanges messages.
 
-## 2. Decisions and why
+## 2. A request, step by step
 
-| Decision | Reason | Cost accepted |
+1. **Understand** (`understand.rs`). Normalise the text and identify the language
+   (ar / fr / en / mixed). Then check, in order:
+   - the Core's own intents: calculate, remember, recall, capabilities;
+   - each usable capability's `routing.keywords` from its manifest (word-boundary matches
+     on normalised text, at least `min_hits`);
+   - otherwise `Unknown`, answered with `abstained`.
+2. **Plan** (`engine.rs`). Every matching capability becomes an independent step. Steps
+   have no dependencies today, so they run in parallel. The plan is returned with the
+   answer.
+3. **Execute** (`supervisor.rs`).
+   - Each step's input is built from the manifest's `input_template` and validated
+     against `input_schema`.
+   - The supervisor starts the Expert if needed (admission against the memory budget,
+     LRU eviction), then sends `invoke` with a deadline.
+4. **Verify** (`schema.rs`, `orchestrator.rs`).
+   - Outputs must match `output_schema` and contain `output_path`.
+   - Answers are flattened to comparable fields.
+   - Fields reported by more than one Expert are compared. Disagreement becomes
+     `conflict`, and the merged value is `null` with each Expert's value shown.
+   - Self-reported abstention or low confidence becomes `uncertain`, unless another
+     Expert independently agrees.
+   - A failed Expert among successful ones makes the status `partial`.
+
+Statuses: `ok`, `partial`, `conflict`, `uncertain`, `abstained`, `error`.
+
+## 3. Decisions and why
+
+| Decision | Reason | Cost accepted / evidence |
 | --- | --- | --- |
-| Components are separate processes speaking JSON lines on stdio | The only boundary that contains a crash, a leak or a hung native library; works for any language with no FFI; trivially testable from a shell | ~0.2-2 ms of pipe and JSON overhead per call (measured, see benchmarks); one process per loaded Expert |
-| A manifest (`component.json`) declares everything the Core needs | Install, compatibility and resource decisions can be made without starting the component, and a GUI can show them | Manifest numbers can go stale; `memory.measured` marks whether they came from a benchmark |
-| Versions live side by side on disk, an `ACTIVE` file selects one | Install, update and rollback become atomic file operations | Disk use grows until old versions are removed |
-| Lazy loading is a protocol rule (`hello` must not load models) | Idle cost of an installed-but-unused Expert is one small process or nothing | First call pays the load time |
-| No shared weights between components | The two existing Experts share no architecture; sharing across processes would need a memory-mapped weight format neither runtime uses | Revisit only when two Experts use the same encoder |
-| JSON, not Arrow/FlatBuffers, on the wire | Payloads are short texts and small label objects; serialisation is not the bottleneck (inference and feature extraction are) | Unsuitable for images/audio: those should pass file paths or shared-memory handles, to be added as protocol v2 when a vision or audio Expert exists |
-| GPU is never required | Both Experts run on `CPUExecutionProvider`; target machines are CPU-only | None |
+| Core in Rust, no async runtime, two dependencies (`serde`, `serde_json`) | Small binary (1.1 MB), 6 MB idle, no GC pauses, fast start (31 ms) | Threads instead of async; fine at this concurrency |
+| Components are processes speaking JSON lines on stdio | Contains crashes, hangs and leaks; any language, no FFI | 1-2 ms per call through the boundary (measured) |
+| Windows Job Object per component | Kills whole trees (venv `python.exe` is a launcher with a child), enforces a memory ceiling, suppresses crash dialogs | Windows-specific code; other OSes fall back to killing the direct child |
+| Manifest holds routing vocabulary | Keeps the Core free of domain words; adding a domain means adding an Expert, not editing the Core | Keyword routing is coarse; that is stated, and the Core abstains when nothing matches |
+| Versions side by side, `ACTIVE` file, `HISTORY` for rollback | Install, update and rollback are atomic file operations a GUI can drive through the API | Disk grows until old versions are removed |
+| Admission is serialised and counted before release | Two simultaneous cold starts otherwise both saw free budget; found by benchmark, fixed, tested | Cold starts queue behind each other (rare) |
+| Native rewrite of the classifier rather than ONNX Runtime from Rust | 98% of the Python Expert's load time and ~90% of its memory was the scientific Python stack used for TF-IDF; the network is ~4 M parameters | Featuriser had to match scikit-learn exactly: verified on 433 texts |
+| Runtime CPU dispatch (SSE2 / AVX / AVX2+FMA), baseline x86-64 build | One binary for a 2nd-gen i3 (AVX, no AVX2) and modern CPUs | Kernels hand-written with intrinsics; tested for parity at each level |
+| JSON on the wire, not Arrow or FlatBuffers | Payloads are short texts; serialisation is not the bottleneck | Binary payloads (images, audio) need protocol v2 |
+| No weight sharing between Experts | Current Experts share no architecture | Revisit when two Experts use the same encoder |
+| MCP server exposes capabilities, not administration | An agent should use capabilities; installing and removing components stays with a human operator | — |
 
-## 3. The Core (designed, not built)
+## 4. What the measurements changed
 
-Planned as one small native binary. Rust is the intended language: no runtime, a few MB of
-resident memory, and safe concurrency for the supervisor. Modules:
-
-- **registry** - scans `experts/`, validates manifests against `spec/component.schema.json`,
-  checks runtime, CPU features (runtime detection, no AVX2 assumption) and Core-version
-  compatibility; install / remove / enable / disable / activate / rollback.
-- **supervisor** - owns child processes: start, `hello` handshake within
-  `startup_timeout_ms`, per-call deadline, kill on timeout, restart with back-off up to
-  `max_restarts`, then circuit-open (`UNAVAILABLE`).
-- **scheduler** - bounded concurrency sized to physical cores; admits a load only if
-  `sum(loaded_mb)` stays under the configured budget, otherwise unloads the least recently
-  used Expert first; `idle_unload_s` timers.
-- **understanding** - normalisation, language detection, intent to capability matching.
-  Deterministic first; an optional small language model (through the Ollama adapter) only
-  for requests the rules cannot classify. A rules engine is not presented as intelligence:
-  when nothing matches, the Core abstains.
-- **logic** - arithmetic, comparisons, unit handling, validation of Expert outputs against
-  their `output_schema`.
-- **planner / orchestrator** - turns a request into a small DAG of capability calls, runs
-  independent steps concurrently, reconciles overlapping answers (e.g. property type from
-  both Experts), reports disagreement instead of hiding it.
-- **memory / knowledge** - trait with a file-backed default (append-only log plus inverted
-  index); replaceable through the same manifest mechanism (`kind: memory-provider`).
-- **management API** - every administrative operation as a localhost HTTP/JSON endpoint;
-  the CLI is a client of the same API.
-
-## 4. What the measurements already say
-
-On the development machine (i5-12400F), through the full process boundary:
-
-- The rule Expert answers one listing in about 0.25 ms; the classifier in about 1.7 ms
-  (INT8). The process boundary is therefore affordable.
-- The Python classifier costs about 140 MB resident and 2.2 s to load, almost all of it
-  importing scikit-learn/SciPy for the TF-IDF step, not the 4 MB model. **This is the first
-  thing worth rewriting natively**: a native featuriser plus ONNX Runtime (or a hand-written
-  forward pass for this small network) should bring it to a few MB and tens of ms.
-- INT8 is about 1.6x faster than FP32 at batch 1; more threads do not help a model this
-  small, so the default is one thread per Expert.
-
-Full numbers: `benchmarks/results/this-machine/`.
+| Finding | Action | Result |
+| --- | --- | --- |
+| Python classifier: 2.7 s load, 151 MB, 827 MB committed; sklearn/scipy/numpy imports dominate | Profiled step by step (`tools/profile`) | Rewrote it natively: 12 ms load, 22 MB |
+| Committed memory mostly BLAS thread buffers | `OPENBLAS_NUM_THREADS=1` in the 1.0.0 manifest | 827 MB → 119 MB committed |
+| Native network latency-bound at 8 accumulators | Explicit 4×8-lane SIMD dot products | Kernels now ~25 GFLOP/s on this CPU |
+| GELU (f64 `erf` via `exp`) cost 86 µs per text, more than all matrix work | f32 rational `erf` (Eigen/XLA form), checked against f64 | 1.3 µs; parity unchanged |
+| Matrices exceed L2 cache of target laptops | Batched path streams each weight row once per tile of 8 texts | 300 µs → 128 µs per text in-process |

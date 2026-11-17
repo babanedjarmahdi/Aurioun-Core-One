@@ -1,76 +1,99 @@
 # Aurioun Core One
 
-A small, CPU-first intelligence core that understands a request, plans it and delegates the
-specialised work to independently installable Experts.
+A small, CPU-first intelligence core. It understands a request, plans it, sends the
+specialised work to independently installable **Experts**, checks what comes back, and
+says plainly whether the Experts agree, conflict, are uncertain, or whether it cannot
+answer at all.
 
-**Current state: the component contract and two working Experts exist and are measured; the
-native Core itself is not built yet.** Read `STATUS.md` first.
+- Native Rust Core: one 1.1 MB executable, 6 MB resident when idle, 0% CPU when idle,
+  answering 31 ms after start.
+- Experts are separate processes in any language, behind one small protocol
+  (`spec/PROTOCOL.md`). A crashing, hanging or leaking Expert is contained and restarted.
+- GPU, Ollama and Hermes are all optional; none is needed to run.
+
+Read **`STATUS.md`** for what is verified, what is not, and the known limitations.
 
 ## Layout
 
 ```
-spec/                 component manifest schema + ACP v1 protocol
-experts/<id>/<ver>/   installable Experts (manifest, code, model)
-  listing-classifier  Python + ONNX Runtime: property type / status / deed type
-  listing-rules       Node: area, price, phone, location, deed, property type
-tools/conformance/    protocol checker + micro-benchmark (Python standard library only)
-tools/probe/          hardware and instruction-set probe (PowerShell, installs nothing)
-benchmarks/           laptop procedure and measured results
-docs/                 AUDIT, ARCHITECTURE, INTEGRATIONS (Ollama / Hermes)
-core/ adapters/ training/ config/   reserved; empty until the Core is built
+core/                    the Core (Rust): library + `aurioun` CLI/server
+experts/<id>/<version>/  installed Experts: component.json + code + model
+  listing-classifier/2.0.0   native Rust classifier (default; highest version)
+  listing-classifier/1.0.0   same model in Python + ONNX Runtime (kept for comparison)
+  listing-rules/1.0.0        rule-based extractor (Node)
+experts-src/             source of native Experts (Rust workspace members)
+spec/                    component manifest schema + protocol
+training/                exporters from training environments to Expert formats
+tools/                   conformance checker, CPU probe, profilers, system benchmark
+benchmarks/              laptop procedure + measured results
+config/                  example configuration
+docs/                    architecture, guides, reports
 ```
 
-This project does not reference any path inside the original TerraFlow repository.
+## Build and test (development machine)
 
-## Run what exists
-
-Requirements: Python 3.10+, Node 18+.
+Needs Rust (rustup) and Node 18+.
 
 ```bash
-python -m venv .venv-experts
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+Then make a zip for another machine (no Rust needed there):
+
+```bash
+powershell -ExecutionPolicy Bypass -File build.ps1 -Package
+```
+
+## Use
+
+```bash
+target/release/aurioun.exe ask "Appartement F3 à louer centre ville 80m2 acte notarié"
 ```
 
 ```bash
-.venv-experts/Scripts/python.exe -m pip install numpy scipy scikit-learn joblib onnxruntime
+target/release/aurioun.exe ask "calculate (1250 * 3) / 4"
 ```
-
-Check and benchmark the rule Expert:
 
 ```bash
-.venv-experts/Scripts/python.exe tools/conformance/acp_check.py experts/listing-rules/1.0.0
+target/release/aurioun.exe components
 ```
-
-Check and benchmark the classifier Expert (the `--python` path must be absolute):
 
 ```bash
-.venv-experts/Scripts/python.exe tools/conformance/acp_check.py experts/listing-classifier/1.0.0 --python "%CD%/.venv-experts/Scripts/python.exe"
+target/release/aurioun.exe serve
 ```
 
-Probe this machine's CPU features:
+`serve` runs the management and capability API on `http://127.0.0.1:7311`
+(see `docs/MANAGEMENT_API.md`). `aurioun mcp` runs the same capabilities as an MCP server
+for agent hosts such as Hermes Agent (see `docs/INTEGRATIONS.md`).
+
+## Benchmarks
+
+Benchmark this machine:
 
 ```bash
-powershell -ExecutionPolicy Bypass -File tools/probe/cpu-probe.ps1 -Label this-machine
+python tools/bench/system_bench.py --label this-machine
 ```
 
-Full procedure for a target laptop (probe + all benchmarks, results under
-`benchmarks/results/<label>/`):
+On a target laptop, from the unpacked zip:
 
 ```bash
 powershell -ExecutionPolicy Bypass -File benchmarks/run-on-this-machine.ps1 -Label machine-a
 ```
 
-## Talk to an Expert by hand
+Results and their interpretation: `docs/BENCHMARKS.md`, `docs/COMPATIBILITY.md`.
 
-```bash
-echo {"id":1,"op":"invoke","capability":"listing.extract","input":{"texts":["Appartement F3 a louer 80m2"]}} | node experts/listing-rules/1.0.0/server.mjs
-```
+## Documentation
 
-## Writing an Expert
-
-1. Create `experts/<id>/<version>/component.json` following `spec/component.schema.json`.
-2. Implement the six operations in `spec/PROTOCOL.md` in any language.
-3. Run `tools/conformance/acp_check.py` on the directory until every check passes, then
-   copy the measured memory figures into the manifest and set `"measured": true`.
-
-The conformance tool currently sends listing texts as sample input, so it fits text Experts
-with a `{"texts": [...]}` input; other input shapes need their own samples.
+| Topic | File |
+| --- | --- |
+| Architecture and decisions | `docs/ARCHITECTURE.md` |
+| Component interface | `spec/PROTOCOL.md`, `spec/component.schema.json` |
+| Writing and installing an Expert | `docs/EXPERT_GUIDE.md` |
+| Training and model deployment | `docs/TRAINING_AND_DEPLOYMENT.md` |
+| Configuration | `docs/CONFIGURATION.md` |
+| Management API | `docs/MANAGEMENT_API.md` |
+| Dependencies | `docs/DEPENDENCIES.md` |
+| Benchmark report | `docs/BENCHMARKS.md` |
+| CPU compatibility (target laptops) | `docs/COMPATIBILITY.md` |
+| Ollama and Hermes | `docs/INTEGRATIONS.md` |
+| Audit of the original project | `docs/AUDIT.md` |

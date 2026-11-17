@@ -1,0 +1,91 @@
+# Benchmark report
+
+All figures were measured on the development machine only:
+
+- Intel i5-12400F (6 cores / 12 threads; SSE2 … AVX2, FMA; no AVX-512)
+- 16 GB RAM, Windows 11 Pro 26200
+- CPU only
+
+Raw results are in `benchmarks/results/this-machine/`. Single runs, not averaged across
+runs. This CPU is far faster than either target laptop, so these numbers say nothing
+about Machine A or B; the procedure to measure them is in `docs/COMPATIBILITY.md`.
+
+## 1. Core alone
+
+| Metric | Value | Source |
+| --- | --- | --- |
+| Binary size | 1.1 MB | `system.json` |
+| Process start → API answering | 31 ms | `system.json` |
+| Idle resident memory (no Experts running) | 6.2 MB | `system.json` |
+| Idle CPU over 10 s | 0.0% of one core | `system.json` |
+| Calculation request, warm, p50 / p95 | 0.9 / 15.8 ms | `system.json` |
+| Memory recall, warm, p50 / p95 | 1.0 / 15.9 ms | `system.json` |
+| Modules loaded by the Core process | 13, none GPU / Ollama / Hermes / Python / ONNX | `system.json` |
+
+The ~15 ms p95 appears on every request type and probably comes from the Windows timer
+tick on the HTTP path; not investigated (see STATUS.md).
+
+## 2. Each Expert through the process boundary
+
+From `tools/conformance/acp_check.py`; latency is per call; 200 iterations after 10
+warm-up calls.
+
+| Expert | Checks | Start→hello | Idle | Load | Loaded | 1 text p50 / p95 | 32 texts p50 | Texts/s (32) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| listing-classifier 2.0.0 native, AVX2+FMA | 19/19 | 55 ms* | 4.8 MB | 12 ms | 22.3 MB | 0.27 / 0.52 ms | 4.6 ms | 6,772 |
+| listing-classifier 2.0.0 native, AVX forced | 19/19 | 9 ms | 4.8 MB | 12 ms | 22.5 MB | 0.37 / 0.78 ms | 4.9 ms | 6,452 |
+| listing-classifier 2.0.0 native, SSE2 forced | 19/19 | 11 ms | 4.8 MB | 13 ms | 22.4 MB | 0.38 / 0.85 ms | 6.2 ms | 5,022 |
+| listing-classifier 1.0.0 Python INT8, 1 thread | 19/19 | 75 ms | 15.2 MB | 3,069 ms | 138.7 MB | 1.81 / 2.57 ms | 6.0 ms | 5,204 |
+| listing-rules 1.0.0 Node | 19/19 | 54 ms | 50.2 MB | 27 ms | 64.5 MB | 0.23 / 0.37 ms | 4.8 ms | 6,523 |
+
+\* First run after a rebuild (cold file cache); the other two native rows show the warm
+figure.
+
+Other Python 1.0.0 variants (`listing-classifier-*.json`):
+
+- FP32 is 1.5× slower than INT8 at batch 1 (2.69 vs 1.68 ms).
+- 4 ONNX threads gave no gain over 1.
+
+## 3. Where the Python classifier spent its resources
+
+From `classifier-profile-run2.json` and `classifier-profile-blas1.json`.
+
+| Step | Time | Working set | Committed |
+| --- | --- | --- | --- |
+| import numpy | 213 ms | +12 MB | +364 MB (BLAS thread buffers) |
+| import scipy.sparse | 463 ms | +19 MB | +15 MB |
+| import scikit-learn | 1,579 ms | +63 MB | +407 MB |
+| import onnxruntime | 108 ms | +18 MB | +13 MB |
+| vocabularies + model + first inference | 48 ms | +12 MB | +8 MB |
+| **total** | 2.7 s | 151 MB | 827 MB → **119 MB with `OPENBLAS_NUM_THREADS=1`** |
+
+TF-IDF featurisation cost 1.34 ms per text in scikit-learn. The native featuriser takes
+15–18 µs and produces identical features (`features_match_scikit_learn` test).
+
+## 4. Native classifier, in process (`examples/bench.rs`)
+
+| Change | Network time per text |
+| --- | --- |
+| First version: auto-vectorised dot products, f64 GELU | 300 µs |
+| 32-lane accumulators | 210 µs |
+| Explicit SIMD kernels | ~230 µs; this showed the dot product was not the bottleneck |
+| Kernel-level timing: GELU 86 µs, all six 512×512 products 63 µs | — |
+| f32 rational `erf` | GELU 1.3 µs; network 150–190 µs single |
+| Batched path, tiles of 8 | 128 µs per text, including featurisation |
+
+## 5. Whole system (`tools/bench/system_bench.py`)
+
+The same Core in both columns; only the active classifier version differs.
+
+| Metric | Python classifier 1.0.0 | Native classifier 2.0.0 |
+| --- | --- | --- |
+| First listing request (both Experts cold) | 3,278 ms | 121 ms |
+| Warm listing request p50 / p95 | 3.8 / 27.6 ms | 2.3 / 25.5 ms |
+| Memory: Core + both Experts, whole process trees | 225 MB | 104 MB |
+| Throughput, 1 / 2 / 4 / 8 client threads (req/s) | 91 / 148 / 272 / 435 | 121 / 237 / 632 / 1,202 |
+| Classifier killed externally: next 3 requests | partial, ok (2.5 s restart), ok | partial, ok (49 ms restart), ok |
+| Soak: 3,000 requests | 0 failed; 226.5 → 227.2 MB | 0 failed; 104.1 → 105.3 MB |
+| Budget too small for both Experts (forced eviction each request) | 2,736 ms/request p50, 111 evictions | 174 ms/request p50, 111 evictions |
+
+The soak runs show about 1 MB of growth over 3,000 requests in both configurations. That
+is not proof of a leak and not proof of its absence; a longer run would be needed.

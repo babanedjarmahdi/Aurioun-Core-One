@@ -1,0 +1,46 @@
+# Management and capability API
+
+`aurioun serve [--port N]` serves HTTP/1.1 + JSON on **127.0.0.1 only** (no
+authentication). On start it prints one line:
+`{"listening": "http://127.0.0.1:PORT", "pid": N}`. Errors are
+`{"error": {"code", "message"}}` with a matching HTTP status. The CLI calls the same
+engine functions, so anything the CLI can do the API can do, and a GUI needs nothing
+else.
+
+| Method | Path | Body | Purpose |
+| --- | --- | --- | --- |
+| GET | `/v1/health` | | liveness |
+| GET | `/v1/status` | | memory of Core and every Expert tree, failures, circuits, evictions, hardware |
+| GET | `/v1/config` | | effective configuration |
+| GET | `/v1/hardware` | | CPU features (CPUID), RAM |
+| GET | `/v1/capabilities` | | everything the Core can do right now |
+| GET | `/v1/components` | | installed components, versions, usability, problems |
+| GET | `/v1/components/{id}` | | one component incl. manifest |
+| POST | `/v1/components/install` | `{"path", "activate"?}` | install a version from a directory |
+| POST | `/v1/components/{id}/activate` | `{"version"}` | switch version |
+| POST | `/v1/components/{id}/rollback` | | previous version |
+| POST | `/v1/components/{id}/enable` / `disable` | | |
+| POST | `/v1/components/{id}/load` / `unload` | | start + load model / stop process |
+| DELETE | `/v1/components/{id}/versions/{v}` | | remove an inactive version |
+| POST | `/v1/diagnose` | | start, load and health-check every component |
+| POST | `/v1/refresh` | | re-read `experts/` from disk |
+| POST | `/v1/ask` | `{"text"}` | understand, plan, run, verify |
+| POST | `/v1/invoke` | `{"capability", "input", "component"?}` | call one capability directly |
+| POST | `/v1/memory` | `{"text"}` | remember |
+| GET | `/v1/memory?q=...&k=5` | | recall |
+| POST | `/v1/shutdown` | | stop the server and every Expert |
+
+Example `/v1/ask` response (trimmed):
+
+```json
+{
+  "status": "conflict",
+  "answer": {"property_type": "شقة", "area_m2": 80, "status": null},
+  "reconciliation": {"conflicts": ["status"], "fields": {"status": {"status": "conflict",
+     "values": {"listing-classifier": "للإيجار", "listing-rules": "متوفر"}}}},
+  "plan": [{"step": "listing-classifier:listing.classify", "parallel": true}, ...],
+  "steps": [{"component": "listing-classifier", "version": "2.0.0", "ok": true, "latency_ms": 0.4, ...}],
+  "understanding": {"language": "fr", "intent": {"type": "delegate", "routes": [...]}},
+  "timing_ms": {"understand": 0.09, "total": 1.9}
+}
+```

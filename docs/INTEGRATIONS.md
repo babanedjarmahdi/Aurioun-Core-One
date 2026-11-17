@@ -1,46 +1,83 @@
-# Ollama and Hermes (Phase 8 evaluation)
+# Ollama and Hermes
 
-Nothing here is wired into the Core yet, because the Core is not built. This records what
-was checked on the development machine and the integration design that follows from it.
-
-## What is installed and what was verified
-
-| Item | Finding | How it was checked |
-| --- | --- | --- |
-| Ollama | Client and server 0.33.3; server answers on `127.0.0.1:11434` | `GET /api/version` |
-| Ollama models | **None installed** | `GET /api/tags` returned `{"models":[]}` |
-| Hermes | Hermes Agent v0.21.0 (Nous Research), git install | `hermes --version` |
-| Hermes tool interface | MCP client (`hermes mcp add/list/test`) and MCP server (`hermes mcp serve`) | `hermes mcp --help` |
-
-Not verified: any model generation through Ollama (no model is installed, and pulling one is
-a multi-GB download that was not attempted); any Hermes conversation; Hermes resource use.
+Neither is required. The Core runs, and its tests pass, with both absent. The Core
+process loads no code from either (see `isolation` in `system.json`).
 
 ## Roles
 
-They are not alternatives.
+- **Hermes Agent** (Nous Research): an agent that holds a conversation and calls tools
+  over MCP. It needs its own language-model provider.
+- **Ollama**: a local model runtime serving language models over HTTP.
 
-- **Ollama** is a local model runtime: it serves language models over HTTP. For Aurioun it
-  is one possible *language-model component* (`kind: language-model`), used only when the
-  deterministic understanding layer cannot classify a request.
-- **Hermes Agent** is an agent: it holds the conversation, decides which tools to call and
-  calls them through MCP. It needs a model provider of its own (which can be Ollama).
+They are not interchangeable. Hermes is the higher-level agent, and Aurioun is a tool
+provider for it. Ollama could serve models to Hermes, or to Aurioun as an optional
+language-model component.
 
-## Design
+Dependency direction: Hermes → Aurioun (MCP) and, later, Aurioun → Ollama (optional).
+Aurioun depends on neither.
 
-1. `adapters/ollama` - an ACP component exposing `text.generate` / `text.embed` by calling
-   Ollama's HTTP API. If Ollama is absent, the component reports `NOT_READY` and the Core
-   keeps working without it.
-2. `adapters/hermes` - a small MCP server (stdio) that lists every *enabled* Aurioun
-   capability as an MCP tool, generated from the manifests' `input_schema`, and forwards
-   calls to the Core's management API. Registered once with `hermes mcp add`.
+## Hermes: implemented and connected
 
-Direction of dependency: Hermes -> Aurioun (as tools) and Aurioun -> Ollama (as an optional
-model). The Core depends on neither.
+`aurioun mcp` is a Model Context Protocol server (newline-delimited JSON-RPC 2.0 over
+stdio; protocol versions 2025-06-18, 2025-03-26, 2024-11-05). It is compiled into the
+Core binary, so it adds no process, port or dependency.
 
-## CPU-only caveat for the target laptops
+Tools exposed (generated from the registry at `tools/list` time):
 
-A language model is by far the heaviest thing in this picture. On a 2nd-generation i3 with
-no AVX2, only very small quantised models (around 1 GB or less) are realistic, at a few
-tokens per second, and Hermes-style tool calling needs a model that follows tool schemas
-reliably. This must be measured on the laptops before anything is promised; until then the
-Core's default path must not require a language model at all.
+| Tool | What it does |
+| --- | --- |
+| `aurioun_ask` | free-text request through understanding, planning, Experts and verification |
+| `core_calculate` | exact arithmetic and comparisons |
+| `memory_remember`, `memory_recall` | persistent memory |
+| `aurioun_components`, `aurioun_status` | read-only inspection |
+| one tool per capability of every usable Expert | e.g. `listing_classify`, `listing_extract`; schema = manifest `input_schema` |
+
+Install, activate and remove are **not** exposed to agents.
+
+Registered on this machine with (writes `~/AppData/Local/hermes/config.yaml`):
+
+```bash
+hermes mcp add aurioun --command "E:/New folder (3)/TRF Project/Aurioun Core One/target/release/aurioun.exe" --connect-timeout 30 --args --root "E:/New folder (3)/TRF Project/Aurioun Core One" mcp
+```
+
+Verified with Hermes' own test, which started the server and listed its tools:
+
+```
+hermes mcp test aurioun
+  ✓ Connected (1359ms)
+  ✓ Tools discovered: 8
+```
+
+Not verified: a Hermes conversation that calls the tools. That needs Hermes' configured
+model provider, which may be a paid or external service, so it was not run. To try it:
+
+```bash
+hermes chat
+```
+
+Ask it, for example, to classify "شقة F3 للكراء 80m2".
+
+To undo the registration:
+
+```bash
+hermes mcp remove aurioun
+```
+
+## Ollama: designed, not implemented
+
+Ollama 0.33.3 is installed and its API answers on 127.0.0.1:11434, but **no model is
+installed** (`GET /api/tags` returns `{"models": []}`). With nothing to run, an adapter
+could not be verified, so none was built.
+
+Design, for when a model is installed:
+
+- `experts/ollama-llm/<version>/` would be an ACP component (`kind: language-model`)
+  offering `text.generate` and `text.embed`. It would call Ollama's HTTP API and report
+  `NOT_READY` when Ollama or the model is missing.
+- The understanding layer would call it only for requests nothing else matches. Today
+  those are answered `abstained`.
+
+On the target laptops a language model is by far the heaviest component. On a
+Sandy Bridge i3 without AVX2, only small quantised models (≤ ~1 GB) are plausible, at a
+few tokens per second. Measure before relying on it; the Core's default path must not
+need it.

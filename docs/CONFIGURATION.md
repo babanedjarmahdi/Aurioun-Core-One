@@ -1,0 +1,45 @@
+# Configuration
+
+The Core runs with no configuration file. To change anything, create
+`config/aurioun.json` (example: `config/aurioun.example.json`) or pass
+`--config <file>`. Unknown keys are rejected so typos do not pass silently.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `experts_dir` | `experts` | Where components are installed (relative to the project root) |
+| `data_dir` | `data` | Memory store and component logs (`data/logs/<id>.log` = stderr) |
+| `runtimes` | python: `.venv-experts/Scripts/python.exe`, node: `node` | Substituted for `${name}` in entrypoints |
+| `memory_budget_mb` | 1024 | Sum of running components' `memory.loaded_mb` may not exceed this; least recently used idle components are stopped to make room |
+| `min_free_ram_mb` | 256 | Below this much free RAM, idle components are stopped (checked every sweep and before each start) |
+| `max_concurrency` | 0 = logical CPUs / 2, clamped to 1..4 | Expert calls in flight at once |
+| `api_port` | 7311 | Management API, bound to 127.0.0.1 |
+| `sweep_interval_s` | 5 | Idle and memory-pressure checks |
+| `min_confidence` | 0.6 | Expert answers below this are treated as uncertain |
+| `hard_memory_factor` | 3.0 | Per-component committed-memory ceiling = factor × `loaded_mb` (at least 128 MB); 0 disables |
+
+Per-component settings live in each `component.json`:
+
+- `health.startup_timeout_ms`, `health.invoke_timeout_ms`;
+- `health.idle_unload_s`: stop the process after this long unused, 0 = never;
+- `errors.max_restarts`: consecutive failures before the circuit opens for 30 s;
+- `errors.on_crash`: `restart` or `disable`;
+- `entrypoint.env`: for example `AURIOUN_KERNELS=baseline|avx` to force a kernel level in
+  the native classifier, or `AURIOUN_PRECISION=fp32` for the Python one.
+
+Project root discovery, in order:
+
+1. `--root`
+2. the `AURIOUN_ROOT` environment variable
+3. the nearest parent of the current directory containing `spec/PROTOCOL.md`
+4. the same search from the executable's directory
+
+## Suggested settings for the target laptops
+
+These are untested until the laptop benchmarks run.
+
+| | Machine A (i5 6th gen, likely 8 GB) | Machine B (i3 2nd gen, likely 4 GB) |
+| --- | --- | --- |
+| `memory_budget_mb` | 512 | 160 (native classifier + rules = 78 MB declared) |
+| `min_free_ram_mb` | 512 | 384 |
+| `max_concurrency` | 0 (= 2) | 1 |
+| listing-classifier version | 2.0.0 | 2.0.0 (1.0.0 needs 140 MB and 3 s per cold start) |

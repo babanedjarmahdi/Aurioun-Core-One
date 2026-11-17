@@ -6,12 +6,9 @@
     "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
     "cpu_count": 12
   },
-  "when_utc": "2026-11-16T23:00:27Z",
-  "disk_mb": 19.21,
-  "env_overrides": [
-    "AURIOUN_PRECISION=int8",
-    "AURIOUN_THREADS=1"
-  ],
+  "when_utc": "2026-11-17T09:16:27Z",
+  "disk_mb": 19.22,
+  "env_overrides": [],
   "passed": 19,
   "failed": 0,
   "checks": [
@@ -48,7 +45,7 @@
     {
       "check": "component is not loaded after hello (lazy loading)",
       "pass": true,
-      "detail": "{'id': 2, 'ok': True, 'result': {'status': 'idle', 'loaded': False, 'rss_mb': 15.1}}"
+      "detail": "{'id': 2, 'ok': True, 'result': {'status': 'idle', 'loaded': False, 'rss_mb': 15.2}}"
     },
     {
       "check": "unknown op -> BAD_REQUEST",
@@ -73,12 +70,12 @@
     {
       "check": "errors did not load the model",
       "pass": true,
-      "detail": "{'id': 8, 'ok': True, 'result': {'status': 'idle', 'loaded': False, 'rss_mb': 15.2}}"
+      "detail": "{'id': 8, 'ok': True, 'result': {'status': 'idle', 'loaded': False, 'rss_mb': 15.3}}"
     },
     {
       "check": "load succeeds",
       "pass": true,
-      "detail": "{'id': 9, 'ok': True, 'result': {'loaded': True, 'load_ms': 2194.4}}"
+      "detail": "{'id': 9, 'ok': True, 'result': {'loaded': True, 'load_ms': 3068.5}}"
     },
     {
       "check": "invoke succeeds",
@@ -112,10 +109,10 @@
     }
   ],
   "bench": {
-    "startup_to_hello_ms": 72.0,
+    "startup_to_hello_ms": 75.2,
     "rss_idle_mb": 15.2,
-    "load_ms": 2194.6,
-    "first_invoke_batch8_ms": 7.57,
+    "load_ms": 3069.0,
+    "first_invoke_batch8_ms": 16.61,
     "sample_output": [
       {
         "property_type": {
@@ -150,31 +147,31 @@
     ],
     "batch1": {
       "iterations": 200,
-      "p50_ms": 1.677,
-      "p95_ms": 2.231,
-      "p99_ms": 2.528,
-      "mean_ms": 1.737,
-      "texts_per_s": 575.6
+      "p50_ms": 1.813,
+      "p95_ms": 2.565,
+      "p99_ms": 3.457,
+      "mean_ms": 1.921,
+      "texts_per_s": 520.6
     },
     "batch8": {
       "iterations": 200,
-      "p50_ms": 2.583,
-      "p95_ms": 3.272,
-      "p99_ms": 3.534,
-      "mean_ms": 2.679,
-      "texts_per_s": 2985.9
+      "p50_ms": 3.227,
+      "p95_ms": 3.913,
+      "p99_ms": 4.331,
+      "mean_ms": 3.306,
+      "texts_per_s": 2419.7
     },
     "batch32": {
       "iterations": 200,
-      "p50_ms": 5.455,
-      "p95_ms": 7.093,
-      "p99_ms": 7.987,
-      "mean_ms": 5.671,
-      "texts_per_s": 5642.6
+      "p50_ms": 6.04,
+      "p95_ms": 7.087,
+      "p99_ms": 7.665,
+      "mean_ms": 6.15,
+      "texts_per_s": 5203.6
     },
-    "rss_loaded_mb": 139.5,
-    "unload_ms": 18.48,
-    "rss_after_unload_mb": 137.0,
-    "reload_plus_invoke_ms": 30.2
+    "rss_loaded_mb": 138.7,
+    "unload_ms": 24.96,
+    "rss_after_unload_mb": 136.2,
+    "reload_plus_invoke_ms": 32.5
   }
 }

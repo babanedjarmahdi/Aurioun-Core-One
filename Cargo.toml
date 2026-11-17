@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["core", "experts-src/listing-classifier-native"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Proprietary"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+# Unwinding stays on: a panic in one request thread of the Core must not take the whole
+# process down (std::thread isolates it).

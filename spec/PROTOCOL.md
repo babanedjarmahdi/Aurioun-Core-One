@@ -52,9 +52,52 @@ Rules:
 | `NOT_READY` | dependency or model missing | no |
 | `INTERNAL` | unexpected failure inside the component | yes |
 
-The Core adds its own outcomes around these: `TIMEOUT` (deadline passed, process killed
-and restarted), `CRASHED` (process exited mid-request) and `UNAVAILABLE` (circuit open
-after repeated crashes).
+The Core adds its own outcomes around these:
+
+| Code | Meaning |
+| --- | --- |
+| `TIMEOUT` | deadline passed; the whole process tree is killed and restarted on the next call |
+| `CRASHED` | the process exited mid-request, including being stopped by the memory ceiling |
+| `UNAVAILABLE` | circuit open for 30 s after `max_restarts` consecutive failures |
+| `RESOURCE_EXHAUSTED` | the component cannot fit in the memory budget, even after evicting idle components |
+| `INCOMPATIBLE` | `hello` identity differs from the manifest, or the manifest cannot run on this machine |
+
+## Entrypoint resolution
+
+- `${name}` → the interpreter configured under `runtimes.name` (e.g. `${python}`).
+- `${dir}` → the version directory.
+- A command containing `/` or `\` → relative to the version directory (`.exe` optional
+  on Windows).
+- A bare command → searched on `PATH`.
+- Working directory = the version directory.
+
+## What the Core enforces around every component
+
+- **Startup:** `hello` within `health.startup_timeout_ms`, with an identity that matches
+  the manifest.
+- **Deadlines:** each `invoke` within `health.invoke_timeout_ms`.
+- **Process tree (Windows):** the component and everything it starts run in one Job
+  Object. Stopping kills the whole tree; crash dialogs are suppressed.
+- **Memory ceiling (Windows):** committed memory ≤ `hard_memory_factor` ×
+  `memory.loaded_mb` (default 3×, at least 128 MB).
+- **Memory budget:** the sum of `memory.loaded_mb` of running components ≤
+  `memory_budget_mb`; least recently used idle components are stopped to make room.
+- **Schemas:** input checked against `input_schema` before sending, output against
+  `output_schema` before use.
+- **Idle stop:** components unused for `health.idle_unload_s` are stopped.
+- **Logs:** stderr goes to `data/logs/<id>.log`.
+
+## Routing (optional, per capability)
+
+```json
+"routing": {"keywords": [...], "min_hits": 2,
+            "input_template": {"texts": ["$TEXT"]}, "output_path": "/predictions/0"}
+```
+
+The Core's understanding layer sends free text to a capability when at least `min_hits`
+keywords occur in the request (word boundaries, normalised text). `$TEXT` in the template
+is replaced by the request; `output_path` (JSON pointer) selects the answer to reconcile
+with other Experts.
 
 ## Lifecycle on disk
 

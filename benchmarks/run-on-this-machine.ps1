@@ -1,29 +1,56 @@
-# Reproducible benchmark run for one machine (use it on Machine A and Machine B).
+# Reproducible benchmark run for one machine (Machine A: i5 6th gen HQ, Machine B: i3 2nd gen).
 #
 #   powershell -ExecutionPolicy Bypass -File benchmarks\run-on-this-machine.ps1 -Label machine-a
+#   powershell -ExecutionPolicy Bypass -File benchmarks\run-on-this-machine.ps1 -Label machine-b -Quick
 #
-# Prerequisites on the machine: Python 3.10+ and Node 18+ on PATH. Nothing else.
-# Results land in benchmarks\results\<Label>\ as JSON; commit that folder.
-param([Parameter(Mandatory = $true)][string]$Label)
+# Prerequisites on the laptop (no Rust, no compiler, no GPU needed):
+#   - this folder, built on another machine with `build.ps1 -Package` (it ships aurioun.exe
+#     and the native Expert's binary)
+#   - Windows 10 or 11 (the Rust and Node runtimes used here do not support Windows 7/8)
+#   - Node 18+ on PATH (rule Expert)
+#   - Python 3.10+ on PATH (benchmark scripts use only the standard library)
+#   - optional, -IncludePython: pip access to install numpy/scipy/scikit-learn/onnxruntime
+#     for the Python classifier 1.0.0 comparison
+# Results land in benchmarks\results\<Label>\ as JSON. Copy that folder back.
+param([Parameter(Mandatory = $true)][string]$Label, [switch]$Quick, [switch]$IncludePython)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 Set-Location $root
 $out = "benchmarks\results\$Label"
-
-# 1. Hardware and instruction sets, read from the OS (not assumed from the CPU name).
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\probe\cpu-probe.ps1 -Label $Label | Out-Null
-
-# 2. Environment for the Python Expert.
-if (-not (Test-Path .venv-experts)) { python -m venv .venv-experts }
-$py = Join-Path $root '.venv-experts\Scripts\python.exe'
-& $py -m pip install --quiet numpy scipy scikit-learn joblib onnxruntime
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+$aurioun = Join-Path $root 'target\release\aurioun.exe'
 $env:PYTHONUTF8 = '1'
 
-# 3. Conformance + latency + memory for each Expert and configuration.
-& $py tools\conformance\acp_check.py experts\listing-rules\1.0.0 --out "$out\listing-rules.json"
-foreach ($cfg in @(@('int8', '1'), @('fp32', '1'), @('int8', '2'))) {
-  & $py tools\conformance\acp_check.py experts\listing-classifier\1.0.0 --python $py `
-    --env "AURIOUN_PRECISION=$($cfg[0])" --env "AURIOUN_THREADS=$($cfg[1])" `
-    --out "$out\listing-classifier-$($cfg[0])-t$($cfg[1]).json"
+Write-Host '1/6 hardware: OS view and CPUID view of instruction sets'
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\probe\cpu-probe.ps1 -Label $Label | Out-Null
+& $aurioun hardware | Out-File -Encoding utf8 "$out\cpuid.json"
+
+Write-Host '2/6 component health'
+& $aurioun diagnose | Out-File -Encoding utf8 "$out\diagnose.json"
+
+Write-Host '3/6 per-Expert conformance + latency + memory'
+python tools\conformance\acp_check.py experts\listing-rules\1.0.0 --out "$out\listing-rules.json"
+foreach ($k in @('auto', 'avx', 'baseline')) {
+  $args_ = @('tools\conformance\acp_check.py', 'experts\listing-classifier\2.0.0', '--out', "$out\listing-classifier-native-$k.json")
+  if ($k -ne 'auto') { $args_ += @('--env', "AURIOUN_KERNELS=$k") }
+  python @args_
 }
-Write-Host "Done. Reports are in $out"
+
+if ($IncludePython) {
+  Write-Host '4/6 Python classifier 1.0.0 (comparison)'
+  if (-not (Test-Path .venv-experts)) { python -m venv .venv-experts }
+  $py = Join-Path $root '.venv-experts\Scripts\python.exe'
+  & $py -m pip install --quiet numpy scipy scikit-learn joblib onnxruntime
+  & $py tools\conformance\acp_check.py experts\listing-classifier\1.0.0 --python $py --out "$out\listing-classifier-python-int8.json"
+  & $py tools\profile\profile_classifier.py experts\listing-classifier\1.0.0 | Out-File -Encoding utf8 "$out\classifier-profile.json"
+} else {
+  Write-Host '4/6 Python classifier comparison skipped (use -IncludePython)'
+}
+
+Write-Host '5/6 whole system (startup, idle, latency, concurrency, crash, soak, memory pressure)'
+$sys = @('tools\bench\system_bench.py', '--label', $Label)
+if ($Quick) { $sys += '--quick' }
+python @sys
+
+Write-Host '6/6 done'
+Write-Host "Results: $out"

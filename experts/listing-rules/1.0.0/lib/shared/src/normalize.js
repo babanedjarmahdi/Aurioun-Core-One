@@ -23,19 +23,18 @@ export function parseAreaFromName(name) {
 
 export function parseAreaFromText(text) {
   if (!text) return null;
-  const normalized = toWest(text);
+  // Decimal comma between digits ("80,5 m²", "٨٠٫٥") -> decimal point, before toWest()
+  // turns commas into spaces.
+  const t = toWest(String(text).replace(/([0-9٠-٩]),([0-9٠-٩])/g, '$1.$2').replace(/٫/g, '.'));
 
-  // 1. Hectare support
-  if (/هكتار/.test(normalized)) {
-    const m = normalized.match(/(\d+(?:\.\d+)?)\s*هكتار/);
-    if (m) return Math.round(parseFloat(m[1]) * 10000); // 1 هكتار = 10,000 m²
-    const mBare = normalized.match(/(\d+(?:\.\d+)?)/);
-    if (mBare) return Math.round(parseFloat(mBare[1]) * 10000);
-    return null;
-  }
+  // 1. Hectares (Arabic, French, English). Only a number written next to the unit counts;
+  //    an unrelated number elsewhere in the text (a phone, a price) is never used.
+  const ha = t.match(/(\d+(?:\.\d+)?)\s*(?:هكتارات|هكتار|hectares?|ha)(?![\p{L}\p{N}])/iu);
+  if (ha) return Math.round(parseFloat(ha[1]) * 10000); // 1 ha = 10,000 m²
+  if (/هكتار|hectare/i.test(t)) return null;
 
   // 2. Explicit dimension product (e.g. 10*40, 10x40, 14 م على 14)
-  const dimProduct = normalized.match(/(\d+(?:\.\d+)?)\s*(?:[*xX]|م?\s*على\s*)\s*(\d+(?:\.\d+)?)/);
+  const dimProduct = t.match(/(\d+(?:\.\d+)?)\s*(?:[*xX×]|م?\s*على\s*)\s*(\d+(?:\.\d+)?)/);
   if (dimProduct) {
     const w = parseFloat(dimProduct[1]);
     const l = parseFloat(dimProduct[2]);
@@ -44,15 +43,24 @@ export function parseAreaFromText(text) {
     }
   }
 
-  // 3. Explicit unit match (e.g. 240م², 150م, 300 متر مربع, 425 م)
-  const unitMatch = normalized.match(/(\d+(?:\.\d+)?)\s*(?:م²|م2|متر\s*مربع|متر|م(?:\s|$|[,،.\+]))/);
-  if (unitMatch) {
+  // 3. Explicit unit (Arabic or Latin script): 240م², 150م, 300 متر مربع, 80m2, 80 m², 80m²,
+  //    80 m^2, 80 sqm, 80 sq m, 80 mètres carrés, 80 metres carres, 80 m.
+  const unit = new RegExp(
+    String.raw`(\d+(?:\.\d+)?)\s*(?:` +
+      String.raw`م²|م2|متر\s*مربع|امتار|أمتار|متر|م(?=\s|$|[,،.+)])` +
+      String.raw`|m\s*²|m\s*2(?!\d)|m\^2|sq\.?\s*m(?![\p{L}])|sqm|square\s*met(?:er|re)s?` +
+      String.raw`|m[eè]tres?\s*carr[eé]s?|meters?|metres?|m(?![\p{L}\p{N}])` +
+      ')',
+    'giu',
+  );
+  // First unit-bearing number in a plausible range ("6 امتار" of frontage is skipped).
+  for (const unitMatch of t.matchAll(unit)) {
     const val = parseFloat(unitMatch[1]);
     if (val >= 10 && val <= 1000000) return Math.round(val);
   }
 
   // 4. Fallback to bare number only if reasonable area magnitude
-  const m = normalized.match(/^(\d+(?:\.\d+)?)\s*$/);
+  const m = t.match(/^(\d+(?:\.\d+)?)\s*$/);
   if (m) {
     const val = parseFloat(m[1]);
     if (val >= 20 && val <= 50000) return Math.round(val);

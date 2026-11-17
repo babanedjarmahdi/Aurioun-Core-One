@@ -1,0 +1,18 @@
+[package]
+name = "aurioun-core"
+description = "Aurioun Core One: registry, supervisor, scheduler, understanding, planning, verification, memory, management API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurioun"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aurioun"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -3,29 +3,74 @@
   "title": "Aurioun component manifest",
   "type": "object",
   "required": [
-    "id", "version", "kind", "protocol", "entrypoint", "capabilities", "dependencies",
-    "runtime", "hardware", "memory", "execution_modes", "compatibility", "health", "errors"
+    "id",
+    "version",
+    "kind",
+    "protocol",
+    "entrypoint",
+    "capabilities",
+    "dependencies",
+    "runtime",
+    "hardware",
+    "memory",
+    "execution_modes",
+    "compatibility",
+    "health",
+    "errors"
   ],
   "additionalProperties": false,
   "properties": {
-    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,62}$"},
-    "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
     "kind": {
       "enum": [
-        "expert", "tool", "language-model", "inference-engine", "knowledge-provider",
-        "memory-provider", "training-backend", "execution-provider", "core-module"
+        "expert",
+        "tool",
+        "language-model",
+        "inference-engine",
+        "knowledge-provider",
+        "memory-provider",
+        "training-backend",
+        "execution-provider",
+        "core-module"
       ]
     },
-    "description": {"type": "string"},
-    "protocol": {"const": 1},
+    "description": {
+      "type": "string"
+    },
+    "protocol": {
+      "const": 1
+    },
     "entrypoint": {
       "type": "object",
-      "required": ["command", "args"],
+      "required": [
+        "command",
+        "args"
+      ],
       "additionalProperties": false,
       "properties": {
-        "command": {"type": "string", "description": "Executable name or ${runtime} placeholder"},
-        "args": {"type": "array", "items": {"type": "string"}},
-        "env": {"type": "object", "additionalProperties": {"type": "string"}}
+        "command": {
+          "type": "string",
+          "description": "Executable name or ${runtime} placeholder"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
       }
     },
     "capabilities": {
@@ -33,83 +78,227 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["name", "description", "input_schema", "output_schema"],
+        "required": [
+          "name",
+          "description",
+          "input_schema",
+          "output_schema"
+        ],
         "additionalProperties": false,
         "properties": {
-          "name": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]+$"},
-          "description": {"type": "string"},
-          "languages": {"type": "array", "items": {"type": "string"}},
-          "input_schema": {"type": "object"},
-          "output_schema": {"type": "object"}
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]+$"
+          },
+          "description": {
+            "type": "string"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "input_schema": {
+            "type": "object"
+          },
+          "output_schema": {
+            "type": "object"
+          },
+          "routing": {
+            "type": "object",
+            "description": "Optional: lets the Core route free text to this capability. The Core holds no domain vocabulary of its own.",
+            "required": [
+              "keywords",
+              "input_template",
+              "output_path"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "keywords": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "min_hits": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "input_template": {
+                "description": "Input object; the string \"$TEXT\" is replaced by the request text"
+              },
+              "output_path": {
+                "type": "string",
+                "description": "JSON pointer to the single-text answer, e.g. /predictions/0"
+              }
+            }
+          }
         }
       }
     },
     "dependencies": {
       "type": "object",
-      "required": ["components", "packages"],
+      "required": [
+        "components",
+        "packages"
+      ],
       "additionalProperties": false,
       "properties": {
-        "components": {"type": "array", "items": {"type": "string"}},
-        "packages": {"type": "array", "items": {"type": "string"}}
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "runtime": {
       "type": "object",
-      "required": ["language", "requires"],
+      "required": [
+        "language",
+        "requires"
+      ],
       "additionalProperties": false,
       "properties": {
-        "language": {"type": "string"},
-        "requires": {"type": "string", "description": "e.g. python>=3.10, node>=18, native"}
+        "language": {
+          "type": "string"
+        },
+        "requires": {
+          "type": "string",
+          "description": "e.g. python>=3.10, node>=18, native"
+        }
       }
     },
     "hardware": {
       "type": "object",
-      "required": ["cpu_features", "gpu"],
+      "required": [
+        "cpu_features",
+        "gpu"
+      ],
       "additionalProperties": false,
       "properties": {
-        "arch": {"type": "array", "items": {"type": "string"}},
-        "cpu_features": {"type": "array", "items": {"type": "string"}, "description": "Features that MUST be present, e.g. sse4.1"},
-        "gpu": {"enum": ["none", "optional", "required"]}
+        "arch": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cpu_features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Features that MUST be present, e.g. sse4.1"
+        },
+        "gpu": {
+          "enum": [
+            "none",
+            "optional",
+            "required"
+          ]
+        }
       }
     },
     "memory": {
       "type": "object",
-      "required": ["idle_mb", "loaded_mb"],
+      "required": [
+        "idle_mb",
+        "loaded_mb"
+      ],
       "additionalProperties": false,
       "properties": {
-        "idle_mb": {"type": "number"},
-        "loaded_mb": {"type": "number"},
-        "measured": {"type": "boolean", "description": "true only if the numbers come from a benchmark run"}
+        "idle_mb": {
+          "type": "number"
+        },
+        "loaded_mb": {
+          "type": "number"
+        },
+        "measured": {
+          "type": "boolean",
+          "description": "true only if the numbers come from a benchmark run"
+        }
       }
     },
-    "execution_modes": {"type": "array", "minItems": 1, "items": {"enum": ["process", "in-process", "remote"]}},
-    "concurrency": {"type": "integer", "minimum": 1},
+    "execution_modes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "process",
+          "in-process",
+          "remote"
+        ]
+      }
+    },
+    "concurrency": {
+      "type": "integer",
+      "minimum": 1
+    },
     "compatibility": {
       "type": "object",
-      "required": ["core", "os"],
+      "required": [
+        "core",
+        "os"
+      ],
       "additionalProperties": false,
       "properties": {
-        "core": {"type": "string", "description": "Supported Core versions, e.g. >=0.1"},
-        "os": {"type": "array", "items": {"type": "string"}}
+        "core": {
+          "type": "string",
+          "description": "Supported Core versions, e.g. >=0.1"
+        },
+        "os": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "health": {
       "type": "object",
-      "required": ["startup_timeout_ms", "invoke_timeout_ms"],
+      "required": [
+        "startup_timeout_ms",
+        "invoke_timeout_ms"
+      ],
       "additionalProperties": false,
       "properties": {
-        "startup_timeout_ms": {"type": "integer"},
-        "invoke_timeout_ms": {"type": "integer"},
-        "idle_unload_s": {"type": "integer"}
+        "startup_timeout_ms": {
+          "type": "integer"
+        },
+        "invoke_timeout_ms": {
+          "type": "integer"
+        },
+        "idle_unload_s": {
+          "type": "integer"
+        }
       }
     },
     "errors": {
       "type": "object",
-      "required": ["on_crash", "max_restarts"],
+      "required": [
+        "on_crash",
+        "max_restarts"
+      ],
       "additionalProperties": false,
       "properties": {
-        "on_crash": {"enum": ["restart", "disable"]},
-        "max_restarts": {"type": "integer", "minimum": 0}
+        "on_crash": {
+          "enum": [
+            "restart",
+            "disable"
+          ]
+        },
+        "max_restarts": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     }
   }

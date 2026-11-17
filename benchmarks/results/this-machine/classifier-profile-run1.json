@@ -1,0 +1,77 @@
+{
+ "python": "3.11.16",
+ "steps": [
+  {
+   "step": "interpreter start",
+   "ms": 0.0,
+   "working_set_mb": 14.7,
+   "private_mb": 8.1
+  },
+  {
+   "step": "import numpy",
+   "ms": 232.7,
+   "working_set_mb": 27.0,
+   "private_mb": 371.7
+  },
+  {
+   "step": "import scipy.sparse",
+   "ms": 664.3,
+   "working_set_mb": 45.4,
+   "private_mb": 385.7
+  },
+  {
+   "step": "import sklearn (TfidfVectorizer, FeatureUnion)",
+   "ms": 2366.7,
+   "working_set_mb": 110.1,
+   "private_mb": 794.6
+  },
+  {
+   "step": "import onnxruntime",
+   "ms": 154.2,
+   "working_set_mb": 126.5,
+   "private_mb": 805.3
+  },
+  {
+   "step": "import joblib",
+   "ms": 0.2,
+   "working_set_mb": 126.5,
+   "private_mb": 805.3
+  },
+  {
+   "step": "unpickle vectorizer (vocabularies)",
+   "ms": 22.5,
+   "working_set_mb": 127.6,
+   "private_mb": 807.3
+  },
+  {
+   "step": "ONNX session int8 (3.8 MB file)",
+   "ms": 111.5,
+   "working_set_mb": 137.4,
+   "private_mb": 813.3
+  },
+  {
+   "step": "first inference int8",
+   "ms": 19.9,
+   "working_set_mb": 137.9,
+   "private_mb": 814.3
+  },
+  {
+   "step": "ONNX session fp32 (15.2 MB file)",
+   "ms": 66.8,
+   "working_set_mb": 150.6,
+   "private_mb": 826.0
+  },
+  {
+   "step": "first inference fp32",
+   "ms": 3.9,
+   "working_set_mb": 150.6,
+   "private_mb": 827.0
+  }
+ ],
+ "featurise_one_text_ms": 1.297,
+ "vocabulary_sizes": {
+  "char": 3000,
+  "word": 1500
+ },
+ "total_ms": 3903.8
+}

@@ -1,0 +1,18 @@
+[package]
+name = "listing-classifier-native"
+description = "Native (Rust) listing-classifier Expert: TF-IDF featuriser + wide & deep network, no Python at runtime"
+version = "2.0.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "listing_classifier"
+path = "src/lib.rs"
+
+[[bin]]
+name = "listing-classifier"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+regex = { workspace = true }

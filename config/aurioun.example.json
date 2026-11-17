@@ -1,0 +1,15 @@
+{
+  "experts_dir": "experts",
+  "data_dir": "data",
+  "runtimes": {
+    "python": ".venv-experts/Scripts/python.exe",
+    "node": "node"
+  },
+  "memory_budget_mb": 1024,
+  "min_free_ram_mb": 256,
+  "max_concurrency": 0,
+  "api_port": 7311,
+  "sweep_interval_s": 5,
+  "min_confidence": 0.6,
+  "hard_memory_factor": 3.0
+}

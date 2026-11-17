@@ -72,7 +72,7 @@ export const ALGERIA_WILAYAS = [
  */
 export const ALGERIA_COMMUNES = [
   // Ghardaïa Region (47)
-  { wilaya_code: '47', name_ar: 'غرداية', name_fr: 'Ghardaïa', lat: 32.4909, lon: 3.6735, aliases: ['تغردايت', 'وسط المدينة', 'قصر غرداية'] },
+  { wilaya_code: '47', name_ar: 'غرداية', name_fr: 'Ghardaïa', lat: 32.4909, lon: 3.6735, aliases: ['تغردايت', 'قصر غرداية'] }, // 'وسط المدينة' (city centre) removed: generic, placed every city centre in Ghardaïa
   { wilaya_code: '47', name_ar: 'بني يزقن', name_fr: 'Beni Isguen', lat: 32.4750, lon: 3.6833, aliases: ['بن يزقن', 'يزقن', 'أطفيان'] },
   { wilaya_code: '47', name_ar: 'العطف', name_fr: 'El Atteuf', lat: 32.4780, lon: 3.7480, aliases: ['قصر العطف', 'تاجنينت'] },
   { wilaya_code: '47', name_ar: 'بنورة', name_fr: 'Bounoura', lat: 32.4833, lon: 3.7000, aliases: ['قصر بونورة', 'أت بنور'] },
