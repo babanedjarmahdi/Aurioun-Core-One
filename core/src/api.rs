@@ -130,6 +130,18 @@ fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
     let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(text.as_bytes()));
 }
 
+fn is_chat_path(path: &str) -> bool {
+    matches!(path.trim_end_matches('/'), "/v1/chat/completions" | "/chat/completions")
+}
+
+fn respond_sse(stream: &mut TcpStream, body: &str) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body.as_bytes()));
+}
+
 fn body_str<'a>(req: &'a Request, key: &str) -> Result<&'a str> {
     req.body.get(key).and_then(Value::as_str).ok_or_else(|| CoreError::new(ErrorCode::BadRequest, format!("body needs a string '{key}'")))
 }
@@ -140,6 +152,7 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
     let m = req.method.as_str();
     let r = match (m, segs.as_slice()) {
         ("GET", ["v1", "health"]) => Ok(json!({"ok": true, "core_version": crate::CORE_VERSION})),
+        ("GET", ["v1", "models"]) | ("GET", ["models"]) => Ok(crate::openai::models()),
         ("GET", ["v1", "status"]) => Ok(engine.status()),
         ("GET", ["v1", "config"]) => Ok(engine.config_json()),
         ("GET", ["v1", "hardware"]) => Ok(crate::hw::report()),
@@ -198,6 +211,16 @@ pub fn serve(engine: Arc<Engine>, port: u16, ready: impl FnOnce(u16)) -> Result<
         std::thread::spawn(move || {
             let (status, body, quit) = match read_request(&mut stream) {
                 Err(e) => (e.code.http_status(), json!({"error": e.to_json()}), false),
+                // OpenAI-compatible chat (OpenCode etc.); may answer as server-sent events.
+                Ok(req) if req.method == "POST" && is_chat_path(&req.path) => match crate::openai::complete(&engine, &req.body) {
+                    Ok(crate::openai::Completion::Json(v)) => (200, v, false),
+                    Ok(crate::openai::Completion::Sse(text)) => {
+                        respond_sse(&mut stream, &text);
+                        active2.fetch_sub(1, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(m) => (400, json!({"error": {"message": m, "type": "invalid_request_error"}}), false),
+                },
                 Ok(req) => {
                     let (r, quit) = handle(&engine, &req);
                     match r {

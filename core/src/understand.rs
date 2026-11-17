@@ -63,10 +63,14 @@ fn strip_prefix<'a>(original: &'a str, normalized: &str, prefixes: &[&str]) -> O
     None
 }
 
+const QUOTES: &[char] = &['"', '\'', '`', '«', '»', '“', '”', '‘', '’'];
+
 pub fn understand(text_: &str, entries: &[Entry]) -> Understanding {
-    let normalized = text::normalize(text_);
-    let language = text::detect_language(text_);
-    let intent = classify(text_, &normalized, entries);
+    // Pasted or relayed requests often arrive wrapped in quotes ("...", «...»).
+    let core = text_.trim().trim_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace());
+    let normalized = text::normalize(core);
+    let language = text::detect_language(core);
+    let intent = classify(core, &normalized, entries);
     Understanding { text: text_.to_string(), normalized, language, intent }
 }
 
@@ -162,6 +166,13 @@ mod tests {
         assert_eq!(intent("que sais-tu sur Ahmed"), Intent::Recall { query: "Ahmed".into() });
         assert_eq!(intent("help"), Intent::Capabilities);
         assert_eq!(intent("ماذا تستطيع؟"), Intent::Capabilities);
+    }
+
+    #[test]
+    fn wrapping_quotes_are_ignored() {
+        assert_eq!(intent("\"calculate (1250 * 3) / 4\""), Intent::Calculate { expression: "(1250 * 3) / 4".into() });
+        assert_eq!(intent("« remember that Oran is sunny »"), Intent::Remember { text: "Oran is sunny".into() });
+        assert_eq!(intent("'help'"), Intent::Capabilities);
     }
 
     #[test]

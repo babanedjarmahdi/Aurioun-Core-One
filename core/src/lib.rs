@@ -12,6 +12,7 @@ pub mod hw;
 pub mod logic;
 pub mod manifest;
 pub mod mcp;
+pub mod openai;
 pub mod memory;
 pub mod orchestrator;
 pub mod osproc;
