@@ -17,7 +17,8 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 | `listing-classifier` 2.0.0 (native Rust) | 19/19 protocol checks; parity with PyTorch on 433 texts (max probability difference 4.2e-7, 0 changed predictions) on the SSE2, AVX and AVX2+FMA kernels |
 | `listing-classifier` 1.0.0 (Python, kept) | 19/19 protocol checks |
 | `listing-rules` 1.0.0 (Node) | 19/19 protocol checks; 6 unit tests |
-| MCP server (`aurioun mcp`) | 2 tests; registered in Hermes Agent 0.21.0, whose own test reports "Connected, Tools discovered: 8" |
+| MCP server (`aurioun mcp`) | 2 tests; OpenCode reports it connected; Hermes Agent 0.21.0 reported "Connected, Tools discovered: 8" (registration since lost: Hermes was reinstalled) |
+| OpenAI-compatible chat endpoint for OpenCode | 5 unit tests; OpenCode 1.19.6 sessions: listing, calculation, memory, refusal; title requests not executed |
 | Build and packaging (`build.ps1 -Package`) | zip unpacked into an unrelated folder and run from there |
 
 ## Implemented but not verified

@@ -104,13 +104,42 @@ pub enum Completion {
     Sse(String),
 }
 
+/// Chat clients send auxiliary requests (OpenCode: a "title generator" system prompt with
+/// the user's message repeated). Answering them through `ask` would run the request a
+/// second time, e.g. saving a note twice, so they get a title and nothing is executed.
+pub fn is_title_request(body: &Value) -> bool {
+    body.get("messages").and_then(Value::as_array).map_or(false, |ms| {
+        ms.iter().any(|m| {
+            let t = text_of(m.get("content").unwrap_or(&Value::Null)).to_lowercase();
+            (m.get("role").and_then(Value::as_str) == Some("system") && t.contains("title generator"))
+                || (m.get("role").and_then(Value::as_str) == Some("user") && t.trim_start().starts_with("generate a title"))
+        })
+    })
+}
+
+/// Single-line title of at most 50 characters taken from the user's own words.
+pub fn title_for(text: &str) -> String {
+    let t: String = text
+        .trim()
+        .trim_matches(|c: char| "\"'`«»“”‘’".contains(c) || c.is_whitespace())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if t.chars().count() <= 50 {
+        return if t.is_empty() { "Aurioun Core One".into() } else { t };
+    }
+    let cut: String = t.chars().take(49).collect();
+    let cut = cut.rsplit_once(' ').map(|(a, _)| a.to_string()).unwrap_or(cut);
+    format!("{cut}…")
+}
+
 pub fn complete(engine: &Engine, body: &Value) -> Result<Completion, String> {
     let text = last_user_text(body).ok_or("no user message with text")?;
     if let Some(path) = std::env::var_os("AURIOUN_DEBUG_CHAT") {
         // Troubleshooting only: keep the last request body (it may contain the user's text).
         let _ = std::fs::write(path, serde_json::to_string_pretty(body).unwrap_or_default());
     }
-    let reply = render(&engine.ask(&text));
+    let reply = if is_title_request(body) { title_for(&text) } else { render(&engine.ask(&text)) };
     let id = format!(
         "chatcmpl-{}",
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
@@ -149,6 +178,24 @@ mod tests {
         assert_eq!(last_user_text(&b).unwrap(), "second\npart");
         assert!(last_user_text(&json!({"messages": [{"role": "user", "content": "  "}]})).is_none());
         assert!(last_user_text(&json!({})).is_none());
+    }
+
+    #[test]
+    fn title_requests_are_recognised_and_not_executed() {
+        // Shape captured from OpenCode 1.19.6.
+        let title = json!({"max_tokens": 4096, "messages": [
+            {"role": "system", "content": "You are a title generator. You output ONLY a thread title. Nothing else."},
+            {"role": "user", "content": "Generate a title for this conversation: "},
+            {"role": "user", "content": "\"remember that X\""}]});
+        let main = json!({"tools": [], "messages": [
+            {"role": "system", "content": "You are opencode, an interactive CLI tool"},
+            {"role": "user", "content": "\"remember that X\""}]});
+        assert!(is_title_request(&title));
+        assert!(!is_title_request(&main));
+        assert_eq!(title_for("\"remember that X\""), "remember that X");
+        let long = title_for(&"word ".repeat(40));
+        assert!(long.chars().count() <= 50 && long.ends_with('…'));
+        assert_eq!(title_for("  "), "Aurioun Core One");
     }
 
     #[test]

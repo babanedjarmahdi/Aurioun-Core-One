@@ -29,6 +29,11 @@ else.
 | POST | `/v1/memory` | `{"text"}` | remember |
 | GET | `/v1/memory?q=...&k=5` | | recall |
 | POST | `/v1/shutdown` | | stop the server and every Expert |
+| GET | `/v1/models` | | OpenAI-compatible model list (`aurioun-core-one`) |
+| POST | `/v1/chat/completions` | OpenAI chat request | last user message → `ask`, reply as text (JSON or SSE stream); title-generation requests return a title and run nothing |
+
+Setting `AURIOUN_DEBUG_CHAT=<file>` before `serve` writes the last chat request body to
+that file. It may contain the user's text, so use it for troubleshooting only.
 
 Example `/v1/ask` response (trimmed):
 
