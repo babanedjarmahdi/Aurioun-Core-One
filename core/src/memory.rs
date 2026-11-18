@@ -26,8 +26,15 @@ pub trait MemoryProvider: Send + Sync {
 
 /// Weight of meaning vs. keywords when both are available.
 const SEMANTIC_WEIGHT: f64 = 0.7;
-/// Below this cosine a note is not considered related by meaning alone.
-const MIN_COSINE: f64 = 0.35;
+/// Below this cosine a note is not considered related by meaning alone. Cross-language
+/// matches are weak (a correct English-to-Arabic match measured 0.36), so the floor is low
+/// and noise is removed by `MEANING_MARGIN` instead.
+const MIN_COSINE: f64 = 0.30;
+/// By meaning, only the best note and those within this distance of it are returned: the
+/// right note is usually clearly ahead (0.47 vs 0.30, 0.78 vs 0.44), while a fixed
+/// threshold either drops weak cross-language matches or lets same-language noise in.
+/// Both values were set on 11 questions x 8 notes (2026-11-18), a small sample.
+const MEANING_MARGIN: f64 = 0.08;
 
 #[derive(Default)]
 struct Index {
@@ -90,13 +97,19 @@ impl Index {
     fn search(&self, query: &str, k: usize, qvec: Option<&[f32]>) -> Vec<(usize, f64, f64, Option<f64>)> {
         let (kw, ideal) = self.bm25(query);
         let q = qvec.and_then(unit);
+        let cosines: Vec<Option<f64>> = self
+            .vecs
+            .iter()
+            .map(|v| match (&q, v) {
+                (Some(q), Some(v)) => Some(q.iter().zip(v).map(|(a, b)| (a * b) as f64).sum::<f64>()),
+                _ => None,
+            })
+            .collect();
+        let best_cos = cosines.iter().flatten().cloned().fold(f64::NEG_INFINITY, f64::max);
         let mut out = Vec::new();
         for d in 0..self.docs.len() {
             let kwn = kw.get(&d).map_or(0.0, |s| (s / ideal).min(1.0)); // share of the query matched
-            let cos = match (&q, &self.vecs[d]) {
-                (Some(q), Some(v)) => Some(q.iter().zip(v).map(|(a, b)| (a * b) as f64).sum::<f64>()),
-                _ => None,
-            };
+            let cos = cosines[d];
             let score = match cos {
                 Some(c) => SEMANTIC_WEIGHT * c.max(0.0) + (1.0 - SEMANTIC_WEIGHT) * kwn,
                 None => kwn,
@@ -104,7 +117,7 @@ impl Index {
             // With vectors, a stray shared word is not enough: the meaning must be close, or
             // most of the query must match literally (names, numbers, places).
             let related = match cos {
-                Some(c) => c >= MIN_COSINE || kwn >= 0.5,
+                Some(c) => (c >= MIN_COSINE && c >= best_cos - MEANING_MARGIN) || kwn >= 0.5,
                 None => kwn > 0.0,
             };
             if related {
@@ -257,6 +270,29 @@ mod tests {
         assert_eq!(reloaded.search("x", 1, Some(&[1.0, 0.0, 0.0])).unwrap()[0]["id"], 1);
         // non-finite or zero vectors are ignored, not stored
         assert_eq!(m.add("bad vector", "t", Some(&[f32::NAN, 0.0, 0.0])).unwrap()["semantic"], false);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn by_meaning_only_the_best_and_near_ties_are_returned() {
+        let p = tmp("margin");
+        let m = FileMemory::new(p.clone());
+        let unit = |c: f32| [c, (1.0 - c * c).sqrt(), 0.0];
+        m.add("right note", "t", Some(&unit(0.78))).unwrap(); // cosine 0.78 with the query
+        m.add("noise a", "t", Some(&unit(0.44))).unwrap(); // above the floor, far behind
+        m.add("near tie", "t", Some(&unit(0.73))).unwrap(); // within the margin
+        let hits = m.search("zzz", 5, Some(&[1.0, 0.0, 0.0])).unwrap();
+        let ids: Vec<u64> = hits.iter().map(|h| h["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, vec![1, 3]);
+        // a weak best match is still returned when it clears the floor...
+        let weak = FileMemory::new(tmp("weak"));
+        weak.add("cross-language match", "t", Some(&unit(0.36))).unwrap();
+        weak.add("other", "t", Some(&unit(0.26))).unwrap();
+        assert_eq!(weak.search("zzz", 5, Some(&[1.0, 0.0, 0.0])).unwrap().len(), 1);
+        // ...and nothing below it
+        let none = FileMemory::new(tmp("none"));
+        none.add("unrelated", "t", Some(&unit(0.14))).unwrap();
+        assert!(none.search("zzz", 5, Some(&[1.0, 0.0, 0.0])).unwrap().is_empty());
         let _ = std::fs::remove_file(p);
     }
 

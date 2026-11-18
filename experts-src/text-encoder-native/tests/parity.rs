@@ -24,7 +24,7 @@ fn fixture() -> Option<Vec<Value>> {
 }
 
 fn model() -> Option<Encoder> {
-    let dir = root().join("experts/text-encoder/1.0.0/model");
+    let dir = root().join("experts/text-encoder/1.1.0/model");
     if !dir.join("weights.bin").exists() {
         eprintln!("skipped: {} has no weights.bin (run training/train_intents.py)", dir.display());
         return None;

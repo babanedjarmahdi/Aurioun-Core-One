@@ -124,13 +124,78 @@ def listings(td, dropped):
     return out
 
 
+def read_xlsx(path):
+    """{sheet name: [row tuples]} using only the standard library (an .xlsx file is zipped
+    XML). Values as openpyxl gives them with data_only=True for the cell types used here:
+    shared / inline strings, numbers (integral ones as int), booleans; rows padded to the
+    sheet's width."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    m = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    z = zipfile.ZipFile(path)
+
+    def text(node):
+        direct = node.find(f"{m}t")
+        if direct is not None:
+            return direct.text or ""
+        return "".join(t.text or "" for r in node.findall(f"{m}r") for t in r.findall(f"{m}t"))
+
+    shared = [text(si) for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall(f"{m}si")] if "xl/sharedStrings.xml" in z.namelist() else []
+    targets = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+
+    def col_index(ref):
+        n = 0
+        for ch in ref:
+            if not ch.isalpha():
+                break
+            n = n * 26 + ord(ch.upper()) - 64
+        return n - 1
+
+    sheets = {}
+    for sh in ET.fromstring(z.read("xl/workbook.xml")).find(f"{m}sheets"):
+        t = targets[sh.get(f"{rel}id")]
+        part = t.lstrip("/") if t.startswith("/") else "xl/" + t
+        rows = []
+        for row in ET.fromstring(z.read(part)).iter(f"{m}row"):
+            cells = {}
+            for c in row.findall(f"{m}c"):
+                kind, v = c.get("t"), c.find(f"{m}v")
+                if kind == "s":
+                    val = shared[int(v.text)]
+                elif kind == "inlineStr":
+                    val = text(c.find(f"{m}is"))
+                elif v is None:
+                    val = None
+                elif kind == "b":
+                    val = v.text == "1"
+                elif kind in ("str", "e"):
+                    val = v.text
+                else:
+                    num = float(v.text)
+                    val = int(num) if num.is_integer() else num
+                cells[col_index(c.get("r"))] = val
+            rows.append(cells)
+        width = max((max(r) + 1 for r in rows if r), default=0)
+        sheets[sh.get("name")] = [tuple(r.get(i) for i in range(width)) for r in rows]
+    return sheets
+
+
+def load_sheets(path):
+    try:
+        import openpyxl
+    except ImportError:
+        return read_xlsx(path)
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    return {ws.title: list(ws.iter_rows(values_only=True)) for ws in wb.worksheets}
+
+
 def crm(td):
     """Real CRM rows: property notes (listing text) and client requests (search intents)."""
-    import openpyxl
-
-    wb = openpyxl.load_workbook(os.path.join(td, "CRM_GPT_Immobilier_Employees_V8_10_2_2.xlsx"), read_only=True, data_only=True)
+    wb = load_sheets(os.path.join(td, "CRM_GPT_Immobilier_Employees_V8_10_2_2.xlsx"))
     props, requests = [], []
-    rows = list(wb["العقارات"].iter_rows(values_only=True))
+    rows = wb["العقارات"]
     head = [str(h).strip() if h else "" for h in rows[0]]
     col = {h: i for i, h in enumerate(head)}
     for r in rows[1:]:
@@ -143,7 +208,7 @@ def crm(td):
         props.append({"id": f"CRM-{r[col['معرف العقار']]}", "text": text,
                       "property_type": r[col["نوع العقار"]], "status": r[col["حالة العقار"]]})
     for sheet, text_cols in (("العملاء", ["النوع المطلوب", "الموقع المفضل", "تفاصيل الطلب"]), ("المتابعة اليومية", ["ملاحظات المتابعة"])):
-        rows = list(wb[sheet].iter_rows(values_only=True))
+        rows = wb[sheet]
         head = [str(h).strip() if h else "" for h in rows[0]]
         for r in rows[1:]:
             parts = [str(r[head.index(c)]).strip() for c in text_cols if c in head and r[head.index(c)] not in (None, "")]
@@ -160,6 +225,12 @@ TYPES = {
 }
 PLACES = ["غرداية", "بني يزقن", "بنورة", "صالوحة", "وهران", "قسنطينة", "الجزائر العاصمة", "ورقلة", "متليلي", "العطف"]
 PLACES_LAT = ["Ghardaïa", "Oran", "Alger", "Constantine", "Ouargla", "Béni Isguen", "Metlili", "Bounoura", "Tlemcen", "Sétif"]
+# Subjects of notes (deliberately not "installments", which the question test set uses).
+TOPICS = {
+    "ar": ["السعر", "القرض البنكي", "موعد الزيارة", "تخفيض السعر", "الوثائق", "حقوق الموثق", "العربون"],
+    "fr": ["le prix", "le crédit bancaire", "la date de visite", "une baisse de prix", "les papiers", "les frais de notaire", "l'acompte"],
+    "en": ["the price", "a bank loan", "the visit date", "a price cut", "the paperwork", "the notary fees", "the deposit"],
+}
 NAMES = ["أحمد", "محمد", "صالح", "عمر", "يوسف", "Karim", "Ahmed", "Sofiane", "Yacine", "Nadia"]
 
 
@@ -169,7 +240,7 @@ def fill(rng, tpl, lang):
             .replace("{N}", str(rng.choice([60, 80, 90, 120, 150, 200, 250, 300, 400, 500])))
             .replace("{M}", str(rng.choice([350, 600, 900, 1200, 1500, 2500])))
             .replace("{A}", str(rng.randint(2, 999))).replace("{B}", str(rng.randint(2, 99)))
-            .replace("{NAME}", rng.choice(NAMES)))
+            .replace("{NAME}", rng.choice(NAMES)).replace("{X}", rng.choice(TOPICS[lang])))
 
 
 TEMPLATES = {
@@ -274,6 +345,54 @@ EXTRA_TEMPLATES = {
                      "en": ["Which team will win the league?", "How do I learn to code?", "Write a song for me"]},
     "property.search_fr_en": {},
 }
+
+# Recall asked as a plain question about a stored fact, without a recall verb ("did X
+# agree...?"). Added 2026-11-18 after the question test set (intent_test3_questions.jsonl,
+# written first) showed 3/18 correct. The wording avoids that set's sentences.
+QUESTION_RECALL = {
+    "fr": ["Est-ce que {NAME} a accepté {X} ?", "{NAME} a-t-il confirmé la visite ?", "Le propriétaire à {P} est-il d'accord pour {X} ?",
+           "C'est quand déjà la visite avec {NAME} ?", "Combien voulait mettre {NAME} déjà ?", "Qu'avait demandé {NAME} pour {T} ?",
+           "{NAME} préférait quel quartier ?", "Le client de {P} voulait combien de pièces ?", "Est-ce que le vendeur à {P} négocie encore ?",
+           "Tu te rappelles si {NAME} veut acheter ou louer ?", "Qu'a dit {NAME} au sujet de {X} ?", "Qui s'intéressait à {T} à {P} ?"],
+    "en": ["Did {NAME} accept {X}?", "Has {NAME} confirmed the visit?", "Is the owner in {P} okay with {X}?",
+           "When was the visit with {NAME} planned?", "How much did {NAME} want to spend?", "Which area did {NAME} prefer?",
+           "Was the seller of {T} willing to go lower?", "Do you remember if {NAME} wants to buy or rent?", "What did {NAME} say about {X}?",
+           "Who was interested in {T} in {P}?", "Is {NAME} still interested?", "Did we agree on {X} with {NAME}?"],
+    "ar": ["واش {NAME} قبل {X}؟", "هل أكد {NAME} الزيارة؟", "المالك تاع {P} موافق على {X}؟", "وقتاش كانت الزيارة مع {NAME}؟",
+           "قداش حب يخلص {NAME}؟", "{NAME} واش من حومة كان يحب؟", "هل البائع في {P} مستعد ينقص في {X}؟",
+           "تتفكر إذا {NAME} حاب يشري ولا يكري؟", "واش قال {NAME} على {X}؟", "شكون اللي كان مهتم ب{T} في {P}؟",
+           "هل الزبون {NAME} مازال مهتم؟", "اتفقنا مع {NAME} على {X} ولا لا؟"],
+}
+# The same facts stated, to be saved: the contrast the model has to learn.
+STATEMENT_REMEMBER = {
+    "fr": ["Note que {NAME} a accepté {X}", "Retiens que le propriétaire à {P} est d'accord pour {X}", "Enregistre : {NAME} a confirmé la visite"],
+    "en": ["Remember that {NAME} accepted {X}", "Note that the owner in {P} is okay with {X}", "Save this: {NAME} confirmed the visit"],
+    "ar": ["سجل أن {NAME} قبل {X}", "تذكر أن المالك تاع {P} موافق على {X}", "احفظ: {NAME} أكد الزيارة"],
+}
+# Counterweights: the same question words asking about availability (a search) or about
+# the world (out of scope), so "question" alone does not mean "recall".
+QUESTION_SEARCH = {
+    "ar": ["عندكم {T} فارغة في {P}؟", "واش تلقى لي {T} في {P}؟", "واش عندك {T} قريبة من {P}؟", "شكون عندو {T} للبيع في {P}؟",
+           "وقتاش يكون عندكم {T} في {P}؟", "واش كاين {T} فيها {B} غرف؟"],
+    "fr": ["Y a-t-il quelque chose comme {T} à louer à {P} ?", "Qui vend {T} à {P} en ce moment ?", "Quand aurez-vous {T} à {P} ?",
+           "Est-ce qu'il reste {T} de {N} m² à {P} ?"],
+    "en": ["Got any {T} for rent near {P}?", "Who is selling {T} in {P} right now?", "When will you have {T} in {P}?",
+           "Is any {T} of {N} m² still available in {P}?"],
+}
+QUESTION_OUT_OF_SCOPE = {
+    "ar": ["شكون ربح كأس العالم؟", "وقتاش يبدا رمضان هاد العام؟", "واش هي عاصمة كندا؟", "شكون كتب رواية اللص والكلاب؟",
+           "واش راهو الجو في قسنطينة؟", "شحال عمر برج إيفل؟", "شكون أول واحد طلع للقمر؟"],
+    "fr": ["Qui a gagné la coupe du monde ?", "Quand commence le ramadan cette année ?", "Quelle est la capitale du Canada ?",
+           "Qui a écrit Les Misérables ?", "Quel temps fait-il à Constantine ?", "Qui a marché sur la Lune en premier ?"],
+    "en": ["Who won the world cup?", "When does Ramadan start this year?", "What is the capital of Canada?",
+           "Who wrote Hamlet?", "What's the weather like in Constantine?", "Who first walked on the Moon?"],
+}
+for intent, extra in (("property.search", QUESTION_SEARCH), ("out_of_scope", QUESTION_OUT_OF_SCOPE)):
+    for lang, tpls in extra.items():
+        EXTRA_TEMPLATES[intent].setdefault(lang, []).extend(tpls)
+for intent, extra in (("memory.recall", QUESTION_RECALL), ("memory.remember", STATEMENT_REMEMBER)):
+    for lang, tpls in extra.items():
+        EXTRA_TEMPLATES[intent].setdefault(lang, []).extend(tpls)
 for intent, by_lang in EXTRA_TEMPLATES.items():
     if intent in TEMPLATES:
         for lang, tpls in by_lang.items():

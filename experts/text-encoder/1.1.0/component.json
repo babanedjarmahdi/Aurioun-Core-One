@@ -1,0 +1,138 @@
+{
+  "id": "text-encoder",
+  "version": "1.1.0",
+  "kind": "expert",
+  "description": "Multilingual sentence encoder (Arabic, French, English) with an intent head. paraphrase-multilingual-MiniLM-L12-v2 (Apache-2.0), vocabulary pruned to ar/fr/en, int8 word table; native Rust, no Python at runtime. 1.1.0: intent head retrained with question-form recall (\"did X agree...?\") and matching search / out-of-scope questions.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/text-encoder",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "text.embed",
+      "description": "L2-normalised 384-dimensional sentence embeddings; the same meaning in Arabic, French or English lands close together.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "embeddings",
+          "dim"
+        ],
+        "properties": {
+          "embeddings": {
+            "type": "array",
+            "items": {
+              "type": "array"
+            }
+          },
+          "dim": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "text.intent",
+      "description": "What the user wants: listing.analyze, property.search, calculate, memory.remember, memory.recall, help, greeting, out_of_scope.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "predictions"
+        ],
+        "properties": {
+          "predictions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "intent",
+                "confidence"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 5,
+    "loaded_mb": 140,
+    "measured": true
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 20000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  }
+}

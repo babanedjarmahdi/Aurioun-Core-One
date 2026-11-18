@@ -95,8 +95,8 @@ impl Engine {
     fn understand(&self, text: &str, entries: &[Entry]) -> Understanding {
         let mut u = understand::understand(text, entries);
         if u.needs_model() {
-            if let Some((label, confidence)) = self.model_intent(understand::strip_quotes(text)) {
-                u.apply_model(&label, confidence, entries);
+            if let Some(ranked) = self.model_intent(understand::strip_quotes(text)) {
+                u.apply_ranked(&ranked, entries);
             }
         }
         u
@@ -395,10 +395,19 @@ impl Engine {
 
     /// `text.intent` prediction, or None when no encoder is installed or it fails (the
     /// Core then keeps its rule and keyword understanding).
-    fn model_intent(&self, text: &str) -> Option<(String, f64)> {
+    fn model_intent(&self, text: &str) -> Option<Vec<(String, f64)>> {
         let r = self.invoke("text.intent", &json!({"texts": [text]}), None).ok()?;
         let p = r.pointer("/output/predictions/0")?;
-        Some((p["intent"].as_str()?.to_string(), p["confidence"].as_f64()?))
+        let mut ranked: Vec<(String, f64)> = p["ranked"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| Some((x["intent"].as_str()?.to_string(), x["p"].as_f64()?)))
+            .collect();
+        if ranked.is_empty() {
+            ranked.push((p["intent"].as_str()?.to_string(), p["confidence"].as_f64()?));
+        }
+        Some(ranked)
     }
 
     /// Sentence embedding for semantic memory, or None without an encoder.

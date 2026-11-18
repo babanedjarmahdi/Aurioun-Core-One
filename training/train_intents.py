@@ -103,6 +103,7 @@ def main():
     ap.add_argument("--intents", default=os.path.join(HERE, "data", "intents.jsonl"))
     ap.add_argument("--test", default=os.path.join(HERE, "intent_test_handwritten.jsonl"), help="development set (errors were inspected)")
     ap.add_argument("--frozen", default=os.path.join(HERE, "intent_test2_frozen.jsonl"), help="final test set, written before tuning")
+    ap.add_argument("--extra-test", action="append", default=[], help="further test sets to score with the exported head")
     ap.add_argument("--out", required=True)
     ap.add_argument("--fixture", required=True)
     ap.add_argument("--max-tokens", type=int, default=128)
@@ -143,16 +144,6 @@ def main():
     W, b = train_head(X[~is_val], y[~is_val], len(labels))
     T = fit_temperature(X[is_val] @ W.T + b, y[is_val])
     val = score(softmax((X[is_val] @ W.T + b) / T), y[is_val], labels)
-    held = score(softmax((Xte @ W.T + b) / T), yte, labels, [t["lang"] for t in test])
-    for e in held["errors"]:
-        e.append(test[e[0]]["text"])
-
-    frozen = [json.loads(l) for l in open(args.frozen, encoding="utf-8")]
-    Xfz = emb([t["text"] for t in frozen])
-    yfz = np.array([li[t["intent"]] for t in frozen])
-    fz = score(softmax((Xfz @ W.T + b) / T), yfz, labels, [t["lang"] for t in frozen])
-    for e in fz["errors"]:
-        e.append(frozen[e[0]]["text"])
 
     # cross-lingual transfer: Arabic-only training, French/English evaluation
     ar = np.array([d["lang"] == "ar" for d in data])
@@ -160,10 +151,28 @@ def main():
     nonar = np.array([t["lang"] in ("fr", "en") for t in test])
     cross = score(softmax(Xte[nonar] @ Wa.T + ba), yte[nonar], labels, [t["lang"] for t in test if t["lang"] in ("fr", "en")])
     cross.pop("errors")
-    # final head on all training data, same temperature
+    # final head on all training data, same temperature. The dev and test scores below
+    # are computed with THIS head, the one that is exported (until 2026-11-18 they came
+    # from the 80% head used for validation, which is not the shipped model).
     W, b = train_head(X, y, len(labels))
+    held = score(softmax((Xte @ W.T + b) / T), yte, labels, [t["lang"] for t in test])
+    for e in held["errors"]:
+        e.append(test[e[0]]["text"])
+    frozen = [json.loads(l) for l in open(args.frozen, encoding="utf-8")]
+    Xfz = emb([t["text"] for t in frozen])
+    yfz = np.array([li[t["intent"]] for t in frozen])
+    fz = score(softmax((Xfz @ W.T + b) / T), yfz, labels, [t["lang"] for t in frozen])
+    for e in fz["errors"]:
+        e.append(frozen[e[0]]["text"])
+    extra = {}
+    for path in args.extra_test:
+        rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+        r = score(softmax((emb([t["text"] for t in rows]) @ W.T + b) / T), np.array([li[t["intent"]] for t in rows]), labels, [t["lang"] for t in rows])
+        for e in r["errors"]:
+            e.append(rows[e[0]]["text"])
+        extra[os.path.basename(path)] = r
     metrics = {"labels": labels, "train_examples": int(len(y)), "temperature": round(T, 4), "validation": val,
-               "dev_handwritten": held, "frozen_test": fz, "cross_lingual_arabic_only_training": cross,
+               "dev_handwritten": held, "frozen_test": fz, "extra_tests": extra, "cross_lingual_arabic_only_training": cross,
                "train_by_lang": collections.Counter(d["lang"] for d in data)}
     print(json.dumps({k: v for k, v in metrics.items() if k != "labels"}, ensure_ascii=False, indent=1, default=dict))
 

@@ -1,0 +1,279 @@
+{
+ "labels": [
+  "calculate",
+  "greeting",
+  "help",
+  "listing.analyze",
+  "memory.recall",
+  "memory.remember",
+  "out_of_scope",
+  "property.search"
+ ],
+ "train_examples": 2168,
+ "temperature": 0.8018,
+ "validation": {
+  "n": 402,
+  "accuracy": 0.9776,
+  "per_intent_recall": {
+   "calculate": 1.0,
+   "greeting": 1.0,
+   "help": 1.0,
+   "listing.analyze": 0.9821,
+   "memory.recall": 0.9821,
+   "memory.remember": 0.9796,
+   "out_of_scope": 1.0,
+   "property.search": 0.9355
+  },
+  "mean_confidence_correct": 0.9792,
+  "mean_confidence_wrong": 0.7024,
+  "errors": [
+   [
+    21,
+    "property.search",
+    "listing.analyze"
+   ],
+   [
+    43,
+    "property.search",
+    "listing.analyze"
+   ],
+   [
+    119,
+    "listing.analyze",
+    "property.search"
+   ],
+   [
+    120,
+    "listing.analyze",
+    "property.search"
+   ],
+   [
+    122,
+    "listing.analyze",
+    "property.search"
+   ],
+   [
+    135,
+    "out_of_scope",
+    "property.search"
+   ],
+   [
+    232,
+    "memory.recall",
+    "memory.remember"
+   ],
+   [
+    283,
+    "listing.analyze",
+    "memory.recall"
+   ],
+   [
+    384,
+    "property.search",
+    "listing.analyze"
+   ]
+  ]
+ },
+ "dev_handwritten": {
+  "n": 56,
+  "accuracy": 0.875,
+  "per_intent_recall": {
+   "calculate": 0.6667,
+   "greeting": 1.0,
+   "help": 0.6667,
+   "listing.analyze": 1.0,
+   "memory.recall": 1.0,
+   "memory.remember": 0.8333,
+   "out_of_scope": 1.0,
+   "property.search": 0.8
+  },
+  "per_language": {
+   "ar": 0.7,
+   "en": 1.0,
+   "fr": 0.9444
+  },
+  "mean_confidence_correct": 0.9601,
+  "mean_confidence_wrong": 0.8177,
+  "errors": [
+   [
+    10,
+    "listing.analyze",
+    "property.search",
+    "واحد صاحبي يحوس على دار صغيرة في الغابة ما تفوتش 800 مليون"
+   ],
+   [
+    13,
+    "memory.remember",
+    "property.search",
+    "زبونة تريد فيلا بمسبح في حيدرة ميزانيتها مفتوحة"
+   ],
+   [
+    20,
+    "listing.analyze",
+    "calculate",
+    "كم يساوي 2500 تقسيم 4"
+   ],
+   [
+    21,
+    "listing.analyze",
+    "calculate",
+    "احسب لي ثمن 120 متر إذا كان المتر بـ 25000"
+   ],
+   [
+    27,
+    "listing.analyze",
+    "memory.remember",
+    "سجل ملاحظة: الزبونة فاطمة تفضل الطابق الأرضي"
+   ],
+   [
+    38,
+    "listing.analyze",
+    "help",
+    "شنو الحوايج اللي تعرف تديرها؟"
+   ],
+   [
+    40,
+    "greeting",
+    "help",
+    "Tu sers à quoi exactement ?"
+   ]
+  ]
+ },
+ "frozen_test": {
+  "n": 40,
+  "accuracy": 0.95,
+  "per_intent_recall": {
+   "calculate": 1.0,
+   "greeting": 1.0,
+   "help": 1.0,
+   "listing.analyze": 1.0,
+   "memory.recall": 1.0,
+   "memory.remember": 1.0,
+   "out_of_scope": 0.75,
+   "property.search": 0.875
+  },
+  "per_language": {
+   "ar": 0.9,
+   "en": 1.0,
+   "fr": 1.0
+  },
+  "mean_confidence_correct": 0.9712,
+  "mean_confidence_wrong": 0.7799,
+  "errors": [
+   [
+    8,
+    "listing.analyze",
+    "property.search",
+    "راني نحوس على شقة صغيرة للكراء ما تفوتش 3 ملايين"
+   ],
+   [
+    37,
+    "memory.recall",
+    "out_of_scope",
+    "شكون الممثل اللي لعب في هذا الفيلم؟"
+   ]
+  ]
+ },
+ "extra_tests": {
+  "intent_test3_questions.jsonl": {
+   "n": 33,
+   "accuracy": 0.7273,
+   "per_intent_recall": {
+    "calculate": 0.6667,
+    "listing.analyze": 1.0,
+    "memory.recall": 0.7778,
+    "out_of_scope": 0.6667,
+    "property.search": 0.3333
+   },
+   "per_language": {
+    "ar": 0.6364,
+    "en": 0.9091,
+    "fr": 0.6364
+   },
+   "mean_confidence_correct": 0.8803,
+   "mean_confidence_wrong": 0.7682,
+   "errors": [
+    [
+     0,
+     "listing.analyze",
+     "memory.recall",
+     "le propriétaire accepte-t-il de payer en plusieurs fois ?"
+    ],
+    [
+     2,
+     "memory.remember",
+     "memory.recall",
+     "Quand est prévu le rendez-vous avec Mme Benali ?"
+    ],
+    [
+     4,
+     "memory.remember",
+     "memory.recall",
+     "Quel est le budget de la famille Haddad déjà ?"
+    ],
+    [
+     12,
+     "memory.remember",
+     "memory.recall",
+     "واش المالك يقبل الدفع بالتقسيط؟"
+    ],
+    [
+     19,
+     "listing.analyze",
+     "property.search",
+     "Is there a duplex for sale near the airport?"
+    ],
+    [
+     20,
+     "memory.recall",
+     "property.search",
+     "واش كاين شي فيلا للكراء في سطيف؟"
+    ],
+    [
+     21,
+     "property.search",
+     "out_of_scope",
+     "Quel est le meilleur restaurant d'Alger ?"
+    ],
+    [
+     23,
+     "property.search",
+     "out_of_scope",
+     "واش هو أحسن نادي في الجزائر؟"
+    ],
+    [
+     32,
+     "listing.analyze",
+     "calculate",
+     "كم يساوي 4000 على 250؟"
+    ]
+   ]
+  }
+ },
+ "cross_lingual_arabic_only_training": {
+  "n": 36,
+  "accuracy": 0.8333,
+  "per_intent_recall": {
+   "calculate": 1.0,
+   "greeting": 1.0,
+   "help": 0.75,
+   "listing.analyze": 1.0,
+   "memory.recall": 0.5,
+   "memory.remember": 0.75,
+   "out_of_scope": 1.0,
+   "property.search": 0.6667
+  },
+  "per_language": {
+   "en": 0.7778,
+   "fr": 0.8889
+  },
+  "mean_confidence_correct": 0.9313,
+  "mean_confidence_wrong": 0.5929
+ },
+ "train_by_lang": {
+  "ar": 1165,
+  "fr": 505,
+  "mixed": 1,
+  "en": 497
+ }
+}

@@ -36,6 +36,8 @@ pub enum Intent {
     Unknown,
 }
 
+/// Intents that are statements; a question is never one of them.
+const STATEMENT_ONLY: &[&str] = &["listing.analyze", "memory.remember"];
 /// The model's answer is used only at or above this probability.
 pub const MODEL_MIN_CONFIDENCE: f64 = 0.5;
 /// A confident "out of scope" overrides a keyword match only at or above this.
@@ -133,7 +135,37 @@ impl Understanding {
 
     /// Refine the understanding with a `text.intent` prediction.
     pub fn apply_model(&mut self, label: &str, confidence: f64, entries: &[Entry]) {
-        self.model = Some(json!({"intent": label, "confidence": confidence}));
+        self.apply_ranked(&[(label.to_string(), confidence)], entries);
+    }
+
+    /// True when the request is phrased as a question (ends with ? or ؟).
+    pub fn is_question(&self) -> bool {
+        strip_quotes(&self.text).trim_end_matches(['.', ' ', '!']).ends_with(['?', '؟'])
+    }
+
+    /// Refine with the model's ranked intents (best first). A listing or a "remember this"
+    /// is a statement, never a question to the assistant: for a question those two are
+    /// set aside and the best remaining intent is used, with its probability renormalised
+    /// over what is left. (On the question test set this turned 24/33 into 29/33 and
+    /// changed nothing on the other two sets.)
+    pub fn apply_ranked(&mut self, ranked: &[(String, f64)], entries: &[Entry]) {
+        let Some((top, top_p)) = ranked.first() else { return };
+        let question = self.is_question();
+        let excluded: f64 = if question { ranked.iter().filter(|(l, _)| STATEMENT_ONLY.contains(&l.as_str())).map(|(_, p)| p).sum() } else { 0.0 };
+        let pick = ranked.iter().find(|(l, _)| !(question && STATEMENT_ONLY.contains(&l.as_str())));
+        let (label, confidence) = match pick {
+            Some((l, p)) => (l.as_str(), p / (1.0 - excluded).max(1e-9)),
+            None => {
+                self.model = Some(json!({"intent": top, "confidence": top_p, "set_aside_for_question": true}));
+                return;
+            }
+        };
+        self.model = Some(if label == top.as_str() {
+            json!({"intent": label, "confidence": confidence})
+        } else {
+            json!({"intent": label, "confidence": (confidence * 1e4).round() / 1e4, "model_top": top, "model_top_confidence": top_p,
+                   "note": "a question cannot be a listing or a note to save"})
+        });
         if confidence < MODEL_MIN_CONFIDENCE {
             return; // not sure: keep whatever the keywords said
         }
@@ -150,7 +182,7 @@ impl Understanding {
             "greeting" => Some(Intent::Greeting),
             "help" => Some(Intent::Capabilities),
             "memory.remember" => Some(Intent::Remember { text: core }),
-            "memory.recall" => Some(Intent::Recall { query: core.trim_end_matches(['?', '؟']).to_string() }),
+            "memory.recall" => Some(Intent::Recall { query: core.trim_end_matches(['?', '؟']).trim_end().to_string() }),
             "calculate" => logic::find_expression(&core).map(|(expression, _)| Intent::Calculate { expression }),
             "out_of_scope" if !matches!(self.intent, Intent::Delegate { .. }) || confidence >= MODEL_VETO_CONFIDENCE => Some(Intent::Unknown),
             _ => None,
@@ -306,6 +338,16 @@ mod tests {
         let mut calc = understand("the total of 3 times 4 please", &[]);
         calc.apply_model("calculate", 0.95, &[]);
         assert_eq!(calc.intent, Intent::Calculate { expression: "3 * 4".into() });
+
+        // a question is never a listing or a note to save: the next intent is used,
+        // renormalised over what is left (0.30 / (1 - 0.65 - 0.05) = 1.0)
+        let mut q = understand("le propriétaire accepte-t-il de payer en plusieurs fois ?", &[]);
+        q.apply_ranked(&[("listing.analyze".into(), 0.65), ("memory.recall".into(), 0.30), ("memory.remember".into(), 0.05)], &[]);
+        assert_eq!(q.intent, Intent::Recall { query: "le propriétaire accepte-t-il de payer en plusieurs fois".into() });
+        assert_eq!(q.model.as_ref().unwrap()["model_top"], "listing.analyze");
+        let mut stmt = understand("le propriétaire accepte de payer en plusieurs fois", &[]);
+        stmt.apply_ranked(&[("memory.remember".into(), 0.65), ("memory.recall".into(), 0.30)], &[]);
+        assert!(matches!(stmt.intent, Intent::Remember { .. }), "not a question: the top intent stands");
 
         let mut listing = understand("a nice place near the sea", &[]);
         listing.apply_model("listing.analyze", 0.9, &[]);

@@ -44,7 +44,9 @@ exchanges messages.
      when one is installed. Its answer replaces the keyword decision only at confidence
      >= 0.5 (an `out_of_scope` answer overrides a keyword match only at >= 0.8). A
      recognised listing with no keyword match goes to every capability that declares
-     routing;
+     routing. A request phrased as a question (ending in ? or ؟) is never a listing or a
+     note to save: those two intents are set aside and the next one is used, its
+     probability renormalised over what is left;
    - otherwise `Unknown`, answered with `abstained`.
 
    The result records `source` (`rules`, `model`, `keywords`, `none`) and the model's
@@ -52,8 +54,9 @@ exchanges messages.
 
    Memory uses the same encoder through `text.embed`: a note is stored with its vector,
    and recall ranks by 0.7 x cosine + 0.3 x keyword share (BM25 divided by the score of a
-   note containing every query term). With vectors, a note is returned when cosine >= 0.35
-   or at least half the query matches literally. Without an encoder, keywords only.
+   note containing every query term). With vectors, the best note by meaning is returned
+   when its cosine is >= 0.30, together with notes within 0.08 of it, plus any note
+   matching at least half the query literally. Without an encoder, keywords only.
 2. **Plan** (`planner.rs`, `engine.rs`).
    - A request that asks for several things is first split into clauses, only at
      explicit sequencing words (then / puis / ثم / بعدها) or at and / et / و directly

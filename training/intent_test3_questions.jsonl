@@ -1,0 +1,33 @@
+{"text": "le propriétaire accepte-t-il de payer en plusieurs fois ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "Est-ce que Karim a confirmé son budget ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "Quand est prévu le rendez-vous avec Mme Benali ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "Le vendeur de Tipaza est-il pressé de vendre ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "Quel est le budget de la famille Haddad déjà ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "On avait dit quoi pour la villa de Chéraga ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "Did the owner agree to installments?", "intent": "memory.recall", "lang": "en"}
+{"text": "When is my appointment with Mr. Saidi?", "intent": "memory.recall", "lang": "en"}
+{"text": "Has Amina sent her documents yet?", "intent": "memory.recall", "lang": "en"}
+{"text": "What was the buyer's maximum budget again?", "intent": "memory.recall", "lang": "en"}
+{"text": "Is the seller in Blida still open to negotiation?", "intent": "memory.recall", "lang": "en"}
+{"text": "Which client wanted a garden?", "intent": "memory.recall", "lang": "en"}
+{"text": "واش المالك يقبل الدفع بالتقسيط؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "هل وافق السيد مراد على السعر؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "وقتاش الموعد مع الزبونة تاع البليدة؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "شحال كانت الميزانية تاع ياسين؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "واش البايع تاع تيبازة مستعجل؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "شكون الزبون اللي حب جنينة؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "Avez-vous un studio à louer à Bab Ezzouar ?", "intent": "property.search", "lang": "fr"}
+{"text": "Is there a duplex for sale near the airport?", "intent": "property.search", "lang": "en"}
+{"text": "واش كاين شي فيلا للكراء في سطيف؟", "intent": "property.search", "lang": "ar"}
+{"text": "Quel est le meilleur restaurant d'Alger ?", "intent": "out_of_scope", "lang": "fr"}
+{"text": "Who wrote this novel?", "intent": "out_of_scope", "lang": "en"}
+{"text": "واش هو أحسن نادي في الجزائر؟", "intent": "out_of_scope", "lang": "ar"}
+{"text": "Est-ce qu'il va pleuvoir ce week-end ?", "intent": "out_of_scope", "lang": "fr"}
+{"text": "Can you recommend a good movie?", "intent": "out_of_scope", "lang": "en"}
+{"text": "هل ستمطر غدا في وهران؟", "intent": "out_of_scope", "lang": "ar"}
+{"text": "Appartement F3 à vendre à Bouzaréah, 85 m², acte notarié, 1600 millions", "intent": "listing.analyze", "lang": "fr"}
+{"text": "Duplex for sale in Hydra, 210 m2, land registry book, 9 billion", "intent": "listing.analyze", "lang": "en"}
+{"text": "شقة F4 للبيع في باب الزوار 100 متر دفتر عقاري", "intent": "listing.analyze", "lang": "ar"}
+{"text": "Combien font 1800 divisé par 120 ?", "intent": "calculate", "lang": "fr"}
+{"text": "How much is 2500 times 12?", "intent": "calculate", "lang": "en"}
+{"text": "كم يساوي 4000 على 250؟", "intent": "calculate", "lang": "ar"}
