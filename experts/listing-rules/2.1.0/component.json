@@ -1,0 +1,178 @@
+{
+  "id": "listing-rules",
+  "version": "2.1.0",
+  "kind": "expert",
+  "description": "Deterministic extraction from Arabic / Darija / French / English real-estate listings: area, price, phone, location, deed, property type. 2.1.0: recognises every Algerian wilaya and commune (official list, 1,541 communes) plus known neighbourhoods, reports the most specific place and its wilaya.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/listing-rules",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "listing.extract",
+      "description": "Extract structured fields from listing texts. Returns one extraction per input text, in order. Fields that are not found are null.",
+      "languages": [
+        "ar",
+        "fr"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "extractions"
+        ],
+        "properties": {
+          "extractions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "property_type",
+                "status",
+                "deed_type",
+                "area_m2",
+                "price_in_million",
+                "phone"
+              ],
+              "properties": {
+                "wilaya": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "wilaya of the location (Arabic), null if unknown or ambiguous"
+                },
+                "location_level": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "neighborhood",
+                    "commune",
+                    "wilaya",
+                    null
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "routing": {
+        "keywords": [
+          "فيلا",
+          "شقة",
+          "شقق",
+          "أرض",
+          "ارض",
+          "قطعة أرض",
+          "منزل",
+          "دار",
+          "حوش",
+          "محل تجاري",
+          "محل",
+          "كراج",
+          "كركاس",
+          "مزرعة",
+          "جنان",
+          "للبيع",
+          "للكراء",
+          "للإيجار",
+          "للمبادلة",
+          "متر",
+          "م²",
+          "عقد",
+          "دفتر عقاري",
+          "مليون",
+          "مليار",
+          "appartement",
+          "villa",
+          "terrain",
+          "maison",
+          "local commercial",
+          "garage",
+          "à louer",
+          "a louer",
+          "à vendre",
+          "a vendre",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "duplex",
+          "studio",
+          "m2",
+          "apartment",
+          "house",
+          "land",
+          "for sale",
+          "for rent"
+        ],
+        "min_hits": 2,
+        "input_template": {
+          "texts": [
+            "$TEXT"
+          ]
+        },
+        "output_path": "/extractions/0"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 6,
+    "loaded_mb": 13,
+    "measured": true
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows",
+      "linux",
+      "macos"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 3000,
+    "invoke_timeout_ms": 10000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  }
+}

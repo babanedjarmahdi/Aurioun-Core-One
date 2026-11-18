@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | `aurioun.exe` (Core) | Rust crates `serde`, `serde_json` (compiled in); Windows `kernel32` | 1.1 MB |
 | `listing-classifier` 2.0.0 | Rust crates `serde_json`, `regex` (compiled in); model files | 1.7 MB binary + 15.2 MB weights + 0.1 MB model.json |
-| `listing-rules` 2.0.0 | Rust crates `serde_json`, `regex` (compiled in); place names embedded | 1.7 MB binary |
+| `listing-rules` 2.1.0 | Rust crates `serde_json`, `regex` (compiled in); `model/places.json` built by `training/build_places.py` from the official list of wilayas and communes (github.com/othmanus/algeria-cities, `json/algeria_cities.json`, downloaded 2026-11-18, sha256 bfac0ec8…b437, no license file) | 1.7 MB binary + 0.2 MB places |
+| `listing-rules` 2.0.0 | as 2.1.0, without the place table (exact port of the JavaScript rules) | 1.7 MB binary |
 | `text-encoder` 1.1.0 | Rust crates `serde_json` (compiled in); model files | 1.7 MB binary + 121 MB weights + 3.9 MB model.json |
 
 No Python, no Node, no ONNX Runtime, no GPU driver, no network access.

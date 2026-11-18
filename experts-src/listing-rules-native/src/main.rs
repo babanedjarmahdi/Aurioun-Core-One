@@ -68,16 +68,23 @@ fn rss_mb() -> Value {
 
 struct Server {
     rules: Option<Rules>,
+    model_dir: std::path::PathBuf,
 }
 
 impl Server {
-    fn load(&mut self) -> f64 {
+    fn load(&mut self) -> Result<f64, AcpError> {
         if self.rules.is_some() {
-            return 0.0;
+            return Ok(0.0);
         }
         let t0 = Instant::now();
-        self.rules = Some(Rules::new());
-        (t0.elapsed().as_secs_f64() * 1e4).round() / 10.0
+        // A version with a place table (model/places.json, 2.1.0+) recognises every Algerian
+        // wilaya and commune; without one the engine is the exact 1.x JavaScript port.
+        let places = self.model_dir.join("places.json");
+        self.rules = Some(match std::fs::read_to_string(&places) {
+            Ok(text) => Rules::with_places(&text).map_err(|e| fail("NOT_READY", e))?,
+            Err(_) => Rules::new(),
+        });
+        Ok((t0.elapsed().as_secs_f64() * 1e4).round() / 10.0)
     }
 
     fn extract(&mut self, input: &Value) -> Result<Value, AcpError> {
@@ -89,7 +96,7 @@ impl Server {
         if texts.len() > MAX_BATCH {
             return Err(fail("INVALID_INPUT", format!("batch too large ({} > {MAX_BATCH})", texts.len())));
         }
-        self.load();
+        self.load()?;
         let rules = self.rules.as_ref().unwrap();
         let extractions: Vec<Value> = texts.iter().map(|t| rules.extract(t.as_str().unwrap()).to_json()).collect();
         Ok(json!({"extractions": extractions}))
@@ -99,7 +106,7 @@ impl Server {
         match req.get("op").and_then(Value::as_str) {
             Some("hello") => Ok(json!({"component": COMPONENT, "version": component_version(), "protocol": 1, "capabilities": [CAPABILITY]})),
             Some("health") => Ok(json!({"status": if self.rules.is_some() { "ready" } else { "idle" }, "loaded": self.rules.is_some(), "rss_mb": rss_mb()})),
-            Some("load") => Ok(json!({"loaded": true, "load_ms": self.load()})),
+            Some("load") => Ok(json!({"loaded": true, "load_ms": self.load()?})),
             Some("unload") => {
                 self.rules = None;
                 Ok(json!({"loaded": false}))
@@ -117,7 +124,8 @@ impl Server {
 }
 
 fn main() {
-    let mut server = Server { rules: None };
+    let model_dir = std::env::var_os("AURIOUN_MODEL_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| "model".into());
+    let mut server = Server { rules: None, model_dir };
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut out = std::io::stdout().lock();

@@ -11,6 +11,8 @@
 //! Parity is checked against the JavaScript engine on the hand-written edge cases in
 //! `tests/edge_reference.jsonl` and, locally, on every listing text available.
 
+pub mod places;
+
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
 
@@ -270,6 +272,8 @@ pub struct Rules {
     deeds: Vec<(Regex, Regex, &'static str)>, // (on normalised text, on raw text, deed type)
     weak: Vec<(f64, usize, Regex)>,
     gazetteer: Gazetteer,
+    /// 2.1.0 place table; without it, locations follow the 1.x JavaScript rules exactly.
+    places: Option<places::Places>,
 }
 
 /// One extraction, with the fields the ACP server returns.
@@ -284,6 +288,11 @@ pub struct Extraction {
     pub price_per_meter: Option<f64>,
     pub phone: Option<String>,
     pub confidence: f64,
+    /// With a place table (2.1.0): the wilaya of `location` and its level
+    /// ("neighborhood", "commune", "wilaya"). Not emitted by the 1.x-compatible engine.
+    pub wilaya: Option<String>,
+    pub location_level: Option<&'static str>,
+    pub place_fields: bool,
 }
 
 /// JSON number as JavaScript's `JSON.stringify` writes it (integers without a fraction).
@@ -298,11 +307,16 @@ fn num(x: Option<f64>) -> Value {
 
 impl Extraction {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "property_type": self.property_type, "status": self.status, "deed_type": self.deed_type, "location": self.location,
             "area_m2": num(self.area_m2), "price_in_million": num(self.price_in_million), "price_per_meter": num(self.price_per_meter),
             "phone": self.phone, "confidence": num(Some(self.confidence)),
-        })
+        });
+        if self.place_fields {
+            v["wilaya"] = json!(self.wilaya);
+            v["location_level"] = json!(self.location_level);
+        }
+        v
     }
 }
 
@@ -371,7 +385,15 @@ impl Rules {
             ],
             weak: PROPERTY_LFS.iter().map(|&(w, l, p)| (w, l, b(p))).collect(),
             gazetteer: Gazetteer::load(),
+            places: None,
         }
+    }
+
+    /// The 2.1.0 engine: same rules, locations from a place table (`assets/places.json`, installed as `model/places.json`).
+    pub fn with_places(places_json: &str) -> Result<Rules, String> {
+        let mut r = Rules::new();
+        r.places = Some(places::Places::from_json(places_json)?);
+        Ok(r)
     }
 
     /// `parseAreaFromText`.
@@ -407,6 +429,16 @@ impl Rules {
             }
         }
         None
+    }
+
+    /// Location as the 1.x JavaScript engine finds it: a fixed list of key areas, then the
+    /// small gazetteer.
+    fn legacy_location(&self, raw: &str, norm: &str) -> Option<String> {
+        LOCATIONS
+            .iter()
+            .find(|l| raw.contains(**l) || norm.contains(normalize_arabic_letters(l).as_str()))
+            .map(|l| l.to_string())
+            .or_else(|| self.gazetteer.lookup(raw).map(String::from))
     }
 
     /// `parsePhoneNumber`.
@@ -482,11 +514,13 @@ impl Rules {
         };
 
         // 3. location
-        let location = LOCATIONS
-            .iter()
-            .find(|l| raw.contains(**l) || norm.contains(normalize_arabic_letters(l).as_str()))
-            .map(|l| l.to_string())
-            .or_else(|| self.gazetteer.lookup(raw).map(String::from));
+        let (location, wilaya, location_level) = match &self.places {
+            Some(p) => match p.find(raw) {
+                Some(f) => (Some(f.location), f.wilaya, Some(f.level.name())),
+                None => (None, None, None),
+            },
+            None => (self.legacy_location(raw, &norm), None, None),
+        };
 
         // 4. area (an empty name, then the description as given)
         let area_m2 = self.parse_area(description);
@@ -524,7 +558,10 @@ impl Rules {
         score = 0.70 * score + 0.30 * agreement;
         let confidence = (to_fixed4(score)).clamp(0.01, 0.99);
 
-        Extraction { property_type, status, deed_type, location, area_m2, price_in_million, price_per_meter, phone, confidence }
+        Extraction {
+            property_type, status, deed_type, location, area_m2, price_in_million, price_per_meter, phone, confidence,
+            wilaya, location_level, place_fields: self.places.is_some(),
+        }
     }
 }
 
