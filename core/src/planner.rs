@@ -78,9 +78,9 @@ const NOT_A_VERB: &[(&str, &[&str])] = &[("سجل", &["عقاري", "تجاري"
 
 fn starts_request(next: &[String]) -> bool {
     let joined = next.iter().take(5).cloned().collect::<Vec<_>>().join(" ");
-    STARTERS.iter().any(|s| {
+    STARTERS.iter().chain(REMEMBER_REF).any(|s| {
         let s = text::normalize(s);
-        let boundary = joined == s || joined.starts_with(&format!("{s} "));
+        let boundary = joined == s || joined.starts_with(&format!("{s} ")) || joined.starts_with(&format!("{s}-"));
         let noun = NOT_A_VERB.iter().any(|(w, after)| *w == s && next.get(1).is_some_and(|n| after.iter().any(|a| n.starts_with(a))));
         boundary && !noun
     })
@@ -88,8 +88,22 @@ fn starts_request(next: &[String]) -> bool {
 
 /// Split a request into clauses. One clause means "not a multi-step request".
 pub fn split(request: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    // Listings are written on several lines (title, area, deed, price...), so a new line or
+    // a semicolon starts a new request only when that line itself starts with a request
+    // verb ("remember...", "احسب..."); otherwise it continues the previous line.
+    let mut segments: Vec<String> = Vec::new();
     for part in request.split(['\n', ';', '؛']) {
+        let norms: Vec<String> = part.split_whitespace().map(norm).collect();
+        match segments.last_mut() {
+            Some(last) if !starts_request(&norms) => {
+                last.push('\n');
+                last.push_str(part);
+            }
+            _ => segments.push(part.to_string()),
+        }
+    }
+    let mut out = Vec::new();
+    for part in &segments {
         let toks: Vec<&str> = part.split_whitespace().collect();
         let norms: Vec<String> = toks.iter().map(|t| norm(t)).collect();
         let mut cur: Vec<String> = Vec::new();
@@ -103,7 +117,13 @@ pub fn split(request: &str) -> Vec<String> {
         };
         let mut i = 0;
         while i < toks.len() {
-            if let Some(k) = SEQUENCE.iter().find(|seq| norms.len() - i >= seq.len() && seq.iter().zip(&norms[i..]).all(|(a, b)| text::normalize(a) == *b)).map(|s| s.len()) {
+            // "then" also occurs inside listings ("بيع الارض اولا ثم الكراج"): it separates
+            // requests only when a request verb follows.
+            if let Some(k) = SEQUENCE
+                .iter()
+                .find(|seq| norms.len() - i >= seq.len() && seq.iter().zip(&norms[i..]).all(|(a, b)| text::normalize(a) == *b) && starts_request(&norms[i + seq.len()..]))
+                .map(|s| s.len())
+            {
                 flush(&mut cur, &mut out);
                 i += k;
                 continue;
@@ -246,6 +266,23 @@ mod tests {
         assert_eq!(split("فيلا للبيع 300م السعر 4 ملايير ثم سجلها واحسب سعر المتر"),
                    vec!["فيلا للبيع 300م السعر 4 ملايير", "سجلها", "احسب سعر المتر"]);
         assert_eq!(split("calculate 3 * 4; remember that Oran is sunny"), vec!["calculate 3 * 4", "remember that Oran is sunny"]);
+        assert_eq!(split("calculate 3 * 4\nremember that Oran is sunny"), vec!["calculate 3 * 4", "remember that Oran is sunny"]);
+    }
+
+    #[test]
+    fn listings_written_on_several_lines_stay_one_request() {
+        for t in [
+            "منزل 90م\nعقد مسجل\nطالب 350 مليون\nمبادلة مع منزل و زيادة 100 مليون",
+            "للكراء م60 \n كراج للكراء \n 2ملاين للشهر قابل للتفاوض\n0696995020",
+            "Villa à vendre\nsurface 300 m²; livret foncier\nprix 4 milliards",
+            "ارض للبيع\nسجل عقاري",
+            "ارض ناحية قاردباش فيها 100م | عقد بوتكي | بيع الارض هده اولا ثم الكراج",
+            "قطعة أرض 300 متر، الإعلان يقول متوفرة وبعدها يقول تم البيع",
+        ] {
+            assert_eq!(split(t).len(), 1, "{t:?}: {:?}", split(t));
+        }
+        // a later line that is a request of its own still splits
+        assert_eq!(split("فيلا للبيع\n300م السعر 4 ملايير\nسجلها").len(), 2);
     }
 
     #[test]

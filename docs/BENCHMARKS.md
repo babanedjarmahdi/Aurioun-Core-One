@@ -92,5 +92,21 @@ The same Core in both columns; only the active classifier version differs.
 | Soak: 3,000 requests | 0 failed; 226.5 → 227.2 MB | 0 failed; 104.1 → 105.3 MB |
 | Budget too small for both Experts (forced eviction each request) | 2,736 ms/request p50, 111 evictions | 174 ms/request p50, 111 evictions |
 
+### Current system (2026-11-18): rules 2.0.0 and classifier 2.1.0 native, text-encoder 1.1.0
+
+| Metric | Value |
+| --- | --- |
+| First listing request (Experts cold) | 74 ms |
+| Warm listing request p50 / p95 | 1.7 / 25.4 ms (25.1 ms p50 before clear listings skipped the intent model) |
+| Warm calculation / memory recall p50 | 0.6 / 8.3 ms (recall embeds the question) |
+| Memory: Core + three Experts, whole process trees | 210.6 MB (text-encoder 146.5, classifier 36.8, rules 19.2, Core 8.0) |
+| Throughput, 1 / 2 / 4 / 8 client threads (req/s) | 149 / 288 / 739 / 1,013 |
+| Classifier killed externally: next 3 requests | partial, ok (43 ms restart), ok |
+| Soak: 3,000 requests | 0 failed in 19.7 s (92.9 s before); 210.5 → 211.2 MB |
+| Budget 35 MB, too small for rules + classifier (eviction on most requests) | 129 ms/request p50, 99 evictions; the encoder (140 MB) is not usable under that budget |
+
+p95 values near 25 ms on every request type have been there since the first benchmark
+(15.6 ms is the Windows timer tick); not investigated.
+
 The soak runs show about 1 MB of growth over 3,000 requests in both configurations. That
 is not proof of a leak and not proof of its absence; a longer run would be needed.

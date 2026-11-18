@@ -40,7 +40,10 @@ exchanges messages.
      property search ("je cherche", "راني نحوس على", "looking for");
    - each usable capability's `routing.keywords` from its manifest (word-boundary matches
      on normalised text, at least `min_hits`);
-   - if the rules did not decide (keyword routing or nothing), the `text.intent` Expert
+   - a keyword-routed statement with clear listing evidence (3+ distinct routing keywords,
+     or a number with an area / price unit) is final: the intent model only made such
+     listings worse (measured on 2,550 texts) and costs ~20 ms;
+   - otherwise, if the rules did not decide (keyword routing or nothing), the `text.intent` Expert
      when one is installed. Its answer replaces the keyword decision only at confidence
      >= 0.5 (an `out_of_scope` answer overrides a keyword match only at >= 0.8). A
      recognised listing with no keyword match goes to every capability that declares
@@ -58,9 +61,10 @@ exchanges messages.
    when its cosine is >= 0.30, together with notes within 0.08 of it, plus any note
    matching at least half the query literally. Without an encoder, keywords only.
 2. **Plan** (`planner.rs`, `engine.rs`).
-   - A request that asks for several things is first split into clauses, only at
-     explicit sequencing words (then / puis / ثم / بعدها) or at and / et / و directly
-     followed by a request verb ("and remember", "واحسب"). Listing text such as
+   - A request that asks for several things is first split into clauses, only where a
+     request verb follows a new line, a semicolon, a sequencing word (then / puis / ثم /
+     بعدها) or and / et / و ("and remember", "واحسب"). Listings are written on several
+     lines and may contain "ثم", so neither alone splits. Listing text such as
      "و سجل عقاري" (land register) is not cut.
    - Each clause is understood on its own (in parallel). A clause that refers to the
      most recent listing or search becomes a dependent step: "save it" / "سجلها" (saves

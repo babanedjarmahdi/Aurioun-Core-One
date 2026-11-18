@@ -8,8 +8,8 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 | Component | Evidence |
 | --- | --- |
 | Native Core `aurioun` (Rust): registry, supervisor, scheduler, understanding, logic, planner/orchestrator, verification, memory, management API, CLI | 44 unit + 17 integration + 2 MCP tests; system benchmark |
-| Learned understanding behind the rules: the Core asks `text.intent` only when its exact rules do not decide, uses the answer at confidence >= 0.5, and records the deciding layer (`rules`, `model`, `keywords`, `none`) | unit tests; 20/20 intents on an end-to-end set in ar/fr/en (greeting, remember, recall, search, listing, calculation, out of scope); without the encoder every rule path still works and the rest abstains |
-| Multi-step planner: a request asking for several things is split into steps; "save it", "price per m²" or "price * 1.1" become steps that depend on the earlier listing and use its fields; steps of one level run in parallel; a step whose source failed is skipped | 5 unit tests; end to end in ar/fr/en: listing then save then price per m² (3 steps, 2 levels), search then recall, calculation and remember, references with no listing (abstain with a reason), "و سجل عقاري" not split |
+| Learned understanding behind the rules (clear listings, 3+ routing keywords or a quantity, skip the model: on 3,429 texts 3,373 → 3,404 correct, test sets unchanged, listing p50 25.1 → 1.7 ms): the Core asks `text.intent` only when its exact rules do not decide, uses the answer at confidence >= 0.5, and records the deciding layer (`rules`, `model`, `keywords`, `none`) | unit tests; 20/20 intents on an end-to-end set in ar/fr/en (greeting, remember, recall, search, listing, calculation, out of scope); without the encoder every rule path still works and the rest abstains |
+| Multi-step planner (since 2026-11-18 a new line or "then" starts a new request only when a request verb follows, so multi-line listings stay whole; before, 2,554 of 3,300 real listings were split line by line): a request asking for several things is split into steps; "save it", "price per m²" or "price * 1.1" become steps that depend on the earlier listing and use its fields; steps of one level run in parallel; a step whose source failed is skipped | 5 unit tests; end to end in ar/fr/en: listing then save then price per m² (3 steps, 2 levels), search then recall, calculation and remember, references with no listing (abstain with a reason), "و سجل عقاري" not split |
 | `listing-rules` 2.0.0 (native Rust, active): port of the 1.1.0 JavaScript rule engine; every regular expression translated with JavaScript's ASCII `\d` / `\s` / `\b` meaning, look-aheads emulated | identical outputs on all 9 fields for 5,484 texts (105 hand-written edge cases in git, 5,379 local listing texts); 19/19 protocol checks; vs Node 1.1.0 measured the same day: loaded 12.9 vs 56.1 MB, 0.10 vs 0.25 ms per text, 45,047 vs 7,261 texts/s at batch 32, first request 1.5 vs 34 ms; load 32 vs 20 ms (pattern compilation) |
 | `listing-rules` 1.1.0 (Node): prices written in French or English ("2000 millions", "3,5 milliards", "1.2 billion"); decimal commas no longer read as separators ("3,5 مليار" was 5000, now 3500); version reported from its manifest | 7 unit tests (1 new); installed and activated through the Core, 1.0.0 kept for rollback |
 | Semantic memory: notes are stored with their sentence vector; recall ranks by 0.7 x meaning + 0.3 x keywords | unit tests; end to end, an English and a French question both found a note saved in Darija (no shared word) |
@@ -91,9 +91,10 @@ Every "verified" item below was executed on the development machine (Intel i5-12
   in French are mislabelled (e.g. "acte notarié et livret foncier" labelled
   `non_specifie`, a monthly rental labelled for sale). Deed-type scores of around 0.70 on
   the locked set are partly label error. The benchmark was not edited.
-- **Listing requests now cost about 25 ms** (p50, system benchmark), up from about 2 ms
-  before the encoder: keyword-routed listings are still checked by the intent model. The
-  rule and classifier Experts take under 1 ms of that.
+- **Requests the keywords cannot settle still cost an encoder call** (about 20 ms warm):
+  questions, two-keyword statements without a quantity, and texts no keyword matches.
+  Clear listings (3+ keywords or a quantity, 97% of the 2,550 keyword-routed texts
+  measured) skip it: listing p50 1.7 ms.
 - **The text encoder is the largest memory user** (146 MB of 210 MB with all three
   Experts loaded).
 - **Warm request latency has a tail.** p50 is 1-2 ms, but p95 is 15-25 ms even for a pure
