@@ -257,10 +257,24 @@ impl Supervisor {
         Ok(slot)
     }
 
+    /// Memory a component needs when loaded. A `language-model` component's need depends
+    /// on the model chosen for this machine (`models/active.json`), not on its manifest.
+    fn need_mb(&self, m: &Manifest) -> f64 {
+        if m.kind == "language-model" {
+            if let Some(mb) = crate::models::active_ram_mb(&self.cfg.language_model) {
+                return mb.max(m.memory.loaded_mb);
+            }
+        }
+        m.memory.loaded_mb
+    }
+
+    /// Memory held against `memory_budget_mb`. The language model is not counted: its size
+    /// is bounded by `language_model.max_ram_mb` when it is chosen, and its admission checks
+    /// free RAM instead (see `admit`).
     fn committed_mb(&self, except: &str) -> f64 {
         self.slot_list()
             .iter()
-            .filter(|s| s.id != except && s.running.load(Ordering::Relaxed))
+            .filter(|s| s.id != except && s.running.load(Ordering::Relaxed) && s.manifest.kind != "language-model")
             .map(|s| s.manifest.memory.loaded_mb)
             .sum()
     }
@@ -305,9 +319,10 @@ impl Supervisor {
     /// Make room for `slot` within the memory budget. Must be called with `admission` held,
     /// so two cold starts can never both see the same free space.
     fn admit(&self, slot: &Slot) -> Result<()> {
-        let need = slot.manifest.memory.loaded_mb;
+        let need = self.need_mb(&slot.manifest);
         let deadline = Instant::now() + Duration::from_millis(slot.manifest.health.startup_timeout_ms.max(1000));
-        while self.committed_mb(&slot.id) + need > self.cfg.memory_budget_mb {
+        let budgeted = slot.manifest.kind != "language-model";
+        while budgeted && self.committed_mb(&slot.id) + need > self.cfg.memory_budget_mb {
             if self.evict_lru(Some(&slot.id)).is_some() {
                 continue;
             }
@@ -347,6 +362,8 @@ impl Supervisor {
         cmd.args(&m.entrypoint.args)
             .current_dir(&slot.dir)
             .envs(&m.entrypoint.env)
+            .env("AURIOUN_DATA_DIR", &self.cfg.data_dir)
+            .env("AURIOUN_MODEL_STATE", crate::models::state_path(&self.cfg.language_model))
             .env("PYTHONUTF8", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::piped())
@@ -362,7 +379,7 @@ impl Supervisor {
             .map_err(|e| CoreError::new(ErrorCode::NotReady, format!("cannot start {}: {e}", exe.display())))?;
         // Hard ceiling on committed memory. Generous on purpose: it exists to stop runaway
         // leaks, not to police normal use.
-        let limit = (self.cfg.hard_memory_factor > 0.0).then(|| (m.memory.loaded_mb * self.cfg.hard_memory_factor).max(128.0));
+        let limit = (self.cfg.hard_memory_factor > 0.0).then(|| (self.need_mb(m) * self.cfg.hard_memory_factor).max(128.0));
         let iso = Isolation::attach(&child, limit).ok();
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");

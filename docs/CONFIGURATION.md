@@ -16,6 +16,18 @@ The Core runs with no configuration file. To change anything, create
 | `sweep_interval_s` | 5 | Idle and memory-pressure checks |
 | `min_confidence` | 0.6 | Expert answers below this are treated as uncertain |
 | `hard_memory_factor` | 3.0 | Per-component committed-memory ceiling = factor × `loaded_mb` (at least 128 MB); 0 disables |
+| `language_model.model` | `auto` | `auto` = the Core picks the best catalog model this machine can run; a catalog id pins one; `none` turns it off. Change it with `aurioun models use …` or by editing the file |
+| `language_model.catalog` | `config/models.json` | Model catalog (ids, sizes, SHA-256, RAM, languages, adapters) |
+| `language_model.models_dir` | `data/models` | Downloaded models, the llama.cpp runtime and `active.json` |
+| `language_model.languages` | `["ar","fr","en"]` | `auto` only picks models supporting all of these |
+| `language_model.prefer_moe` | true | Among fitting models, Mixture-of-Experts first |
+| `language_model.max_ram_mb` | 0 = half of physical RAM | RAM the model may use |
+| `language_model.min_tokens_per_s` | 3 | `auto` skips models estimated slower than this |
+| `language_model.context` | 0 = catalog value | Context window in tokens (more context = more RAM) |
+| `language_model.threads` | 0 = physical cores | Generation threads |
+| `language_model.fallback` | true | Requests nothing else understands go to the model (answer marked unverified) instead of `abstained` |
+
+See `docs/LANGUAGE_MODELS.md` for how the choice is made and how to add your own model.
 
 Per-component settings live in each `component.json`:
 

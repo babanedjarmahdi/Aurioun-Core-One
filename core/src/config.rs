@@ -31,6 +31,57 @@ pub struct Config {
     /// Hard per-component memory ceiling = this factor x manifest `loaded_mb` (at least
     /// 128 MB). Enforced by the OS on committed memory (Windows Job Object). 0 disables.
     pub hard_memory_factor: f64,
+    /// The optional local language model (see `docs/LANGUAGE_MODELS.md`).
+    pub language_model: LanguageModelConfig,
+    /// The file this configuration was read from, or would be written to (not a key).
+    #[serde(skip)]
+    pub source: PathBuf,
+}
+
+/// Which language model runs on this machine, and the limits used to choose one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LanguageModelConfig {
+    /// `"auto"` = the Core picks the best catalog model this machine can run; a catalog id
+    /// pins that model; `"none"` turns the language model off.
+    pub model: String,
+    /// Model catalog (relative to the project root).
+    pub catalog: PathBuf,
+    /// Where downloaded models and runtimes are kept.
+    pub models_dir: PathBuf,
+    /// Languages the model must support; catalog models lacking one are not chosen by
+    /// `auto` (a pinned model is used anyway, with a warning).
+    pub languages: Vec<String>,
+    /// Prefer Mixture-of-Experts models when several fit.
+    pub prefer_moe: bool,
+    /// RAM the model may use. 0 = half of the machine's physical RAM.
+    pub max_ram_mb: f64,
+    /// Models whose estimated generation speed is below this are not chosen by `auto`.
+    pub min_tokens_per_s: f64,
+    /// Context window in tokens. 0 = the catalog value for the model.
+    pub context: u32,
+    /// Generation threads. 0 = physical cores (logical / 2), at least 1.
+    pub threads: u32,
+    /// Answer requests nothing else understands with the language model (marked
+    /// unverified) instead of abstaining.
+    pub fallback: bool,
+}
+
+impl Default for LanguageModelConfig {
+    fn default() -> Self {
+        LanguageModelConfig {
+            model: "auto".into(),
+            catalog: "config/models.json".into(),
+            models_dir: "data/models".into(),
+            languages: vec!["ar".into(), "fr".into(), "en".into()],
+            prefer_moe: true,
+            max_ram_mb: 0.0,
+            min_tokens_per_s: 3.0,
+            context: 0,
+            threads: 0,
+            fallback: true,
+        }
+    }
 }
 
 impl Default for Config {
@@ -52,6 +103,8 @@ impl Default for Config {
             sweep_interval_s: 5,
             min_confidence: 0.6,
             hard_memory_factor: 3.0,
+            language_model: LanguageModelConfig::default(),
+            source: PathBuf::from("config/aurioun.json"),
         }
     }
 }
@@ -71,7 +124,10 @@ impl Config {
             Config::default()
         };
         cfg.experts_dir = resolve(root, &cfg.experts_dir);
+        cfg.source = file.clone();
         cfg.data_dir = resolve(root, &cfg.data_dir);
+        cfg.language_model.catalog = resolve(root, &cfg.language_model.catalog);
+        cfg.language_model.models_dir = resolve(root, &cfg.language_model.models_dir);
         for v in cfg.runtimes.values_mut() {
             if v.contains('/') || v.contains('\\') {
                 *v = resolve(root, Path::new(v)).to_string_lossy().into_owned();

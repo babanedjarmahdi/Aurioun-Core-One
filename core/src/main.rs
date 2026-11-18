@@ -30,6 +30,12 @@ Components
   load <id> | unload <id>          (only meaningful with a running server)
   diagnose                         start, load and health-check every component
 
+Language model (optional; see docs/LANGUAGE_MODELS.md)
+  models                           catalog, what fits this machine, chosen and active model
+  models pull [auto|<id>]          download + verify a model and its runtime (default auto)
+  models use <auto|none|<id>>      choose the model in config/aurioun.json
+  models remove <id>               delete a downloaded model (not the active one)
+
 System
   serve [--port N]                 run the management + capability API on 127.0.0.1
   mcp                              run as a Model Context Protocol server on stdio
@@ -132,6 +138,19 @@ fn main() {
         }
         "unload" => ok(engine.unload(need(rest, 0, "id"))),
         "diagnose" => print(&engine.diagnose()),
+        "models" => match rest.first().map(String::as_str) {
+            None | Some("list") => ok(engine.models()),
+            Some("pull") => {
+                let id = rest.get(1).map(String::as_str).unwrap_or("auto");
+                ok(engine.models_pull(id, &mut |m: &str| eprintln!("{m}")))
+            }
+            Some("use") => ok(engine.models_use(need(rest, 1, "model id, auto or none"))),
+            Some("remove") => ok(engine.models_remove(need(rest, 1, "model id"))),
+            Some(other) => {
+                eprintln!("unknown models command '{other}'\n\n{USAGE}");
+                std::process::exit(2);
+            }
+        },
         "mcp" => {
             engine.supervisor.start_sweeper();
             aurioun::mcp::serve_stdio(&engine);

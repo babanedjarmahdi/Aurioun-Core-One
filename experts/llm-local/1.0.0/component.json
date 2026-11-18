@@ -1,0 +1,71 @@
+{
+  "id": "llm-local",
+  "version": "1.0.0",
+  "kind": "language-model",
+  "description": "Local language model. Runs the model the Core chose for this machine (aurioun models; data/models/active.json) in a bundled llama.cpp server, CPU only. The model is swapped by configuration (language_model.model = auto | <catalog id>), never by changing this component. Answers are free text and are reported as unverified.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/llm-local",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "text.generate",
+      "description": "Free-text answer from the local language model (chat). Optional LoRA adapter by id.",
+      "languages": ["ar", "fr", "en"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "prompt": {"type": "string"},
+          "messages": {"type": "array", "maxItems": 64, "items": {"type": "object", "required": ["role", "content"]}},
+          "system": {"type": "string"},
+          "max_tokens": {"type": "integer"},
+          "temperature": {"type": "number"},
+          "adapter": {"type": "string"}
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["text", "model"],
+        "properties": {
+          "text": {"type": "string"},
+          "model": {"type": "string"},
+          "tokens_per_s": {"type": "number"}
+        }
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": ["llama.cpp server (downloaded and verified by: aurioun models pull)"]
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": ["x86_64"],
+    "cpu_features": ["sse2"],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 16,
+    "measured": false
+  },
+  "execution_modes": ["process"],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": ["windows"]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 180000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 2
+  }
+}

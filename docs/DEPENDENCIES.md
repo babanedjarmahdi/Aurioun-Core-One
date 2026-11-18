@@ -21,6 +21,7 @@ No Python, no Node, no ONNX Runtime, no GPU driver, no network access.
 | Benchmark and conformance tools | Python ≥ 3.10, standard library only | Measuring, not running |
 | Hermes Agent | its own installation and model provider | Agent front end via MCP |
 | Ollama | its own installation and models | Not integrated (designed only) |
+| `llm-local` 1.0.0 (language model) | llama.cpp server `b12521` (`llama-b12521-bin-win-cpu-x64.zip`, MIT, 25.6 MB, sha256 bd4e093b…653e) and one GGUF model from `config/models.json`; both downloaded on the target machine by `aurioun models pull` with `curl.exe` and unpacked with `tar.exe` (both ship with Windows 10+), each checked against the catalog SHA-256 | Optional: without a model, unknown requests are answered `abstained` |
 
 ## Build and training
 

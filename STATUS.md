@@ -18,6 +18,7 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 | `text-encoder` 1.1.0 (active; 1.0.0 kept for rollback): intent head retrained with question-form recall ("did X agree…?") and matching search / out-of-scope questions; the Core sets listing and remember aside for questions (they are statements) | Whole Core, cases correct, before → after: question set (33, written before the change) 14 → 28; frozen test (40) 40 → 39; dev set (56) 52 → 51. Model alone: questions 0.42 → 0.73, frozen 0.95 → 0.95. Parity with the Python reference exact on all kernel levels. 1.0.0 was retrained from its saved corpus and is byte-identical to the original |
 | `text-encoder` 1.0.0 (native Rust): multilingual MiniLM-L12 restricted to Arabic/French/English (106,240 pieces, int8 word table, 121 MB) with an 8-intent head trained on the user's three files | 19/19 protocol checks; parity with the Python reference (min cosine 1.000000, identical token ids, 0 changed intents) on SSE2, AVX, AVX2+FMA; frozen hand-written test 0.95 (ar 0.90, fr 1.0, en 1.0); loaded 140 MB, 29 ms per sentence |
 | `listing-classifier` 2.1.0 (native Rust): retrained with 1,447 new records from the three files | locked benchmark: property type 0.921 (2.0.0: 0.900), status 0.963 (0.953), deed 0.740 (0.715); parity with PyTorch 4.2e-7 |
+| Local language model (2026-11-18): `language_model` config (`auto` / catalog id / `none`), catalog `config/models.json` (4 MoE models, llama.cpp b12521 runtime, real SHA-256 and sizes from Hugging Face / GitHub), per-machine choice (RAM allowance, CPU class speed estimate, languages, disk), `aurioun models` / `pull` / `use` / `remove` and `/v1/language-models`, `llm-local` 1.0.0 component, fallback for unknown requests marked `verified: false` | 11 unit tests (choice on modern / 8 GB / 4 GB / AVX-only machines, pinned, none, languages, RAM cap, SHA-256 vectors); end to end here: runtime (25.6 MB) and `granite-3.1-1b-a400m` (784 MB) downloaded and SHA-256-verified by `models pull`; `text.generate` cold start 1.67 s including model load, 86 tokens/s; 1.04 GB resident with `--no-repack` (1.63 GB without, same speed); `auto` recommends `granite-4.0-h-tiny` here and runs the installed 1B-A400M as interim; `use` pin / not-downloaded pin (previous model kept) / `none` (unknown request abstains) / `auto`; `remove` of the active model refused; no `llama-server` left after the Core exits |
 | Process isolation (Windows Job Objects): whole-tree kill, hard memory ceiling, no crash dialogs | tests: grandchild killed with its parent; 600 MB runaway stopped at 128 MB |
 | Crash recovery, deadlines, circuit breaker | tests + benchmark: Expert killed externally, next request `partial`, the one after `ok` |
 | Memory budget with LRU eviction, atomic admission | tests (incl. 20 rounds of simultaneous cold starts); benchmark under a 60 MB budget |
@@ -58,6 +59,16 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 - OCR, ASR, TTS, vision, video Experts. None exist; the old project's files are placeholders.
 
 ## Known limitations
+
+- **The 1B-A400M language model is weak in Arabic and Darija.** Asked "شكون ربح كأس العالم 2018؟"
+  it answered with an incoherent Arabic sentence (the answer is marked unverified, but it
+  is still wrong). English answers were sensible. `granite-4.0-h-tiny` (recommended on
+  12 GB+ machines) and `granite-3.1-3b-a800m` were not downloaded or run here (7 GB free
+  on this disk); their `ram_mb` figures are estimates. A Darija LoRA or fine-tune is the
+  way to make the small model useful in Arabic (`docs/LANGUAGE_MODELS.md`).
+- **The speed estimate that drives `auto` is a heuristic** (tokens/s per active billion
+  per CPU class). It predicted 60 tokens/s for the 1B-A400M here; measured 86. Not checked
+  on AVX-only CPUs.
 
 - **Understanding is rules first, then a small classifier, not a language model.** The
   encoder sorts a request into one of 8 intents; it cannot answer open questions, and
