@@ -24,7 +24,9 @@ Per-component settings live in each `component.json`:
 - `errors.max_restarts`: consecutive failures before the circuit opens for 30 s;
 - `errors.on_crash`: `restart` or `disable`;
 - `entrypoint.env`: for example `AURIOUN_KERNELS=baseline|avx` to force a kernel level in
-  the native classifier, or `AURIOUN_PRECISION=fp32` for the Python one.
+  the native Experts, `AURIOUN_THREADS=n` for the text encoder's worker threads (default:
+  logical CPUs, at most 4; results do not depend on it), or `AURIOUN_PRECISION=fp32` for
+  the Python classifier.
 
 Project root discovery, in order:
 

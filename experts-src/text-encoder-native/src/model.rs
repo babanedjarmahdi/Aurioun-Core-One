@@ -40,6 +40,13 @@ pub struct IntentPrediction {
     pub ranked: Vec<(String, f32)>,
 }
 
+/// The attention output buffer, shared with the pool's threads; each writes only the
+/// columns of the heads it handles.
+struct CtxPtr(*mut f32);
+// SAFETY: see the attention section of `embed_raw`: disjoint writes, joined before reuse.
+unsafe impl Send for CtxPtr {}
+unsafe impl Sync for CtxPtr {}
+
 pub struct Encoder {
     pub tokenizer: Tokenizer,
     pub model_version: String,
@@ -47,6 +54,9 @@ pub struct Encoder {
     pub max_tokens: usize,
     pub level: Level,
     pub intents: Option<IntentHead>,
+    /// Worker threads that split each matrix product by output rows (results are identical
+    /// to one thread). `None` or a 1-thread pool runs everything on the calling thread.
+    pub pool: Option<k::pool::Pool>,
     weights: Vec<f32>,
     weights_i8: Vec<i8>,
     word_scale: T,
@@ -172,6 +182,7 @@ impl Encoder {
             hidden,
             max_tokens,
             level: Level::detect(),
+            pool: Some(k::pool::Pool::new(k::pool::Pool::default_threads())),
             intents,
             weights,
             weights_i8,
@@ -206,43 +217,57 @@ impl Encoder {
         let mut ffn = vec![0f32; n * self.inter];
         let d = h / self.heads;
         let scale = 1.0 / (d as f32).sqrt();
-        let mut scores = vec![0f32; n];
         for l in &self.layers {
-            k::matmat(self.level, self.w(l.q.0), self.w(l.q.1), &x, h, &mut q, h);
-            k::matmat(self.level, self.w(l.k.0), self.w(l.k.1), &x, h, &mut kk, h);
-            k::matmat(self.level, self.w(l.v.0), self.w(l.v.1), &x, h, &mut v, h);
-            for hd in 0..self.heads {
-                let o = hd * d;
-                for i in 0..n {
-                    let qi = &q[i * h + o..i * h + o + d];
-                    let mut m = f32::NEG_INFINITY;
-                    for j in 0..n {
-                        let s = k::dot(self.level, qi, &kk[j * h + o..j * h + o + d]) * scale;
-                        scores[j] = s;
-                        m = m.max(s);
-                    }
-                    let mut sum = 0f32;
-                    for s in scores.iter_mut().take(n) {
-                        *s = (*s - m).exp();
-                        sum += *s;
-                    }
-                    let out = &mut ctx[i * h + o..i * h + o + d];
-                    out.fill(0.0);
-                    for j in 0..n {
-                        k::axpy(self.level, out, scores[j] / sum, &v[j * h + o..j * h + o + d]);
+            k::matmat_par(self.pool.as_ref(), self.level, self.w(l.q.0), self.w(l.q.1), &x, h, &mut q, h);
+            k::matmat_par(self.pool.as_ref(), self.level, self.w(l.k.0), self.w(l.k.1), &x, h, &mut kk, h);
+            k::matmat_par(self.pool.as_ref(), self.level, self.w(l.v.0), self.w(l.v.1), &x, h, &mut v, h);
+            // Self-attention, heads split across the pool's threads. Each head reads q, k, v
+            // and writes only its own columns of ctx, so the result does not depend on the
+            // number of threads.
+            let out = CtxPtr(ctx.as_mut_ptr());
+            let (q, kk, v, level, heads) = (&q, &kk, &v, self.level, self.heads);
+            let head = |hd: usize| {
+                let out = &out;
+                let mut scores = vec![0f32; n];
+                {
+                    let o = hd * d;
+                    for i in 0..n {
+                        let qi = &q[i * h + o..i * h + o + d];
+                        let mut m = f32::NEG_INFINITY;
+                        for j in 0..n {
+                            let s = k::dot(level, qi, &kk[j * h + o..j * h + o + d]) * scale;
+                            scores[j] = s;
+                            m = m.max(s);
+                        }
+                        let mut sum = 0f32;
+                        for s in scores.iter_mut().take(n) {
+                            *s = (*s - m).exp();
+                            sum += *s;
+                        }
+                        // SAFETY: columns o..o+d of row i belong to head hd only, and each head
+                        // is handled by exactly one part; ctx outlives the parallel section.
+                        let row = unsafe { std::slice::from_raw_parts_mut(out.0.add(i * h + o), d) };
+                        row.fill(0.0);
+                        for j in 0..n {
+                            k::axpy(level, row, scores[j] / sum, &v[j * h + o..j * h + o + d]);
+                        }
                     }
                 }
+            };
+            match self.pool.as_ref().filter(|p| p.threads() > 1 && n >= 8) {
+                Some(p) => p.run(heads, &head),
+                None => (0..heads).for_each(head),
             }
-            k::matmat(self.level, self.w(l.o.0), self.w(l.o.1), &ctx, h, &mut tmp, h);
+            k::matmat_par(self.pool.as_ref(), self.level, self.w(l.o.0), self.w(l.o.1), &ctx, h, &mut tmp, h);
             for i in 0..n * h {
                 tmp[i] += x[i];
             }
             for t in 0..n {
                 k::layer_norm(&tmp[t * h..(t + 1) * h], self.w(l.ln1.0), self.w(l.ln1.1), self.eps, &mut x[t * h..(t + 1) * h]);
             }
-            k::matmat(self.level, self.w(l.fi.0), self.w(l.fi.1), &x, h, &mut ffn, self.inter);
+            k::matmat_par(self.pool.as_ref(), self.level, self.w(l.fi.0), self.w(l.fi.1), &x, h, &mut ffn, self.inter);
             k::gelu(&mut ffn);
-            k::matmat(self.level, self.w(l.fo.0), self.w(l.fo.1), &ffn, self.inter, &mut tmp, h);
+            k::matmat_par(self.pool.as_ref(), self.level, self.w(l.fo.0), self.w(l.fo.1), &ffn, self.inter, &mut tmp, h);
             for i in 0..n * h {
                 tmp[i] += x[i];
             }

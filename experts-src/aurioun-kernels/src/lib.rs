@@ -2,6 +2,8 @@
 //! (SSE2), which every target laptop has; AVX and AVX2+FMA versions are selected at
 //! runtime only when CPUID reports them (Sandy Bridge has AVX, Skylake has AVX2+FMA).
 
+pub mod pool;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Baseline,
@@ -127,6 +129,122 @@ mod simd {
         }
         s
     }
+
+    // ---- register-blocked tiles: 4 weight rows x T inputs at once ----------------------
+    // Each loaded weight vector feeds T multiply-adds and each input vector 4, instead of
+    // one load per multiply-add in a plain dot product. With T = 3 on AVX2+FMA the 12
+    // accumulators, 3 input vectors and 1 weight vector use exactly the 16 vector registers.
+    // `out` receives the 4 x T dot products (row-major), without bias.
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn tile_fma<const T: usize>(w: *const f32, cols: usize, x: [*const f32; T], out: &mut [[f32; T]; 4]) {
+        let mut acc = [[_mm256_setzero_ps(); T]; 4];
+        let mut k = 0;
+        while k + 8 <= cols {
+            let mut xv = [_mm256_setzero_ps(); T];
+            for t in 0..T {
+                xv[t] = _mm256_loadu_ps(x[t].add(k));
+            }
+            for (r, acc_r) in acc.iter_mut().enumerate() {
+                let wv = _mm256_loadu_ps(w.add(r * cols + k));
+                for t in 0..T {
+                    acc_r[t] = _mm256_fmadd_ps(wv, xv[t], acc_r[t]);
+                }
+            }
+            k += 8;
+        }
+        for r in 0..4 {
+            for t in 0..T {
+                let mut s = hsum256(acc[r][t]);
+                for kk in k..cols {
+                    s += *w.add(r * cols + kk) * *x[t].add(kk);
+                }
+                out[r][t] = s;
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx")]
+    pub unsafe fn tile_avx<const T: usize>(w: *const f32, cols: usize, x: [*const f32; T], out: &mut [[f32; T]; 4]) {
+        let mut acc = [[_mm256_setzero_ps(); T]; 4];
+        let mut k = 0;
+        while k + 8 <= cols {
+            let mut xv = [_mm256_setzero_ps(); T];
+            for t in 0..T {
+                xv[t] = _mm256_loadu_ps(x[t].add(k));
+            }
+            for (r, acc_r) in acc.iter_mut().enumerate() {
+                let wv = _mm256_loadu_ps(w.add(r * cols + k));
+                for t in 0..T {
+                    acc_r[t] = _mm256_add_ps(acc_r[t], _mm256_mul_ps(wv, xv[t]));
+                }
+            }
+            k += 8;
+        }
+        for r in 0..4 {
+            for t in 0..T {
+                let mut s = hsum256(acc[r][t]);
+                for kk in k..cols {
+                    s += *w.add(r * cols + kk) * *x[t].add(kk);
+                }
+                out[r][t] = s;
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub unsafe fn tile_sse<const T: usize>(w: *const f32, cols: usize, x: [*const f32; T], out: &mut [[f32; T]; 4]) {
+        let mut acc = [[_mm_setzero_ps(); T]; 4];
+        let mut k = 0;
+        while k + 4 <= cols {
+            let mut xv = [_mm_setzero_ps(); T];
+            for t in 0..T {
+                xv[t] = _mm_loadu_ps(x[t].add(k));
+            }
+            for (r, acc_r) in acc.iter_mut().enumerate() {
+                let wv = _mm_loadu_ps(w.add(r * cols + k));
+                for t in 0..T {
+                    acc_r[t] = _mm_add_ps(acc_r[t], _mm_mul_ps(wv, xv[t]));
+                }
+            }
+            k += 4;
+        }
+        for r in 0..4 {
+            for t in 0..T {
+                let mut s = hsum128(acc[r][t]);
+                for kk in k..cols {
+                    s += *w.add(r * cols + kk) * *x[t].add(kk);
+                }
+                out[r][t] = s;
+            }
+        }
+    }
+}
+
+/// One 4-row x T-input tile at the given level, bias added, written into `ys`
+/// ([inputs x rows], row-major).
+///
+/// # Safety
+/// `ys` must be valid for writes at `(t0 + j) * rows + r + i` for i < 4, j < T, and no other
+/// thread may write those elements concurrently.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn run_tile<const T: usize>(level: Level, w: &[f32], b: &[f32], xs: &[f32], cols: usize, ys: *mut f32, rows: usize, r: usize, t0: usize) {
+    let mut out = [[0f32; T]; 4];
+    let x: [*const f32; T] = std::array::from_fn(|j| xs[(t0 + j) * cols..(t0 + j + 1) * cols].as_ptr());
+    let wp = w[r * cols..(r + 4) * cols].as_ptr();
+    // rows r..r+4 of `w` and inputs t0..t0+T of `xs` are in bounds (sliced above); the AVX /
+    // AVX2+FMA variants are only called after CPUID reported those features.
+    match level {
+        Level::Avx2Fma => simd::tile_fma::<T>(wp, cols, x, &mut out),
+        Level::Avx => simd::tile_avx::<T>(wp, cols, x, &mut out),
+        Level::Baseline => simd::tile_sse::<T>(wp, cols, x, &mut out),
+    }
+    for (i, row) in out.iter().enumerate() {
+        for (j, v) in row.iter().enumerate() {
+            *ys.add((t0 + j) * rows + r + i) = v + b[r + i];
+        }
+    }
 }
 
 /// Dot product at the given level.
@@ -170,17 +288,79 @@ unsafe fn axpy_avx2(y: &mut [f32], a: f32, x: &[f32]) {
     axpy_generic(y, a, x)
 }
 
-/// Y[t] = W X[t] + b for a tile of inputs: each weight row is read once and reused for
-/// every input in the tile while it is still in L1 (the matrices do not fit in L2 on the
-/// target laptops). `xs` and `ys` are row-major [tile x cols] and [tile x rows].
-pub fn matmat(level: Level, w: &[f32], b: &[f32], xs: &[f32], cols: usize, ys: &mut [f32], rows: usize) {
+fn check_matmat(w: &[f32], b: &[f32], xs: &[f32], cols: usize, ys: &[f32], rows: usize) {
     assert!(cols > 0 && xs.len() % cols == 0 && ys.len() == xs.len() / cols * rows);
     assert!(w.len() >= rows * cols && b.len() >= rows);
+}
+
+/// Y[t] = W X[t] + b for a tile of inputs. `xs` and `ys` are row-major [tile x cols] and
+/// [tile x rows]. Computed in register-blocked tiles of 4 weight rows x up to 3 inputs.
+pub fn matmat(level: Level, w: &[f32], b: &[f32], xs: &[f32], cols: usize, ys: &mut [f32], rows: usize) {
+    check_matmat(w, b, xs, cols, ys, rows);
+    // SAFETY: shapes checked above; this thread is the only writer of `ys`.
+    unsafe { matmat_range(level, w, b, xs, cols, ys.as_mut_ptr(), rows, 0, rows) }
+}
+
+/// Like [`matmat`], with the output rows split across the threads of `pool` when the
+/// product is large enough to repay the hand-off (each thread writes its own rows, so the
+/// result is identical to the single-threaded one).
+pub fn matmat_par(pool: Option<&pool::Pool>, level: Level, w: &[f32], b: &[f32], xs: &[f32], cols: usize, ys: &mut [f32], rows: usize) {
+    check_matmat(w, b, xs, cols, ys, rows);
     let tile = xs.len() / cols;
-    for r in 0..rows {
+    let pool = match pool {
+        Some(p) if p.threads() > 1 && rows >= 64 && rows * cols * tile >= 100_000 => p,
+        _ => return matmat(level, w, b, xs, cols, ys, rows),
+    };
+    // about 4 chunks per thread, so a thread that starts late takes fewer of them
+    let blocks = rows.div_ceil(4);
+    let parts = (pool.threads() * 4).min(blocks);
+    let out = SendPtr(ys.as_mut_ptr());
+    pool.run(parts, &|part: usize| {
+        let (r0, r1) = ((blocks * part / parts * 4).min(rows), (blocks * (part + 1) / parts * 4).min(rows));
+        let out = &out;
+        // SAFETY: shapes checked above; chunks cover disjoint row ranges [r0, r1), and `run`
+        // returns only after every chunk has finished.
+        unsafe { matmat_range(level, w, b, xs, cols, out.0, rows, r0, r1) }
+    });
+}
+
+struct SendPtr(*mut f32);
+// SAFETY: used only to hand disjoint output rows to the pool's threads.
+unsafe impl Send for SendPtr {}
+unsafe impl Sync for SendPtr {}
+
+/// Output rows `r0..r1`: register-blocked tiles, then single dot products for the rest.
+///
+/// # Safety
+/// Shapes as checked by `check_matmat`; `ys` points to `xs.len() / cols * rows` floats and no
+/// other thread writes rows `r0..r1` concurrently.
+#[allow(clippy::too_many_arguments)]
+unsafe fn matmat_range(level: Level, w: &[f32], b: &[f32], xs: &[f32], cols: usize, ys: *mut f32, rows: usize, r0: usize, r1: usize) {
+    let tile = xs.len() / cols;
+    let mut r = r0;
+    #[cfg(target_arch = "x86_64")]
+    {
+        // 3 inputs per tile with FMA (12 accumulators + 3 inputs + 1 weight = 16 registers),
+        // 2 without (the multiply needs a temporary register).
+        let tb = if level == Level::Avx2Fma { 3 } else { 2 };
+        while r + 4 <= r1 {
+            let mut t = 0;
+            while t < tile {
+                let n = (tile - t).min(tb);
+                match n {
+                    3 => run_tile::<3>(level, w, b, xs, cols, ys, rows, r, t),
+                    2 => run_tile::<2>(level, w, b, xs, cols, ys, rows, r, t),
+                    _ => run_tile::<1>(level, w, b, xs, cols, ys, rows, r, t),
+                }
+                t += n;
+            }
+            r += 4;
+        }
+    }
+    for r in r..r1 {
         let wr = &w[r * cols..(r + 1) * cols];
         for t in 0..tile {
-            ys[t * rows + r] = dot(level, wr, &xs[t * cols..(t + 1) * cols]) + b[r];
+            *ys.add(t * rows + r) = dot(level, wr, &xs[t * cols..(t + 1) * cols]) + b[r];
         }
     }
 }
@@ -299,6 +479,51 @@ mod tests {
         matvec(Level::detect(), &w, &b, &x, &mut fast);
         for r in 0..rows {
             assert!((fast[r] - base[r]).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn tiled_matmat_matches_f64_reference_at_every_level() {
+        let mut levels = vec![Level::Baseline];
+        if std::is_x86_feature_detected!("avx") {
+            levels.push(Level::Avx);
+        }
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            levels.push(Level::Avx2Fma);
+        }
+        // rows not a multiple of 4, inputs not a multiple of 2 or 3, cols not a multiple of 8
+        for &(rows, cols, tile) in &[(11usize, 37usize, 7usize), (8, 384, 1), (12, 40, 2), (4, 8, 3), (3, 5, 4), (16, 1536, 5)] {
+            let w: Vec<f32> = (0..rows * cols).map(|i| ((i * 7919 % 101) as f32 - 50.0) / 25.0).collect();
+            let b: Vec<f32> = (0..rows).map(|i| i as f32 * 0.1).collect();
+            let xs: Vec<f32> = (0..tile * cols).map(|i| ((i * 31 % 17) as f32 - 8.0) / 4.0).collect();
+            for &level in &levels {
+                let mut ys = vec![f32::NAN; tile * rows];
+                matmat(level, &w, &b, &xs, cols, &mut ys, rows);
+                for t in 0..tile {
+                    for r in 0..rows {
+                        let want: f64 = (0..cols).map(|c| w[r * cols + c] as f64 * xs[t * cols + c] as f64).sum::<f64>() + b[r] as f64;
+                        let got = ys[t * rows + r] as f64;
+                        assert!((got - want).abs() <= 1e-4 * want.abs().max(1.0), "{} rows={rows} cols={cols} t={t} r={r}: {got} vs {want}", level.name());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_matmat_is_bit_identical() {
+        for threads in [2, 3, 4, 7] {
+            let pool = pool::Pool::new(threads);
+            for &(rows, cols, tile) in &[(384usize, 384usize, 26usize), (1536, 384, 3), (384, 1536, 11), (66, 40, 5), (130, 384, 1)] {
+                let w: Vec<f32> = (0..rows * cols).map(|i| ((i * 7919 % 101) as f32 - 50.0) / 25.0).collect();
+                let b: Vec<f32> = (0..rows).map(|i| i as f32 * 0.1).collect();
+                let xs: Vec<f32> = (0..tile * cols).map(|i| ((i * 31 % 17) as f32 - 8.0) / 4.0).collect();
+                let level = Level::detect();
+                let (mut one, mut par) = (vec![0f32; tile * rows], vec![f32::NAN; tile * rows]);
+                matmat(level, &w, &b, &xs, cols, &mut one, rows);
+                matmat_par(Some(&pool), level, &w, &b, &xs, cols, &mut par, rows);
+                assert!(one.iter().zip(&par).all(|(a, b)| a.to_bits() == b.to_bits()), "threads={threads} rows={rows} cols={cols} tile={tile}");
+            }
         }
     }
 

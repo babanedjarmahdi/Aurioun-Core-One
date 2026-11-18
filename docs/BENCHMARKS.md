@@ -67,6 +67,35 @@ From `classifier-profile-run2.json` and `classifier-profile-blas1.json`.
 TF-IDF featurisation cost 1.34 ms per text in scikit-learn. The native featuriser takes
 15–18 µs and produces identical features (`features_match_scikit_learn` test).
 
+## 4a. Text encoder (2026-11-18)
+
+Two changes, both with unchanged parity against the Python reference (min cosine 1.000000,
+max probability difference 4.5e-6, 0 changed intents at SSE2, AVX and AVX2+FMA):
+register-blocked matrix tiles (4 weight rows x 3 inputs with FMA, x 2 without), and a
+persistent thread pool that splits each matrix product by output rows and attention by
+head (identical results for any thread count; chunks are claimed dynamically, so a late or
+pre-empted thread does not hold up the sentence).
+
+In process, ms per sentence (`examples/encoder_bench.rs`, i5-12400F):
+
+| Kernel / threads | 4 tokens | 11 | 26 | 45 | 62 |
+| --- | --- | --- | --- | --- | --- |
+| AVX2+FMA, before | 8.0 | 14.6 | 33.0 | 62.6 | 82.3 |
+| AVX2+FMA, tiles, 1 thread | 5.6 | 8.9 | 18.3 | 34.5 | 52.8 |
+| AVX2+FMA, tiles, 4 threads | 3.3 | 4.3 | 7.3 | 13.4 | 20.7 |
+| AVX (i3 2nd gen class), 4 threads | 3.3 | 4.4 | 9.0 | 16.2 | 23.8 |
+| SSE2, 4 threads | 3.7 | 6.8 | 13.1 | 23.3 | 34.1 |
+
+Short sentences are limited by reading the 85 MB of layer weights once per sentence, not
+by arithmetic. Through the protocol (`text-encoder-1.1.0-t1.json`, `-t4.json`): one
+sentence p50 29.4 ms before, 20.4 ms with 1 thread, 9.2 ms with 4; 50 / 76 / 174 texts/s at
+batch 32; memory unchanged (140 MB). Through the Core: a question that goes to the intent
+model 23.1 -> 11.1 ms p50, memory recall 6.1 -> 4.2 ms. With 12 busy processes competing
+for the CPU, 4 threads stayed no worse than 1 (question p50 69 vs 80 ms).
+
+The laptops are what matter: an i3 2nd gen has 2 cores (4 threads) and AVX only, so expect
+less from threads there. `benchmarks/run-on-this-machine.ps1` measures it.
+
 ## 4. Native classifier, in process (`examples/bench.rs`)
 
 | Change | Network time per text |

@@ -1,6 +1,6 @@
 {
  "label": "this-machine",
- "when_utc": "2026-11-18T17:13:29Z",
+ "when_utc": "2026-11-18T17:32:15Z",
  "machine": {
   "platform": "Windows-10-10.0.26200-SP0",
   "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
@@ -25,11 +25,11 @@
   }
  },
  "startup": {
-  "process_to_listening_ms": 12.9,
-  "process_to_first_answer_ms": 21.0
+  "process_to_listening_ms": 14.9,
+  "process_to_first_answer_ms": 21.7
  },
  "idle": {
-  "core_rss_mb": 6.2,
+  "core_rss_mb": 6.6,
   "cpu_percent_of_one_core": 0.0,
   "components_running": 0
  },
@@ -53,7 +53,7 @@
   "gpu_or_llm_or_python_modules": []
  },
  "first_listing_request": {
-  "ms": 73.6,
+  "ms": 100.4,
   "status": "ok",
   "steps": [
    {
@@ -61,14 +61,14 @@
     "version": "2.1.0",
     "ok": true,
     "cold_start": true,
-    "latency_ms": 36.636
+    "latency_ms": 46.155
    },
    {
     "component": "listing-rules",
     "version": "2.0.0",
     "ok": true,
     "cold_start": true,
-    "latency_ms": 71.762
+    "latency_ms": 84.569
    }
   ],
   "answer": {
@@ -82,10 +82,10 @@
  "latency_end_to_end": {
   "listing": {
    "n": 300,
-   "p50_ms": 1.662,
-   "p95_ms": 25.427,
-   "p99_ms": 27.9,
-   "mean_ms": 6.172,
+   "p50_ms": 1.8,
+   "p95_ms": 25.84,
+   "p99_ms": 27.614,
+   "mean_ms": 6.798,
    "statuses": {
     "ok": 250,
     "conflict": 50
@@ -93,83 +93,83 @@
   },
   "calculation": {
    "n": 300,
-   "p50_ms": 0.632,
-   "p95_ms": 19.118,
-   "p99_ms": 25.748,
-   "mean_ms": 3.018,
+   "p50_ms": 0.892,
+   "p95_ms": 16.378,
+   "p99_ms": 25.16,
+   "mean_ms": 4.657,
    "statuses": {
     "ok": 300
    }
   },
   "memory_recall": {
    "n": 300,
-   "p50_ms": 8.268,
-   "p95_ms": 32.177,
-   "p99_ms": 33.128,
-   "mean_ms": 14.424,
+   "p50_ms": 16.076,
+   "p95_ms": 33.458,
+   "p99_ms": 37.02,
+   "mean_ms": 16.895,
    "statuses": {
     "ok": 300
    }
   }
  },
  "memory_after_warm": {
-  "core_rss_mb": 8.0,
+  "core_rss_mb": 8.2,
   "components": {
-   "text-encoder": 146.5,
-   "listing-classifier": 36.8,
+   "listing-classifier": 36.9,
+   "text-encoder": 146.7,
    "listing-rules": 19.2
   },
-  "total_tree_rss_mb": 210.6
+  "total_tree_rss_mb": 211.1
  },
  "concurrency": {
   "1": {
    "requests": 75,
    "errors": 0,
-   "wall_s": 0.5,
-   "requests_per_s": 149.1,
-   "p95_ms": 22.834
+   "wall_s": 0.35,
+   "requests_per_s": 213.5,
+   "p95_ms": 19.931
   },
   "2": {
    "requests": 150,
    "errors": 0,
-   "wall_s": 0.52,
-   "requests_per_s": 287.8,
-   "p95_ms": 25.444
+   "wall_s": 0.57,
+   "requests_per_s": 264.8,
+   "p95_ms": 26.065
   },
   "4": {
    "requests": 300,
    "errors": 0,
-   "wall_s": 0.41,
-   "requests_per_s": 739.3,
-   "p95_ms": 23.652
+   "wall_s": 0.61,
+   "requests_per_s": 493.1,
+   "p95_ms": 26.321
   },
   "8": {
    "requests": 600,
    "errors": 0,
-   "wall_s": 0.59,
-   "requests_per_s": 1013.3,
-   "p95_ms": 25.971
+   "wall_s": 0.55,
+   "requests_per_s": 1098.2,
+   "p95_ms": 23.47
   }
  },
  "crash_recovery": {
   "note": "Expert process killed externally with taskkill /T /F",
   "killed_pids": [
-   "6992"
+   "5052"
   ],
   "next_requests": [
    {
     "status": "partial",
-    "ms": 6.8,
+    "ms": 28.2,
     "classifier": "CRASHED"
    },
    {
     "status": "ok",
-    "ms": 42.9,
+    "ms": 55.0,
     "classifier": true
    },
    {
     "status": "ok",
-    "ms": 2.0,
+    "ms": 2.1,
     "classifier": true
    }
   ]
@@ -177,18 +177,18 @@
  "soak": {
   "requests": 3000,
   "failed": 0,
-  "seconds": 19.7,
+  "seconds": 18.5,
   "total_rss_mb_samples": [
-   210.5,
-   211.1,
-   211.1,
-   211.2,
-   211.2,
-   211.1,
-   211.1,
-   211.1,
-   211.2,
-   211.2
+   211.0,
+   211.6,
+   211.6,
+   211.7,
+   211.6,
+   211.6,
+   211.6,
+   211.6,
+   211.6,
+   211.7
   ]
  },
  "memory_pressure": {
@@ -198,15 +198,15 @@
    "listing-classifier": 30
   },
   "n": 60,
-  "p50_ms": 129.105,
-  "p95_ms": 151.446,
-  "p99_ms": 153.904,
-  "mean_ms": 112.492,
+  "p50_ms": 132.276,
+  "p95_ms": 155.787,
+  "p99_ms": 159.289,
+  "mean_ms": 126.575,
   "statuses": {
    "ok": 50,
    "conflict": 10
   },
-  "evictions": 99,
-  "total_rss_mb": 25.7
+  "evictions": 109,
+  "total_rss_mb": 26.1
  }
 }
