@@ -10,6 +10,7 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 | Native Core `aurioun` (Rust): registry, supervisor, scheduler, understanding, logic, planner/orchestrator, verification, memory, management API, CLI | 44 unit + 17 integration + 2 MCP tests; system benchmark |
 | Learned understanding behind the rules: the Core asks `text.intent` only when its exact rules do not decide, uses the answer at confidence >= 0.5, and records the deciding layer (`rules`, `model`, `keywords`, `none`) | unit tests; 20/20 intents on an end-to-end set in ar/fr/en (greeting, remember, recall, search, listing, calculation, out of scope); without the encoder every rule path still works and the rest abstains |
 | Multi-step planner: a request asking for several things is split into steps; "save it", "price per m²" or "price * 1.1" become steps that depend on the earlier listing and use its fields; steps of one level run in parallel; a step whose source failed is skipped | 5 unit tests; end to end in ar/fr/en: listing then save then price per m² (3 steps, 2 levels), search then recall, calculation and remember, references with no listing (abstain with a reason), "و سجل عقاري" not split |
+| `listing-rules` 2.0.0 (native Rust, active): port of the 1.1.0 JavaScript rule engine; every regular expression translated with JavaScript's ASCII `\d` / `\s` / `\b` meaning, look-aheads emulated | identical outputs on all 9 fields for 5,484 texts (105 hand-written edge cases in git, 5,379 local listing texts); 19/19 protocol checks; vs Node 1.1.0 measured the same day: loaded 12.9 vs 56.1 MB, 0.10 vs 0.25 ms per text, 45,047 vs 7,261 texts/s at batch 32, first request 1.5 vs 34 ms; load 32 vs 20 ms (pattern compilation) |
 | `listing-rules` 1.1.0 (Node): prices written in French or English ("2000 millions", "3,5 milliards", "1.2 billion"); decimal commas no longer read as separators ("3,5 مليار" was 5000, now 3500); version reported from its manifest | 7 unit tests (1 new); installed and activated through the Core, 1.0.0 kept for rollback |
 | Semantic memory: notes are stored with their sentence vector; recall ranks by 0.7 x meaning + 0.3 x keywords | unit tests; end to end, an English and a French question both found a note saved in Darija (no shared word) |
 | `text-encoder` 1.1.0 (active; 1.0.0 kept for rollback): intent head retrained with question-form recall ("did X agree…?") and matching search / out-of-scope questions; the Core sets listing and remember aside for questions (they are statements) | Whole Core, cases correct, before → after: question set (33, written before the change) 14 → 28; frozen test (40) 40 → 39; dev set (56) 52 → 51. Model alone: questions 0.42 → 0.73, frozen 0.95 → 0.95. Parity with the Python reference exact on all kernel levels. 1.0.0 was retrained from its saved corpus and is byte-identical to the original |
@@ -90,7 +91,11 @@ Every "verified" item below was executed on the development machine (Intel i5-12
   in French are mislabelled (e.g. "acte notarié et livret foncier" labelled
   `non_specifie`, a monthly rental labelled for sale). Deed-type scores of around 0.70 on
   the locked set are partly label error. The benchmark was not edited.
-- **The Node rule Expert is the largest memory user** (65 MB, mostly the Node runtime).
+- **Listing requests now cost about 25 ms** (p50, system benchmark), up from about 2 ms
+  before the encoder: keyword-routed listings are still checked by the intent model. The
+  rule and classifier Experts take under 1 ms of that.
+- **The text encoder is the largest memory user** (146 MB of 210 MB with all three
+  Experts loaded).
 - **Warm request latency has a tail.** p50 is 1-2 ms, but p95 is 15-25 ms even for a pure
   calculation. 15.6 ms is the Windows timer tick, so the cause is probably on the HTTP
   path; not investigated.
@@ -106,8 +111,10 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 - `supervisor.rs` keeps one process per component and single-flight calls. Manifests
   already declare `concurrency`, but values above 1 are not honoured yet.
 - The supervisor's memory budget uses declared `loaded_mb`, not live RSS.
-- Rule Expert code is the original JavaScript with targeted fixes; porting it to Rust
-  would remove the Node runtime (65 MB) from the default installation.
+- The native rule Expert reproduces the JavaScript engine, quirks included (for example
+  `أرض\b` only matches before an ASCII letter or digit, as in JavaScript). Changing a rule
+  now means changing the Rust port; the JavaScript versions remain only for rollback and
+  as the parity reference.
 - The memory provider rebuilds its index from the JSONL file on first use; there is no
   compaction or deletion. Vectors are stored as JSON numbers (about 4 KB per note).
 - Every request the rules do not decide costs one encoder call (about 10-30 ms warm, plus

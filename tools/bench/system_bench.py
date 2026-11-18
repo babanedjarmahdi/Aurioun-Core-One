@@ -260,7 +260,16 @@ def main():
         core.stop()
 
     # memory pressure: budget too small to keep both Experts
-    loaded = {c: v for c, v in (("listing-rules", 55), ("listing-classifier", 23 if (args.classifier or "2.0.0") == "2.0.0" else 140))}
+    # declared sizes of the versions that will run (read from their manifests, not assumed)
+    def declared(cid, version=None):
+        d = os.path.join(ROOT, "experts", cid)
+        if version is None:
+            active = os.path.join(d, "ACTIVE")
+            version = open(active).read().strip() if os.path.exists(active) else max(
+                (v for v in os.listdir(d) if os.path.isdir(os.path.join(d, v))), key=lambda v: tuple(int(x) for x in v.split(".")))
+        return json.load(open(os.path.join(d, version, "component.json"), encoding="utf-8"))["memory"]["loaded_mb"]
+
+    loaded = {"listing-rules": declared("listing-rules"), "listing-classifier": declared("listing-classifier", args.classifier)}
     budget = max(loaded.values()) + 5
     core = Core({"memory_budget_mb": budget, "sweep_interval_s": 1})
     try:

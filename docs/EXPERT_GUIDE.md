@@ -23,7 +23,9 @@ Working references:
 | --- | --- | --- |
 | listing-classifier 2.0.0 | Rust | `experts-src/listing-classifier-native/src/main.rs` |
 | listing-classifier 1.0.0 | Python | `experts/listing-classifier/1.0.0/server.py` |
-| listing-rules 1.0.0 | Node | `experts/listing-rules/1.0.0/server.mjs` |
+| listing-rules 2.0.0 | Rust | `experts-src/listing-rules-native/src/main.rs` |
+| text-encoder 1.1.0 | Rust | `experts-src/text-encoder-native/src/main.rs` |
+| listing-rules 1.1.0 | Node | `experts/listing-rules/1.1.0/server.mjs` |
 | test fixture (misbehaves on purpose) | Rust | `core/src/bin/acp-fixture.rs` |
 
 ## 2. Entrypoint

@@ -1,0 +1,771 @@
+{
+ "wilayas": [
+  {
+   "code": "01",
+   "name_ar": "أدرار",
+   "name_fr": "Adrar"
+  },
+  {
+   "code": "02",
+   "name_ar": "الشلف",
+   "name_fr": "Chlef"
+  },
+  {
+   "code": "03",
+   "name_ar": "الأغواط",
+   "name_fr": "Laghouat"
+  },
+  {
+   "code": "04",
+   "name_ar": "أم البواقي",
+   "name_fr": "Oum El Bouaghi"
+  },
+  {
+   "code": "05",
+   "name_ar": "باتنة",
+   "name_fr": "Batna"
+  },
+  {
+   "code": "06",
+   "name_ar": "بجاية",
+   "name_fr": "Béjaïa"
+  },
+  {
+   "code": "07",
+   "name_ar": "بسكرة",
+   "name_fr": "Biskra"
+  },
+  {
+   "code": "08",
+   "name_ar": "بشار",
+   "name_fr": "Béchar"
+  },
+  {
+   "code": "09",
+   "name_ar": "البليدة",
+   "name_fr": "Blida"
+  },
+  {
+   "code": "10",
+   "name_ar": "البويرة",
+   "name_fr": "Bouira"
+  },
+  {
+   "code": "11",
+   "name_ar": "تمنراست",
+   "name_fr": "Tamanrasset"
+  },
+  {
+   "code": "12",
+   "name_ar": "تبسة",
+   "name_fr": "Tébessa"
+  },
+  {
+   "code": "13",
+   "name_ar": "تلمسان",
+   "name_fr": "Tlemcen"
+  },
+  {
+   "code": "14",
+   "name_ar": "تيارت",
+   "name_fr": "Tiaret"
+  },
+  {
+   "code": "15",
+   "name_ar": "تيزي وزو",
+   "name_fr": "Tizi Ouzou"
+  },
+  {
+   "code": "16",
+   "name_ar": "الجزائر العاصمة",
+   "name_fr": "Alger"
+  },
+  {
+   "code": "17",
+   "name_ar": "الجلفة",
+   "name_fr": "Djelfa"
+  },
+  {
+   "code": "18",
+   "name_ar": "جيجل",
+   "name_fr": "Jijel"
+  },
+  {
+   "code": "19",
+   "name_ar": "سطيف",
+   "name_fr": "Sétif"
+  },
+  {
+   "code": "20",
+   "name_ar": "سعيدة",
+   "name_fr": "Saïda"
+  },
+  {
+   "code": "21",
+   "name_ar": "سكيكدة",
+   "name_fr": "Skikda"
+  },
+  {
+   "code": "22",
+   "name_ar": "سيدي بلعباس",
+   "name_fr": "Sidi Bel Abbès"
+  },
+  {
+   "code": "23",
+   "name_ar": "عنابة",
+   "name_fr": "Annaba"
+  },
+  {
+   "code": "24",
+   "name_ar": "قالمة",
+   "name_fr": "Guelma"
+  },
+  {
+   "code": "25",
+   "name_ar": "قسنطينة",
+   "name_fr": "Constantine"
+  },
+  {
+   "code": "26",
+   "name_ar": "المدية",
+   "name_fr": "Médéa"
+  },
+  {
+   "code": "27",
+   "name_ar": "مستغانم",
+   "name_fr": "Mostaganem"
+  },
+  {
+   "code": "28",
+   "name_ar": "المسيلة",
+   "name_fr": "M'Sila"
+  },
+  {
+   "code": "29",
+   "name_ar": "معسكر",
+   "name_fr": "Mascara"
+  },
+  {
+   "code": "30",
+   "name_ar": "ورقلة",
+   "name_fr": "Ouargla"
+  },
+  {
+   "code": "31",
+   "name_ar": "وهران",
+   "name_fr": "Oran"
+  },
+  {
+   "code": "32",
+   "name_ar": "البيض",
+   "name_fr": "El Bayadh"
+  },
+  {
+   "code": "33",
+   "name_ar": "إليزي",
+   "name_fr": "Illizi"
+  },
+  {
+   "code": "34",
+   "name_ar": "برج بوعريريج",
+   "name_fr": "Bordj Bou Arréridj"
+  },
+  {
+   "code": "35",
+   "name_ar": "بومرداس",
+   "name_fr": "Boumerdès"
+  },
+  {
+   "code": "36",
+   "name_ar": "الطارف",
+   "name_fr": "El Tarf"
+  },
+  {
+   "code": "37",
+   "name_ar": "تندوف",
+   "name_fr": "Tindouf"
+  },
+  {
+   "code": "38",
+   "name_ar": "تيسمسيلت",
+   "name_fr": "Tissemsilt"
+  },
+  {
+   "code": "39",
+   "name_ar": "الوادي",
+   "name_fr": "El Oued"
+  },
+  {
+   "code": "40",
+   "name_ar": "خنشلة",
+   "name_fr": "Khenchela"
+  },
+  {
+   "code": "41",
+   "name_ar": "سوق أهراس",
+   "name_fr": "Souk Ahras"
+  },
+  {
+   "code": "42",
+   "name_ar": "تيبازة",
+   "name_fr": "Tipaza"
+  },
+  {
+   "code": "43",
+   "name_ar": "ميلة",
+   "name_fr": "Mila"
+  },
+  {
+   "code": "44",
+   "name_ar": "عين الدفلى",
+   "name_fr": "Aïn Defla"
+  },
+  {
+   "code": "45",
+   "name_ar": "النعامة",
+   "name_fr": "Naâma"
+  },
+  {
+   "code": "46",
+   "name_ar": "عين تموشنت",
+   "name_fr": "Aïn Témouchent"
+  },
+  {
+   "code": "47",
+   "name_ar": "غرداية",
+   "name_fr": "Ghardaïa"
+  },
+  {
+   "code": "48",
+   "name_ar": "غليزان",
+   "name_fr": "Relizane"
+  },
+  {
+   "code": "49",
+   "name_ar": "تيميمون",
+   "name_fr": "Timimoun"
+  },
+  {
+   "code": "50",
+   "name_ar": "برج باجي مختار",
+   "name_fr": "Bordj Badji Mokhtar"
+  },
+  {
+   "code": "51",
+   "name_ar": "أولاد جلال",
+   "name_fr": "Ouled Djellal"
+  },
+  {
+   "code": "52",
+   "name_ar": "بني عباس",
+   "name_fr": "Béni Abbès"
+  },
+  {
+   "code": "53",
+   "name_ar": "عين صالح",
+   "name_fr": "In Salah"
+  },
+  {
+   "code": "54",
+   "name_ar": "عين قزام",
+   "name_fr": "In Guezzam"
+  },
+  {
+   "code": "55",
+   "name_ar": "تقرت",
+   "name_fr": "Touggourt"
+  },
+  {
+   "code": "56",
+   "name_ar": "جانت",
+   "name_fr": "Djanet"
+  },
+  {
+   "code": "57",
+   "name_ar": "المغير",
+   "name_fr": "El M'Ghair"
+  },
+  {
+   "code": "58",
+   "name_ar": "المنيعة",
+   "name_fr": "El Meniaa"
+  }
+ ],
+ "communes": [
+  {
+   "wilaya_code": "47",
+   "name_ar": "غرداية",
+   "name_fr": "Ghardaïa",
+   "aliases": [
+    "تغردايت",
+    "قصر غرداية"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "بني يزقن",
+   "name_fr": "Beni Isguen",
+   "aliases": [
+    "بن يزقن",
+    "يزقن",
+    "أطفيان"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "العطف",
+   "name_fr": "El Atteuf",
+   "aliases": [
+    "قصر العطف",
+    "تاجنينت"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "بنورة",
+   "name_fr": "Bounoura",
+   "aliases": [
+    "قصر بونورة",
+    "أت بنور"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "المليكة",
+   "name_fr": "Melika",
+   "aliases": [
+    "قصر المليكة",
+    "مليكة"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "ضاية بن ضحوة",
+   "name_fr": "Dhaia Ben Dahoua",
+   "aliases": [
+    "الضاية",
+    "بن ضحوة"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "بريان",
+   "name_fr": "Berriane",
+   "aliases": [
+    "قصر بريان"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "القرارة",
+   "name_fr": "El Guerrara",
+   "aliases": [
+    "قصر القرارة"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "متليلي",
+   "name_fr": "Metlili",
+   "aliases": [
+    "متليلي الشعانبة"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "زلفانة",
+   "name_fr": "Zelfana",
+   "aliases": [
+    "حامية زلفانة"
+   ]
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "سبسب",
+   "name_fr": "Sebseb",
+   "aliases": []
+  },
+  {
+   "wilaya_code": "47",
+   "name_ar": "المنصورة",
+   "name_fr": "Mansoura",
+   "aliases": []
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "حيدرة",
+   "name_fr": "Hydra",
+   "aliases": [
+    "حي حيدرة"
+   ]
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "الشراقة",
+   "name_fr": "Chéraga",
+   "aliases": [
+    "بوشاوي",
+    "حي النخيل"
+   ]
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "باب الزوار",
+   "name_fr": "Bab Ezzouar",
+   "aliases": [
+    "المدينة الجامعية"
+   ]
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "بئر مراد رايس",
+   "name_fr": "Bir Mourad Raïs",
+   "aliases": [
+    "لاكوت"
+   ]
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "دالي براهيم",
+   "name_fr": "Dely Ibrahim",
+   "aliases": [
+    "عين الله"
+   ]
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "القبة",
+   "name_fr": "Kouba",
+   "aliases": [
+    "حي المنظر الجميل"
+   ]
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "عين البنيان",
+   "name_fr": "Aïn Bénian",
+   "aliases": [
+    "غيوفيل"
+   ]
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "زرالدة",
+   "name_fr": "Zeralda",
+   "aliases": []
+  },
+  {
+   "wilaya_code": "16",
+   "name_ar": "سطاوالي",
+   "name_fr": "Staouéli",
+   "aliases": [
+    "نادي الصنوبر",
+    "موريتي"
+   ]
+  },
+  {
+   "wilaya_code": "31",
+   "name_ar": "وهران",
+   "name_fr": "Oran",
+   "aliases": [
+    "عقيد لطفي",
+    "مرافال",
+    "حي الصباح",
+    "ايستو"
+   ]
+  },
+  {
+   "wilaya_code": "31",
+   "name_ar": "بئر الجير",
+   "name_fr": "Bir El Djir",
+   "aliases": [
+    "حي النور",
+    "كاستور"
+   ]
+  },
+  {
+   "wilaya_code": "31",
+   "name_ar": "السانية",
+   "name_fr": "Es Sénia",
+   "aliases": [
+    "المطار"
+   ]
+  },
+  {
+   "wilaya_code": "31",
+   "name_ar": "عين الترك",
+   "name_fr": "Aïn El Turk",
+   "aliases": [
+    "بوسفر",
+    "المرسى الكبير"
+   ]
+  },
+  {
+   "wilaya_code": "25",
+   "name_ar": "قسنطينة",
+   "name_fr": "Constantine",
+   "aliases": [
+    "سيدي مبروك",
+    "بوصوف",
+    "الدقسي"
+   ]
+  },
+  {
+   "wilaya_code": "25",
+   "name_ar": "علي منجلي",
+   "name_fr": "Ali Mendjeli",
+   "aliases": [
+    "المدينة الجديدة"
+   ]
+  },
+  {
+   "wilaya_code": "25",
+   "name_ar": "الخروب",
+   "name_fr": "El Khroub",
+   "aliases": []
+  },
+  {
+   "wilaya_code": "09",
+   "name_ar": "البليدة",
+   "name_fr": "Blida",
+   "aliases": [
+    "باب السبت",
+    "باب الخويخة"
+   ]
+  },
+  {
+   "wilaya_code": "09",
+   "name_ar": "بوفاريك",
+   "name_fr": "Boufarik",
+   "aliases": []
+  },
+  {
+   "wilaya_code": "09",
+   "name_ar": "أولاد يعيش",
+   "name_fr": "Ouled Yaïch",
+   "aliases": []
+  }
+ ],
+ "neighborhoods": [
+  {
+   "canonical": "حي البهجة",
+   "aliases": [
+    "البهجة",
+    "البجهة",
+    "حي البهجة",
+    "ناحية البهجة"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي صالوحة",
+   "aliases": [
+    "صالوحة",
+    "الصلوحة",
+    "صلوحة",
+    "حي صالوحة",
+    "ناحية صالوحة"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "أراضي أملون",
+   "aliases": [
+    "اراضي املون",
+    "أراضي أملون",
+    "املون",
+    "حي املون"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي لعديرة",
+   "aliases": [
+    "لعديرة",
+    "لعديرة اينرز",
+    "اينرز",
+    "العديرة"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي دودو",
+   "aliases": [
+    "دودو",
+    "حي دودو",
+    "ناحية دودو"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي الاغتنام",
+   "aliases": [
+    "الاغتنام",
+    "إغتنام",
+    "اغتنام",
+    "حي الاغتنام"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي الحاج موسى",
+   "aliases": [
+    "الاحج موسى",
+    "الحاج موسى",
+    "حاج موسى"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "دار القرآن",
+   "aliases": [
+    "دار القران",
+    "دار القرآن",
+    "خلف دار القران"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي التوزوز",
+   "aliases": [
+    "التوزوز",
+    "توزوز",
+    "حي التوزوز"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي القرطي",
+   "aliases": [
+    "القرطي",
+    "قرطي",
+    "حي القرطي"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "بوشمجان",
+   "aliases": [
+    "بوشمجان",
+    "بوشمجان حمو عيسى"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي عطروش",
+   "aliases": [
+    "عطروش",
+    "عطروش السفلى",
+    "عطروش العليا",
+    "العطروش"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي بوهراوة",
+   "aliases": [
+    "بوهراوة",
+    "حي بوهراوة"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "قصر تفيلالت",
+   "aliases": [
+    "تفيلالت",
+    "قصر تفيلالت",
+    "تافيلالت"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "شعبة التل",
+   "aliases": [
+    "شعبة التل",
+    "الشعبة"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "واد نشو",
+   "aliases": [
+    "واد نشو",
+    "وادي نشو",
+    "واد نشوا"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي قاردباش",
+   "aliases": [
+    "قاردباش",
+    "حي قاردباش",
+    "ناحية قاردباش"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "تامدينت باجري",
+   "aliases": [
+    "تامدينت باجري",
+    "تامدينت",
+    "ناحية تامدينت"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "الأسرة السعيدة",
+   "aliases": [
+    "الاسرة السعيدة",
+    "الاسرة السعيد",
+    "الأسرة السعيدة"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "شعبة بكة",
+   "aliases": [
+    "شعبة بكة",
+    "بكة",
+    "ناحية شعبة بكة"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي اوجرينت",
+   "aliases": [
+    "اوجرينت",
+    "حي اوجرينت",
+    "ناحية اوجرينت"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي لنتيسة",
+   "aliases": [
+    "لنتيسة",
+    "لنتيسا",
+    "انتيسا",
+    "انتيسا 03"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي بين جبلين",
+   "aliases": [
+    "بين جبلين",
+    "ناحية بين جبلين"
+   ],
+   "wilaya_code": "47"
+  },
+  {
+   "canonical": "حي الغفران",
+   "aliases": [
+    "الغفران",
+    "حي الغفران",
+    "ناحية الغفران"
+   ],
+   "wilaya_code": "47"
+  }
+ ]
+}

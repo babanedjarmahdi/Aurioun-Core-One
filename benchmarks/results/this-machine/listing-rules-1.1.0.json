@@ -1,0 +1,169 @@
+{
+  "component": "listing-rules",
+  "version": "1.1.0",
+  "machine": {
+    "platform": "Windows-10-10.0.26200-SP0",
+    "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+    "cpu_count": 12
+  },
+  "when_utc": "2026-11-18T16:32:19Z",
+  "disk_mb": 0.13,
+  "env_overrides": [],
+  "passed": 19,
+  "failed": 0,
+  "checks": [
+    {
+      "check": "manifest has every required field",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "check": "manifest protocol is 1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "manifest declares capabilities with schemas",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "hello succeeds",
+      "pass": true,
+      "detail": "{'id': 1, 'ok': True, 'result': {'component': 'listing-rules', 'version': '1.1.0', 'protocol': 1, 'capabilities': ['listing.extract']}}"
+    },
+    {
+      "check": "hello identity matches manifest",
+      "pass": true,
+      "detail": "{'component': 'listing-rules', 'version': '1.1.0', 'protocol': 1, 'capabilities': ['listing.extract']}"
+    },
+    {
+      "check": "hello capabilities match manifest",
+      "pass": true,
+      "detail": "{'component': 'listing-rules', 'version': '1.1.0', 'protocol': 1, 'capabilities': ['listing.extract']}"
+    },
+    {
+      "check": "component is not loaded after hello (lazy loading)",
+      "pass": true,
+      "detail": "{'id': 2, 'ok': True, 'result': {'status': 'idle', 'loaded': False, 'rss_mb': 36.6}}"
+    },
+    {
+      "check": "unknown op -> BAD_REQUEST",
+      "pass": true,
+      "detail": "{'id': 4, 'ok': False, 'error': {'code': 'BAD_REQUEST', 'message': 'unknown op: nonsense-op', 'retryable': False}}"
+    },
+    {
+      "check": "malformed JSON -> BAD_REQUEST, process survives",
+      "pass": true,
+      "detail": "{'id': None, 'ok': False, 'error': {'code': 'BAD_REQUEST', 'message': \"invalid JSON: Expected property name or '}' in JSON at position 1 (line 1 column 2)\", 'retryable': False}}"
+    },
+    {
+      "check": "unknown capability -> UNKNOWN_CAPABILITY",
+      "pass": true,
+      "detail": "{'id': 6, 'ok': False, 'error': {'code': 'UNKNOWN_CAPABILITY', 'message': 'unknown capability: no.such.capability', 'retryable': False}}"
+    },
+    {
+      "check": "bad input -> INVALID_INPUT",
+      "pass": true,
+      "detail": "{'id': 7, 'ok': False, 'error': {'code': 'INVALID_INPUT', 'message': 'expected {\"texts\": [string, ...]}', 'retryable': False}}"
+    },
+    {
+      "check": "errors did not load the model",
+      "pass": true,
+      "detail": "{'id': 8, 'ok': True, 'result': {'status': 'idle', 'loaded': False, 'rss_mb': 37}}"
+    },
+    {
+      "check": "load succeeds",
+      "pass": true,
+      "detail": "{'id': 9, 'ok': True, 'result': {'loaded': True, 'load_ms': 18.7}}"
+    },
+    {
+      "check": "invoke succeeds",
+      "pass": true,
+      "detail": "None"
+    },
+    {
+      "check": "one output row per input, in order",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "empty batch -> empty result",
+      "pass": true,
+      "detail": "{'id': 11, 'ok': True, 'result': {'extractions': []}}"
+    },
+    {
+      "check": "unload succeeds",
+      "pass": true,
+      "detail": "{'id': 643, 'ok': True, 'result': {'loaded': False}}"
+    },
+    {
+      "check": "invoke after unload reloads transparently",
+      "pass": true,
+      "detail": "None"
+    },
+    {
+      "check": "shutdown answers and exits with code 0",
+      "pass": true,
+      "detail": "0"
+    }
+  ],
+  "bench": {
+    "startup_to_hello_ms": 46.9,
+    "rss_idle_mb": 36.6,
+    "load_ms": 20.3,
+    "first_invoke_batch8_ms": 34.02,
+    "sample_output": [
+      {
+        "property_type": "فيلا",
+        "status": "متوفر",
+        "deed_type": "livret_foncier",
+        "location": "حي البهجة",
+        "area_m2": 240,
+        "price_in_million": 3000,
+        "price_per_meter": null,
+        "phone": "0550112233",
+        "confidence": 0.915
+      },
+      {
+        "property_type": "أرض",
+        "status": "متوفر",
+        "deed_type": "acte_notarie",
+        "location": null,
+        "area_m2": 300,
+        "price_in_million": null,
+        "price_per_meter": null,
+        "phone": null,
+        "confidence": 0.915
+      }
+    ],
+    "batch1": {
+      "iterations": 200,
+      "p50_ms": 0.25,
+      "p95_ms": 0.376,
+      "p99_ms": 0.443,
+      "mean_ms": 0.256,
+      "texts_per_s": 3900.2
+    },
+    "batch8": {
+      "iterations": 200,
+      "p50_ms": 1.265,
+      "p95_ms": 1.71,
+      "p99_ms": 2.401,
+      "mean_ms": 1.322,
+      "texts_per_s": 6052.1
+    },
+    "batch32": {
+      "iterations": 200,
+      "p50_ms": 4.323,
+      "p95_ms": 4.898,
+      "p99_ms": 5.55,
+      "mean_ms": 4.407,
+      "texts_per_s": 7261.3
+    },
+    "rss_loaded_mb": 56.1,
+    "unload_ms": 0.16,
+    "rss_after_unload_mb": 56.1,
+    "reload_plus_invoke_ms": 0.5
+  }
+}

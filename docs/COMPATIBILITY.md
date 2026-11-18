@@ -4,9 +4,9 @@
 
 | Requirement | Core | Native classifier | Rule Expert |
 | --- | --- | --- | --- |
-| Instruction set (compile target) | baseline x86-64 (SSE2) | baseline x86-64 (SSE2) | Node runtime |
+| Instruction set (compile target) | baseline x86-64 (SSE2) | baseline x86-64 (SSE2) | baseline x86-64 (SSE2) |
 | Optional, detected at runtime | none | AVX (8-wide), AVX2+FMA | — |
-| Operating system | Windows 10/11 (Rust ≥ 1.78 dropped Windows 7/8) | same | Node 18+ needs Windows 10/11 |
+| Operating system | Windows 10/11 (Rust ≥ 1.78 dropped Windows 7/8) | same | same |
 | GPU | never | never | never |
 
 No code path assumes AVX, AVX2 or AVX-512. The native classifier's SSE2, AVX and
@@ -37,7 +37,7 @@ probe will confirm it.
 
    Copy `dist/aurioun-core-one.zip` to the laptop and unzip it.
 
-2. On the laptop, install Node 18+ and Python 3.10+ if missing, then from the unzipped
+2. On the laptop, install Python 3.10+ if missing (Node is no longer needed), then from the unzipped
    folder:
 
    ```bash

@@ -21,8 +21,8 @@
                  | ACP v1: JSON lines over stdin/stdout, one process per component
      +--------+-------+   +--------+-------+   +--------+-------+   +--------+-------+
      | listing-       |   | listing-       |   | text-encoder   |   | any future     |
-     | classifier 2.1 |   | rules 1.0      |   | 1.0 (MiniLM,   |   | Expert, any    |
-     | Rust, 30 MB    |   | Node, 65 MB    |   | ar/fr/en) Rust |   | language       |
+     | classifier 2.1 |   | rules 2.0      |   | 1.1 (MiniLM,   |   | Expert, any    |
+     | Rust, 30 MB    |   | Rust, 13 MB    |   | ar/fr/en) Rust |   | language       |
      +----------------+   +----------------+   | 140 MB         |   +----------------+
                                                +----------------+
 ```

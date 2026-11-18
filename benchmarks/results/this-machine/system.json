@@ -1,27 +1,32 @@
 {
  "label": "this-machine",
- "when_utc": "2026-11-17T09:28:00Z",
+ "when_utc": "2026-11-18T16:36:29Z",
  "machine": {
   "platform": "Windows-10-10.0.26200-SP0",
   "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
   "cpu_count": 12
  },
- "binary_mb": 1.09,
+ "binary_mb": 1.33,
  "components": {
   "listing-classifier": {
-   "active": "2.0.0",
+   "active": "2.1.0",
    "usable": true,
    "runtime": "rust"
   },
   "listing-rules": {
-   "active": "1.0.0",
+   "active": "2.0.0",
    "usable": true,
-   "runtime": "javascript"
+   "runtime": "rust"
+  },
+  "text-encoder": {
+   "active": "1.1.0",
+   "usable": true,
+   "runtime": "rust"
   }
  },
  "startup": {
-  "process_to_listening_ms": 23.7,
-  "process_to_first_answer_ms": 31.2
+  "process_to_listening_ms": 12.2,
+  "process_to_first_answer_ms": 19.0
  },
  "idle": {
   "core_rss_mb": 6.2,
@@ -48,22 +53,22 @@
   "gpu_or_llm_or_python_modules": []
  },
  "first_listing_request": {
-  "ms": 120.9,
+  "ms": 174.6,
   "status": "ok",
   "steps": [
    {
     "component": "listing-classifier",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "ok": true,
     "cold_start": true,
-    "latency_ms": 43.05
+    "latency_ms": 50.499
    },
    {
     "component": "listing-rules",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "ok": true,
     "cold_start": true,
-    "latency_ms": 119.078
+    "latency_ms": 49.693
    }
   ],
   "answer": {
@@ -77,94 +82,94 @@
  "latency_end_to_end": {
   "listing": {
    "n": 300,
-   "p50_ms": 2.316,
-   "p95_ms": 25.463,
-   "p99_ms": 26.725,
-   "mean_ms": 8.346,
+   "p50_ms": 25.082,
+   "p95_ms": 51.928,
+   "p99_ms": 61.568,
+   "mean_ms": 30.855,
    "statuses": {
-    "ok": 200,
-    "conflict": 100
+    "ok": 250,
+    "conflict": 50
    }
   },
   "calculation": {
    "n": 300,
-   "p50_ms": 0.875,
-   "p95_ms": 15.817,
-   "p99_ms": 22.829,
-   "mean_ms": 5.558,
+   "p50_ms": 0.69,
+   "p95_ms": 16.019,
+   "p99_ms": 24.862,
+   "mean_ms": 3.316,
    "statuses": {
-    "ok": 150,
-    "abstained": 150
+    "ok": 300
    }
   },
   "memory_recall": {
    "n": 300,
-   "p50_ms": 0.992,
-   "p95_ms": 15.88,
-   "p99_ms": 22.731,
-   "mean_ms": 6.867,
+   "p50_ms": 8.564,
+   "p95_ms": 32.204,
+   "p99_ms": 33.708,
+   "mean_ms": 14.594,
    "statuses": {
     "ok": 300
    }
   }
  },
  "memory_after_warm": {
-  "core_rss_mb": 7.8,
+  "core_rss_mb": 8.3,
   "components": {
-   "listing-classifier": 30.4,
-   "listing-rules": 65.4
+   "text-encoder": 146.3,
+   "listing-rules": 19.1,
+   "listing-classifier": 36.8
   },
-  "total_tree_rss_mb": 103.7
+  "total_tree_rss_mb": 210.5
  },
  "concurrency": {
   "1": {
    "requests": 75,
    "errors": 0,
-   "wall_s": 0.62,
-   "requests_per_s": 120.7,
-   "p95_ms": 16.201
+   "wall_s": 2.28,
+   "requests_per_s": 32.8,
+   "p95_ms": 51.458
   },
   "2": {
    "requests": 150,
    "errors": 0,
-   "wall_s": 0.63,
-   "requests_per_s": 236.7,
-   "p95_ms": 26.741
+   "wall_s": 3.47,
+   "requests_per_s": 43.3,
+   "p95_ms": 69.054
   },
   "4": {
    "requests": 300,
    "errors": 0,
-   "wall_s": 0.47,
-   "requests_per_s": 631.6,
-   "p95_ms": 23.708
+   "wall_s": 6.79,
+   "requests_per_s": 44.2,
+   "p95_ms": 111.056
   },
   "8": {
    "requests": 600,
    "errors": 0,
-   "wall_s": 0.5,
-   "requests_per_s": 1201.9,
-   "p95_ms": 22.103
+   "wall_s": 13.61,
+   "requests_per_s": 44.1,
+   "p95_ms": 280.496
   }
  },
  "crash_recovery": {
   "note": "Expert process killed externally with taskkill /T /F",
   "killed_pids": [
-   "9768"
+   "20496"
   ],
   "next_requests": [
    {
     "status": "partial",
-    "ms": 8.8,
+    "ms": 34.1,
     "classifier": "CRASHED"
    },
    {
     "status": "ok",
-    "ms": 48.7,
+    "ms": 60.5,
     "classifier": true
    },
    {
     "status": "ok",
-    "ms": 1.6,
+    "ms": 29.4,
     "classifier": true
    }
   ]
@@ -172,36 +177,36 @@
  "soak": {
   "requests": 3000,
   "failed": 0,
-  "seconds": 24.0,
+  "seconds": 92.9,
   "total_rss_mb_samples": [
-   104.1,
-   104.8,
-   104.8,
-   104.8,
-   104.9,
-   104.9,
-   105.0,
-   105.1,
-   105.1,
-   105.3
+   210.8,
+   211.3,
+   211.3,
+   211.2,
+   211.2,
+   211.2,
+   211.2,
+   211.2,
+   211.2,
+   211.2
   ]
  },
  "memory_pressure": {
-  "budget_mb": 60,
+  "budget_mb": 35,
   "declared_loaded_mb": {
-   "listing-rules": 55,
-   "listing-classifier": 23
+   "listing-rules": 13,
+   "listing-classifier": 30
   },
   "n": 60,
-  "p50_ms": 174.085,
-  "p95_ms": 196.638,
-  "p99_ms": 201.062,
-  "mean_ms": 168.009,
+  "p50_ms": 129.06,
+  "p95_ms": 148.561,
+  "p99_ms": 155.749,
+  "mean_ms": 111.355,
   "statuses": {
-   "ok": 40,
-   "conflict": 20
+   "ok": 50,
+   "conflict": 10
   },
-  "evictions": 111,
-  "total_rss_mb": 69.4
+  "evictions": 95,
+  "total_rss_mb": 25.7
  }
 }

@@ -18,9 +18,9 @@ Read **`STATUS.md`** for what is verified, what is not, and the known limitation
 ```
 core/                    the Core (Rust): library + `aurioun` CLI/server
 experts/<id>/<version>/  installed Experts: component.json + code + model
-  listing-classifier/2.0.0   native Rust classifier (default; highest version)
-  listing-classifier/1.0.0   same model in Python + ONNX Runtime (kept for comparison)
-  listing-rules/1.0.0        rule-based extractor (Node)
+  listing-classifier/2.1.0   native Rust classifier (active); 2.0.0 / 1.0.0 kept for rollback
+  listing-rules/2.0.0        rule-based extractor, native Rust (active); 1.x JavaScript kept
+  text-encoder/1.1.0         multilingual encoder + intent head, native Rust (active)
 experts-src/             source of native Experts (Rust workspace members)
 spec/                    component manifest schema + protocol
 training/                exporters from training environments to Expert formats
@@ -32,7 +32,7 @@ docs/                    architecture, guides, reports
 
 ## Build and test (development machine)
 
-Needs Rust (rustup) and Node 18+.
+Needs Rust (rustup). Node 18+ is optional (tests of the JavaScript rule versions kept for rollback).
 
 ```bash
 powershell -ExecutionPolicy Bypass -File build.ps1

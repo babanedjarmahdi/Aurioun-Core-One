@@ -5,9 +5,9 @@
 #
 # Prerequisites on the laptop (no Rust, no compiler, no GPU needed):
 #   - this folder, built on another machine with `build.ps1 -Package` (it ships aurioun.exe
-#     and the native Expert's binary)
-#   - Windows 10 or 11 (the Rust and Node runtimes used here do not support Windows 7/8)
-#   - Node 18+ on PATH (rule Expert)
+#     and the native Experts' binaries)
+#   - Windows 10 or 11 (the Rust toolchain used here does not support Windows 7/8)
+#   - no Node: the active rule Expert (listing-rules 2.0.0) is native
 #   - Python 3.10+ on PATH (benchmark scripts use only the standard library)
 #   - optional, -IncludePython: pip access to install numpy/scipy/scikit-learn/onnxruntime
 #     for the Python classifier 1.0.0 comparison
@@ -29,11 +29,16 @@ Write-Host '2/6 component health'
 & $aurioun diagnose | Out-File -Encoding utf8 "$out\diagnose.json"
 
 Write-Host '3/6 per-Expert conformance + latency + memory'
-python tools\conformance\acp_check.py experts\listing-rules\1.0.0 --out "$out\listing-rules.json"
-foreach ($k in @('auto', 'avx', 'baseline')) {
-  $args_ = @('tools\conformance\acp_check.py', 'experts\listing-classifier\2.0.0', '--out', "$out\listing-classifier-native-$k.json")
-  if ($k -ne 'auto') { $args_ += @('--env', "AURIOUN_KERNELS=$k") }
-  python @args_
+python tools\conformance\acp_check.py experts\listing-rules\2.0.0 --out "$out\listing-rules-2.0.0.json"
+# The two SIMD Experts at each kernel level (AVX2 is absent on the i3 2nd gen: 'auto' then
+# picks AVX; forcing a level the CPU lacks falls back to the best one it has).
+foreach ($e in @(@('listing-classifier', '2.1.0'), @('text-encoder', '1.1.0'))) {
+  foreach ($k in @('auto', 'avx', 'baseline')) {
+    $args_ = @('tools\conformance\acp_check.py', "experts\$($e[0])\$($e[1])", '--out', "$out\$($e[0])-$($e[1])-$k.json")
+    if ($k -ne 'auto') { $args_ += @('--env', "AURIOUN_KERNELS=$k") }
+    if ($Quick) { $args_ += @('--iterations', '50') }
+    python @args_
+  }
 }
 
 if ($IncludePython) {

@@ -36,10 +36,15 @@ warm-up calls.
 | listing-classifier 2.0.0 native, AVX forced | 19/19 | 9 ms | 4.8 MB | 12 ms | 22.5 MB | 0.37 / 0.78 ms | 4.9 ms | 6,452 |
 | listing-classifier 2.0.0 native, SSE2 forced | 19/19 | 11 ms | 4.8 MB | 13 ms | 22.4 MB | 0.38 / 0.85 ms | 6.2 ms | 5,022 |
 | listing-classifier 1.0.0 Python INT8, 1 thread | 19/19 | 75 ms | 15.2 MB | 3,069 ms | 138.7 MB | 1.81 / 2.57 ms | 6.0 ms | 5,204 |
+| listing-rules 2.0.0 native (2026-11-18) | 19/19 | 14 ms** | 5.2 MB | 32 ms | 11.8 MB | 0.10 / 0.14 ms | 0.69 ms | 45,047 |
+| listing-rules 1.1.0 Node (2026-11-18) | 19/19 | 47 ms | 36.6 MB | 20 ms | 56.1 MB | 0.25 ms | — | 7,261 |
 | listing-rules 1.0.0 Node | 19/19 | 54 ms | 50.2 MB | 27 ms | 64.5 MB | 0.23 / 0.37 ms | 4.8 ms | 6,523 |
 
 \* First run after a rebuild (cold file cache); the other two native rows show the warm
-figure.
+figure. \*\* Warm; the first start of a new binary measured 72 ms (the binary is scanned on
+first use). The native rule Expert's load (32 ms) is the compilation of its ~40 regular
+expressions with Unicode letter classes; its first request takes 1.5 ms against 34 ms for
+Node.
 
 Other Python 1.0.0 variants (`listing-classifier-*.json`):
 
