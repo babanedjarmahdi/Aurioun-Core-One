@@ -5,6 +5,11 @@
 //! and otherwise matches the request against the routing vocabulary that each Expert
 //! declares in its manifest. When nothing matches, the result is `Unknown` and the Core
 //! abstains; it does not pretend to understand.
+//!
+//! When the exact rules do not decide (keyword routing or nothing), the engine may ask a
+//! `text.intent` Expert (the multilingual sentence encoder) and call `apply_model`. The
+//! model only overrides when it is confident; `source` records which layer decided
+//! (`rules`, `model`, `keywords`, `none`).
 
 use crate::logic;
 use crate::registry::Entry;
@@ -25,8 +30,16 @@ pub enum Intent {
     Recall { query: String },
     Capabilities,
     Delegate { routes: Vec<Route> },
+    /// Someone is looking for a property: extract what they want, look in memory.
+    Search { query: String },
+    Greeting,
     Unknown,
 }
+
+/// The model's answer is used only at or above this probability.
+pub const MODEL_MIN_CONFIDENCE: f64 = 0.5;
+/// A confident "out of scope" overrides a keyword match only at or above this.
+const MODEL_VETO_CONFIDENCE: f64 = 0.8;
 
 #[derive(Debug, Clone)]
 pub struct Understanding {
@@ -34,13 +47,28 @@ pub struct Understanding {
     pub normalized: String,
     pub language: &'static str,
     pub intent: Intent,
+    /// Which layer decided: "rules", "model", "keywords" or "none".
+    pub source: &'static str,
+    /// The `text.intent` prediction, when the model was consulted.
+    pub model: Option<Value>,
 }
 
-const CALC_PREFIXES: &[&str] = &["calculate", "compute", "what is", "how much is", "calcule", "calculer", "combien font", "combien fait", "احسب", "كم يساوي", "كم هو"];
+const CALC_PREFIXES: &[&str] = &[
+    "calculate", "compute", "what is", "how much is", "calcule", "calculer", "combien font", "combien fait",
+    "احسب لي", "احسب", "كم يساوي", "كم هو", "شحال يجي", "شحال يساوي", "شحال",
+];
 const REMEMBER_PREFIXES: &[&str] = &["remember that", "remember", "note that", "note", "souviens-toi que", "retiens que", "retiens", "mémorise", "memorise", "تذكر ان", "تذكر", "احفظ", "سجل"];
 const RECALL_PREFIXES: &[&str] = &[
     "what do you know about", "what do you remember about", "recall", "search memory for", "search memory",
     "que sais-tu sur", "que sais tu sur", "rappelle-moi", "rappelle moi", "ماذا تعرف عن", "ماذا تتذكر عن", "ابحث في الذاكره عن", "ابحث في الذاكره",
+    "ذكرني بالملاحظات على", "ذكرني بملاحظات", "ذكرني ب", "ذكرني", "واش سجلنا على", "شنو سجلنا على",
+];
+/// Someone looking for a property (a buyer or tenant), as opposed to a listing (a seller).
+const SEARCH_PREFIXES: &[&str] = &[
+    "i am looking for", "i'm looking for", "im looking for", "looking for", "i want to buy", "i want to rent", "we are looking for",
+    "je cherche", "on cherche", "nous cherchons", "je recherche", "je veux acheter", "je veux louer",
+    "راني نحوس على", "راني نحوس", "نحوس على", "نحوس", "راني حاب نشري", "راني حاب نكري", "حاب نشري", "حاب نكري",
+    "نبحث عن", "ابحث عن", "اريد شراء", "اريد كراء", "اريد استئجار",
 ];
 const CAPABILITY_PHRASES: &[&str] = &["help", "what can you do", "capabilities", "list capabilities", "aide", "que peux-tu faire", "que peux tu faire", "ماذا تستطيع", "مساعده", "ماذا يمكنك"];
 
@@ -65,13 +93,72 @@ fn strip_prefix<'a>(original: &'a str, normalized: &str, prefixes: &[&str]) -> O
 
 const QUOTES: &[char] = &['"', '\'', '`', '«', '»', '“', '”', '‘', '’'];
 
+/// Pasted or relayed requests often arrive wrapped in quotes ("...", «...»).
+pub fn strip_quotes(text_: &str) -> &str {
+    text_.trim().trim_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace())
+}
+
 pub fn understand(text_: &str, entries: &[Entry]) -> Understanding {
-    // Pasted or relayed requests often arrive wrapped in quotes ("...", «...»).
-    let core = text_.trim().trim_matches(|c: char| QUOTES.contains(&c) || c.is_whitespace());
+    let core = strip_quotes(text_);
     let normalized = text::normalize(core);
     let language = text::detect_language(core);
     let intent = classify(core, &normalized, entries);
-    Understanding { text: text_.to_string(), normalized, language, intent }
+    let source = match intent {
+        Intent::Delegate { .. } => "keywords",
+        Intent::Unknown => "none",
+        _ => "rules",
+    };
+    Understanding { text: text_.to_string(), normalized, language, intent, source, model: None }
+}
+
+impl Understanding {
+    /// The exact rules decided nothing definite, so a learned model may help.
+    pub fn needs_model(&self) -> bool {
+        !self.normalized.is_empty() && matches!(self.intent, Intent::Delegate { .. } | Intent::Unknown)
+    }
+
+    /// Refine the understanding with a `text.intent` prediction.
+    pub fn apply_model(&mut self, label: &str, confidence: f64, entries: &[Entry]) {
+        self.model = Some(json!({"intent": label, "confidence": confidence}));
+        if confidence < MODEL_MIN_CONFIDENCE {
+            return; // not sure: keep whatever the keywords said
+        }
+        let core = strip_quotes(&self.text).to_string();
+        let new = match label {
+            "listing.analyze" => match &self.intent {
+                Intent::Delegate { routes } => Some(Intent::Delegate { routes: routes.clone() }),
+                _ => {
+                    let routes = all_routes(entries);
+                    (!routes.is_empty()).then_some(Intent::Delegate { routes })
+                }
+            },
+            "property.search" => Some(Intent::Search { query: core }),
+            "greeting" => Some(Intent::Greeting),
+            "help" => Some(Intent::Capabilities),
+            "memory.remember" => Some(Intent::Remember { text: core }),
+            "memory.recall" => Some(Intent::Recall { query: core.trim_end_matches(['?', '؟']).to_string() }),
+            "calculate" => logic::find_expression(&core).map(|(expression, _)| Intent::Calculate { expression }),
+            "out_of_scope" if !matches!(self.intent, Intent::Delegate { .. }) || confidence >= MODEL_VETO_CONFIDENCE => Some(Intent::Unknown),
+            _ => None,
+        };
+        if let Some(i) = new {
+            self.intent = i;
+            self.source = "model";
+        }
+    }
+}
+
+/// Every usable capability that declares routing, matched or not (used when the model
+/// recognises a listing that shares no keyword with any manifest).
+pub fn all_routes(entries: &[Entry]) -> Vec<Route> {
+    let mut out = Vec::new();
+    for e in entries.iter().filter(|e| e.usable()) {
+        let Some(m) = &e.manifest else { continue };
+        for c in m.capabilities.iter().filter(|c| c.routing.is_some()) {
+            out.push(Route { component: e.id.clone(), capability: c.name.clone(), hits: vec![] });
+        }
+    }
+    out
 }
 
 fn classify(original: &str, normalized: &str, entries: &[Entry]) -> Intent {
@@ -102,6 +189,9 @@ fn classify(original: &str, normalized: &str, entries: &[Entry]) -> Intent {
         if calc_prefix.is_some() || share >= 0.6 {
             return Intent::Calculate { expression: expr };
         }
+    }
+    if strip_prefix(original, normalized, SEARCH_PREFIXES).is_some_and(|rest| !rest.trim().is_empty()) {
+        return Intent::Search { query: original.to_string() };
     }
     let routes = route(normalized, entries);
     if routes.is_empty() {
@@ -141,9 +231,11 @@ impl Understanding {
             Intent::Capabilities => json!({"type": "capabilities"}),
             Intent::Delegate { routes } => json!({"type": "delegate", "routes": routes.iter().map(|r| json!({
                 "component": r.component, "capability": r.capability, "matched": r.hits})).collect::<Vec<_>>()}),
+            Intent::Search { query } => json!({"type": "search", "query": query}),
+            Intent::Greeting => json!({"type": "greeting"}),
             Intent::Unknown => json!({"type": "unknown"}),
         };
-        json!({"language": self.language, "normalized": self.normalized, "intent": intent})
+        json!({"language": self.language, "normalized": self.normalized, "intent": intent, "source": self.source, "model": self.model})
     }
 }
 
@@ -179,6 +271,39 @@ mod tests {
     fn listing_numbers_are_not_calculations() {
         assert_eq!(intent("فيلا R+1 للبيع 300م"), Intent::Unknown);
         assert_eq!(intent("ارض 10*24 للبيع في حي البدر"), Intent::Unknown);
+    }
+
+    #[test]
+    fn model_refines_only_when_rules_do_not_decide() {
+        let mut u = understand("شقة صغيرة للكراء ما تفوتش 3 ملايين", &[]);
+        assert!(u.needs_model());
+        assert_eq!(u.source, "none");
+        u.apply_model("property.search", 0.9, &[]);
+        assert!(matches!(u.intent, Intent::Search { .. }));
+        assert_eq!(u.source, "model");
+
+        let mut low = understand("bonjour", &[]);
+        low.apply_model("greeting", 0.3, &[]);
+        assert_eq!(low.intent, Intent::Unknown, "below the threshold the model is ignored");
+        assert!(low.model.is_some());
+
+        assert!(!understand("calculate 2 + 2", &[]).needs_model(), "exact rules win");
+
+        let mut calc = understand("the total of 3 times 4 please", &[]);
+        calc.apply_model("calculate", 0.95, &[]);
+        assert_eq!(calc.intent, Intent::Calculate { expression: "3 * 4".into() });
+
+        let mut listing = understand("a nice place near the sea", &[]);
+        listing.apply_model("listing.analyze", 0.9, &[]);
+        assert_eq!(listing.intent, Intent::Unknown, "no listing Expert installed: nothing to delegate to");
+    }
+
+    #[test]
+    fn searches_are_recognised_by_rules_in_three_languages() {
+        for t in ["راني نحوس على شقة F3 للكراء في وهران", "Je cherche une villa à Alger", "I'm looking for land in Tlemcen"] {
+            assert_eq!(intent(t), Intent::Search { query: t.into() }, "{t}");
+        }
+        assert_eq!(intent("نحوس"), Intent::Unknown, "a bare verb is not a search");
     }
 
     #[test]

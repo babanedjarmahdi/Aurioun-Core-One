@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "experts-src/listing-classifier-native"]
+members = ["core", "experts-src/aurioun-kernels", "experts-src/listing-classifier-native", "experts-src/text-encoder-native"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,197 @@
+{
+ "labels": [
+  "calculate",
+  "greeting",
+  "help",
+  "listing.analyze",
+  "memory.recall",
+  "memory.remember",
+  "out_of_scope",
+  "property.search"
+ ],
+ "train_examples": 2049,
+ "temperature": 0.7884,
+ "validation": {
+  "n": 388,
+  "accuracy": 0.9768,
+  "per_intent_recall": {
+   "calculate": 1.0,
+   "greeting": 1.0,
+   "help": 1.0,
+   "listing.analyze": 0.9758,
+   "memory.recall": 1.0,
+   "memory.remember": 0.9815,
+   "out_of_scope": 1.0,
+   "property.search": 0.9344
+  },
+  "mean_confidence_correct": 0.9787,
+  "mean_confidence_wrong": 0.6961,
+  "errors": [
+   [
+    21,
+    "property.search",
+    "listing.analyze"
+   ],
+   [
+    43,
+    "property.search",
+    "listing.analyze"
+   ],
+   [
+    119,
+    "listing.analyze",
+    "property.search"
+   ],
+   [
+    120,
+    "listing.analyze",
+    "property.search"
+   ],
+   [
+    122,
+    "listing.analyze",
+    "property.search"
+   ],
+   [
+    126,
+    "listing.analyze",
+    "property.search"
+   ],
+   [
+    251,
+    "property.search",
+    "memory.remember"
+   ],
+   [
+    375,
+    "property.search",
+    "listing.analyze"
+   ],
+   [
+    377,
+    "property.search",
+    "listing.analyze"
+   ]
+  ]
+ },
+ "dev_handwritten": {
+  "n": 56,
+  "accuracy": 0.8929,
+  "per_intent_recall": {
+   "calculate": 0.6667,
+   "greeting": 1.0,
+   "help": 0.8333,
+   "listing.analyze": 1.0,
+   "memory.recall": 1.0,
+   "memory.remember": 0.8333,
+   "out_of_scope": 1.0,
+   "property.search": 0.8
+  },
+  "per_language": {
+   "ar": 0.7,
+   "en": 1.0,
+   "fr": 1.0
+  },
+  "mean_confidence_correct": 0.9498,
+  "mean_confidence_wrong": 0.7238,
+  "errors": [
+   [
+    10,
+    "listing.analyze",
+    "property.search",
+    "واحد صاحبي يحوس على دار صغيرة في الغابة ما تفوتش 800 مليون"
+   ],
+   [
+    13,
+    "memory.remember",
+    "property.search",
+    "زبونة تريد فيلا بمسبح في حيدرة ميزانيتها مفتوحة"
+   ],
+   [
+    20,
+    "listing.analyze",
+    "calculate",
+    "كم يساوي 2500 تقسيم 4"
+   ],
+   [
+    21,
+    "listing.analyze",
+    "calculate",
+    "احسب لي ثمن 120 متر إذا كان المتر بـ 25000"
+   ],
+   [
+    27,
+    "listing.analyze",
+    "memory.remember",
+    "سجل ملاحظة: الزبونة فاطمة تفضل الطابق الأرضي"
+   ],
+   [
+    38,
+    "listing.analyze",
+    "help",
+    "شنو الحوايج اللي تعرف تديرها؟"
+   ]
+  ]
+ },
+ "frozen_test": {
+  "n": 40,
+  "accuracy": 0.95,
+  "per_intent_recall": {
+   "calculate": 1.0,
+   "greeting": 1.0,
+   "help": 1.0,
+   "listing.analyze": 1.0,
+   "memory.recall": 0.75,
+   "memory.remember": 1.0,
+   "out_of_scope": 1.0,
+   "property.search": 0.875
+  },
+  "per_language": {
+   "ar": 0.9,
+   "en": 1.0,
+   "fr": 1.0
+  },
+  "mean_confidence_correct": 0.9649,
+  "mean_confidence_wrong": 0.978,
+  "errors": [
+   [
+    8,
+    "listing.analyze",
+    "property.search",
+    "راني نحوس على شقة صغيرة للكراء ما تفوتش 3 ملايين"
+   ],
+   [
+    25,
+    "memory.remember",
+    "memory.recall",
+    "ذكرني بالملاحظات على الزبون اللي يحب الطابق الأول"
+   ]
+  ]
+ },
+ "cross_lingual_arabic_only_training": {
+  "n": 36,
+  "accuracy": 0.8333,
+  "per_intent_recall": {
+   "calculate": 1.0,
+   "greeting": 1.0,
+   "help": 0.5,
+   "listing.analyze": 1.0,
+   "memory.recall": 0.75,
+   "memory.remember": 0.75,
+   "out_of_scope": 1.0,
+   "property.search": 0.6667
+  },
+  "per_language": {
+   "en": 0.7778,
+   "fr": 0.8889
+  },
+  "mean_confidence_correct": 0.9305,
+  "mean_confidence_wrong": 0.8111
+ },
+ "train_by_lang": {
+  "ar": 1158,
+  "fr": 449,
+  "mixed": 1,
+  "en": 441
+ }
+}

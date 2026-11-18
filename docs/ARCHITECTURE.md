@@ -9,21 +9,22 @@
    |                         aurioun (one native process)                      |
    |  api.rs / mcp.rs / main.rs   thin front ends over engine.rs               |
    |  engine.rs        ask: understand -> plan -> run in parallel -> verify    |
-   |  understand.rs    intents + manifest-declared routing; else abstain       |
+   |  understand.rs    rules, keyword routing, then text.intent; else abstain  |
    |  logic.rs         exact arithmetic and comparisons                        |
    |  orchestrator.rs  flatten answers, agreement / conflict / uncertainty     |
-   |  memory.rs        MemoryProvider trait; default JSONL + BM25 index        |
+   |  memory.rs        MemoryProvider trait; JSONL, BM25 + embedding vectors   |
    |  registry.rs      on-disk components, versions, activation, rollback      |
    |  manifest.rs      parse, validate, compatibility (CPU features via CPUID) |
    |  supervisor.rs    processes, deadlines, restarts, circuit, budget, LRU    |
    |  osproc.rs        Windows Job Objects: tree kill, memory ceiling          |
    +-------------+------------------------+-------------------------+---------+
                  | ACP v1: JSON lines over stdin/stdout, one process per component
-        +--------+--------+      +--------+--------+       +--------+---------+
-        | listing-        |      | listing-        |       | any future       |
-        | classifier 2.0  |      | rules 1.0       |       | Expert, any      |
-        | Rust, 22 MB     |      | Node, 65 MB     |       | language         |
-        +-----------------+      +-----------------+       +------------------+
+     +--------+-------+   +--------+-------+   +--------+-------+   +--------+-------+
+     | listing-       |   | listing-       |   | text-encoder   |   | any future     |
+     | classifier 2.1 |   | rules 1.0      |   | 1.0 (MiniLM,   |   | Expert, any    |
+     | Rust, 30 MB    |   | Node, 65 MB    |   | ar/fr/en) Rust |   | language       |
+     +----------------+   +----------------+   | 140 MB         |   +----------------+
+                                               +----------------+
 ```
 
 The Core decides what has to happen; Experts do the work that needs a model or a
@@ -34,10 +35,25 @@ exchanges messages.
 
 1. **Understand** (`understand.rs`). Normalise the text and identify the language
    (ar / fr / en / mixed). Then check, in order:
-   - the Core's own intents: calculate, remember, recall, capabilities;
+   - the Core's own intents by exact rules: capabilities, remember, recall, calculate
+     (operator words such as "fois", "ضرب", "% of" become symbols between numbers), and
+     property search ("je cherche", "راني نحوس على", "looking for");
    - each usable capability's `routing.keywords` from its manifest (word-boundary matches
      on normalised text, at least `min_hits`);
+   - if the rules did not decide (keyword routing or nothing), the `text.intent` Expert
+     when one is installed. Its answer replaces the keyword decision only at confidence
+     >= 0.5 (an `out_of_scope` answer overrides a keyword match only at >= 0.8). A
+     recognised listing with no keyword match goes to every capability that declares
+     routing;
    - otherwise `Unknown`, answered with `abstained`.
+
+   The result records `source` (`rules`, `model`, `keywords`, `none`) and the model's
+   prediction, so a wrong decision can be traced to the layer that made it.
+
+   Memory uses the same encoder through `text.embed`: a note is stored with its vector,
+   and recall ranks by 0.7 x cosine + 0.3 x keyword share (BM25 divided by the score of a
+   note containing every query term). With vectors, a note is returned when cosine >= 0.35
+   or at least half the query matches literally. Without an encoder, keywords only.
 2. **Plan** (`engine.rs`). Every matching capability becomes an independent step. Steps
    have no dependencies today, so they run in parallel. The plan is returned with the
    answer.

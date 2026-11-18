@@ -1,0 +1,184 @@
+{
+  "id": "listing-classifier",
+  "version": "2.1.0",
+  "kind": "expert",
+  "description": "Classifies Arabic / Darija / French real-estate listing text: property type, status, deed type. Native Rust; retrained 2026-11-18 on the KML cases, Training data.txt and the CRM spreadsheet (2,900 training records).",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/listing-classifier",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "listing.classify",
+      "description": "Classify listing texts. Returns one prediction per input text, in order.",
+      "languages": [
+        "ar",
+        "fr"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "predictions"
+        ],
+        "properties": {
+          "predictions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "property_type",
+                "status",
+                "deed_type",
+                "abstain"
+              ],
+              "properties": {
+                "property_type": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "confidence"
+                  ]
+                },
+                "status": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "confidence"
+                  ]
+                },
+                "deed_type": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "confidence"
+                  ]
+                },
+                "abstain": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "model_version": {
+            "type": "string"
+          }
+        }
+      },
+      "routing": {
+        "keywords": [
+          "فيلا",
+          "شقة",
+          "شقق",
+          "أرض",
+          "ارض",
+          "قطعة أرض",
+          "منزل",
+          "دار",
+          "حوش",
+          "محل تجاري",
+          "محل",
+          "كراج",
+          "كركاس",
+          "مزرعة",
+          "جنان",
+          "للبيع",
+          "للكراء",
+          "للإيجار",
+          "للمبادلة",
+          "متر",
+          "م²",
+          "عقد",
+          "دفتر عقاري",
+          "مليون",
+          "مليار",
+          "appartement",
+          "villa",
+          "terrain",
+          "maison",
+          "local commercial",
+          "garage",
+          "à louer",
+          "a louer",
+          "à vendre",
+          "a vendre",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "duplex",
+          "studio",
+          "m2",
+          "apartment",
+          "house",
+          "land",
+          "for sale",
+          "for rent"
+        ],
+        "min_hits": 2,
+        "input_template": {
+          "texts": [
+            "$TEXT"
+          ]
+        },
+        "output_path": "/predictions/0"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 5,
+    "loaded_mb": 30,
+    "measured": true
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 10000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  }
+}

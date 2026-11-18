@@ -1,0 +1,40 @@
+{"text": "عندنا فيلا في العطف 300 متر للبيع الثمن مليارين", "intent": "listing.analyze", "lang": "ar"}
+{"text": "نبيع حانوت في السوق 25 متر بعقد مسجل", "intent": "listing.analyze", "lang": "ar"}
+{"text": "ارض فلاحية 3 هكتار فيها بير وكهرباء للبيع", "intent": "listing.analyze", "lang": "ar"}
+{"text": "شقة F2 مفروشة للكراء بالشهر في حي النخيل", "intent": "listing.analyze", "lang": "ar"}
+{"text": "Vends maison R+2 à Metlili, 180 m², acte notarié, prix 2 milliards", "intent": "listing.analyze", "lang": "fr"}
+{"text": "Local commercial à louer au centre-ville, 60 m², vitrine", "intent": "listing.analyze", "lang": "fr"}
+{"text": "Large villa with garden for sale in Oran, 400 sqm, deed available", "intent": "listing.analyze", "lang": "en"}
+{"text": "Plot of 200 square meters for sale, building permit ready", "intent": "listing.analyze", "lang": "en"}
+{"text": "راني نحوس على شقة صغيرة للكراء ما تفوتش 3 ملايين", "intent": "property.search", "lang": "ar"}
+{"text": "واش عندكم ارض في بنورة؟ زبون حاب يبني", "intent": "property.search", "lang": "ar"}
+{"text": "أحتاج محلاً تجارياً في وسط المدينة لفتح صيدلية", "intent": "property.search", "lang": "ar"}
+{"text": "خويا يقلب على دار فيها حوش كبير", "intent": "property.search", "lang": "ar"}
+{"text": "Je recherche une villa avec jardin pour ma famille", "intent": "property.search", "lang": "fr"}
+{"text": "Vous avez quelque chose à louer près de l'hôpital ?", "intent": "property.search", "lang": "fr"}
+{"text": "Looking for a two-bedroom flat near the city center", "intent": "property.search", "lang": "en"}
+{"text": "Do you have any land for sale under one billion?", "intent": "property.search", "lang": "en"}
+{"text": "احسب 1500 ضرب 3", "intent": "calculate", "lang": "ar"}
+{"text": "شحال يجي 900 ناقص 250", "intent": "calculate", "lang": "ar"}
+{"text": "Combien font 1200 divisé par 3 ?", "intent": "calculate", "lang": "fr"}
+{"text": "What is 15 percent of 2400?", "intent": "calculate", "lang": "en"}
+{"text": "احفظ أن صاحب الفيلا مسافر حتى الشهر القادم", "intent": "memory.remember", "lang": "ar"}
+{"text": "دير في بالك بلي الزبون يحب الطابق الأول", "intent": "memory.remember", "lang": "ar"}
+{"text": "Retiens que le notaire est disponible jeudi", "intent": "memory.remember", "lang": "fr"}
+{"text": "Remember that the buyer prefers paying cash", "intent": "memory.remember", "lang": "en"}
+{"text": "واش سجلنا على صاحب الفيلا؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "ذكرني بالملاحظات على الزبون اللي يحب الطابق الأول", "intent": "memory.recall", "lang": "ar"}
+{"text": "Qu'avons-nous noté sur le notaire ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "What do we know about the buyer who pays cash?", "intent": "memory.recall", "lang": "en"}
+{"text": "واش تقدر تعاوني فيه؟", "intent": "help", "lang": "ar"}
+{"text": "ما هي الأشياء التي تفهمها؟", "intent": "help", "lang": "ar"}
+{"text": "Qu'est-ce que je peux te demander ?", "intent": "help", "lang": "fr"}
+{"text": "What kind of requests do you understand?", "intent": "help", "lang": "en"}
+{"text": "السلام عليكم ورحمة الله", "intent": "greeting", "lang": "ar"}
+{"text": "صحيت خويا", "intent": "greeting", "lang": "ar"}
+{"text": "Salut, merci pour hier", "intent": "greeting", "lang": "fr"}
+{"text": "Hi, thank you so much", "intent": "greeting", "lang": "en"}
+{"text": "كم سعر الدولار في السوق السوداء؟", "intent": "out_of_scope", "lang": "ar"}
+{"text": "شكون الممثل اللي لعب في هذا الفيلم؟", "intent": "out_of_scope", "lang": "ar"}
+{"text": "Comment faire un gâteau au chocolat ?", "intent": "out_of_scope", "lang": "fr"}
+{"text": "Explain quantum physics in simple words", "intent": "out_of_scope", "lang": "en"}

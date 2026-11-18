@@ -200,7 +200,7 @@ const T = {
     st_ok: 'تم', st_partial: 'جزئي', st_conflict: 'تعارض', st_uncertain: 'غير مؤكد', st_abstained: 'امتناع', st_error: 'خطأ',
     f_property_type: 'نوع العقار', f_status: 'الحالة', f_deed_type: 'نوع العقد', f_area_m2: 'المساحة (م²)', f_price_in_million: 'السعر (مليون)',
     f_price_per_meter: 'سعر المتر', f_phone: 'الهاتف', f_location: 'الموقع',
-    calc_result: 'النتيجة', saved: 'حُفظت في الذاكرة.', from_memory: 'من الذاكرة',
+    calc_result: 'النتيجة', saved: 'حُفظت في الذاكرة.', from_memory: 'من الذاكرة', looking_for: 'المطلوب', related_notes: 'ملاحظات ذات صلة', no_related: 'لا توجد ملاحظات ذات صلة.', src_rules: 'قواعد', src_model: 'نموذج', src_keywords: 'كلمات مفتاحية', src_none: '—',
     experts_title: 'الخبراء', experts_sub: 'المكونات المثبتة وإصداراتها', id: 'المعرّف', active: 'النشط', versions: 'الإصدارات',
     runtime: 'البيئة', capabilities: 'القدرات', mem_decl: 'الذاكرة المعلنة', state: 'الحالة', actions: 'الإجراءات',
     usable: 'جاهز', not_usable: 'غير جاهز', disabled: 'معطّل', enable: 'تفعيل', disable: 'تعطيل', activate: 'تنشيط', rollback: 'تراجع',
@@ -230,7 +230,7 @@ const T = {
     st_ok: 'ok', st_partial: 'partial', st_conflict: 'conflict', st_uncertain: 'uncertain', st_abstained: 'abstained', st_error: 'error',
     f_property_type: 'Property type', f_status: 'Status', f_deed_type: 'Deed type', f_area_m2: 'Area (m²)', f_price_in_million: 'Price (million)',
     f_price_per_meter: 'Price per m²', f_phone: 'Phone', f_location: 'Location',
-    calc_result: 'Result', saved: 'Saved to memory.', from_memory: 'From memory',
+    calc_result: 'Result', saved: 'Saved to memory.', from_memory: 'From memory', looking_for: 'Looking for', related_notes: 'Related notes', no_related: 'No related notes in memory.', src_rules: 'rules', src_model: 'model', src_keywords: 'keywords', src_none: '—',
     experts_title: 'Experts', experts_sub: 'Installed components and their versions', id: 'ID', active: 'Active', versions: 'Versions',
     runtime: 'Runtime', capabilities: 'Capabilities', mem_decl: 'Declared memory', state: 'State', actions: 'Actions',
     usable: 'Ready', not_usable: 'Not ready', disabled: 'Disabled', enable: 'Enable', disable: 'Disable', activate: 'Activate', rollback: 'Roll back',
@@ -364,7 +364,8 @@ function resultCard({ text, r, err }) {
   if (err) { card.append(h('div', { class: 'result-head' }, statusPill('error'), q), h('div', { class: 'notice bad' }, err)); return card; }
   const intent = (r.understanding && r.understanding.intent && r.understanding.intent.type) || '';
   card.append(h('div', { class: 'result-head' }, statusPill(r.status), q, h('div', { class: 'spacer' }),
-    h('span', { class: 'sub num ltr' }, `${(r.timing_ms && r.timing_ms.total != null) ? r.timing_ms.total.toFixed(1) : '?'} ms · ${r.understanding ? r.understanding.language : ''}`)));
+    h('span', { class: 'sub num ltr', title: r.understanding && r.understanding.model ? `${r.understanding.model.intent} ${(r.understanding.model.confidence * 100).toFixed(0)}%` : '' },
+      `${(r.timing_ms && r.timing_ms.total != null) ? r.timing_ms.total.toFixed(1) : '?'} ms · ${r.understanding ? r.understanding.language : ''} · ${r.understanding ? t('src_' + (r.understanding.source || 'none')) : ''}`)));
   const note = { conflict: ['warn', 'conflict_note'], uncertain: ['warn', 'uncertain_note'], partial: ['warn', 'partial_note'], abstained: ['info', 'abstain_note'] }[r.status];
   if (note) card.append(h('div', { class: `notice ${note[0]}` }, t(note[1]) + (r.reason ? ` (${r.reason})` : '')));
   if (r.status === 'error' && r.error) card.append(h('div', { class: 'notice bad' }, r.error.message || r.error.code));
@@ -375,6 +376,14 @@ function resultCard({ text, r, err }) {
     card.append(h('div', { class: 'notice info' }, t('saved')));
   } else if (intent === 'recall' && r.answer) {
     card.append(h('h2', {}, t('from_memory')), h('ul', {}, r.answer.memories.map(m => h('li', { dir: 'auto' }, m.text))));
+  } else if (intent === 'greeting' && r.answer) {
+    card.append(h('div', { class: 'notice info', dir: 'auto' }, r.answer.greeting));
+  } else if (intent === 'search' && r.answer) {
+    const want = r.answer.looking_for || {};
+    card.append(h('h2', {}, t('looking_for')), h('div', { class: 'table-wrap' }, h('table', {}, h('tbody', {},
+      Object.entries(want).map(([k, v]) => h('tr', {}, h('td', {}, fieldName(k)), h('td', { dir: 'auto' }, fmt(v))))))));
+    const notes = r.answer.matching_notes || [];
+    card.append(h('h2', {}, t('related_notes')), notes.length ? h('ul', {}, notes.map(m => h('li', { dir: 'auto' }, m.text))) : h('div', { class: 'muted' }, t('no_related')));
   } else if (intent === 'capabilities' && r.answer) {
     card.append(h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, t('capabilities')), h('th', {}, t('expert')), h('th', {}, ''))),
       h('tbody', {}, r.answer.capabilities.map(c => h('tr', {}, h('td', { class: 'mono' }, c.capability), h('td', {}, c.provider), h('td', { dir: 'auto' }, c.description)))))));

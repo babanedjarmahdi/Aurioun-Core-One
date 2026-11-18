@@ -38,6 +38,14 @@ fn fill_template(t: &Value, text: &str) -> Value {
     }
 }
 
+fn greeting(language: &str) -> &'static str {
+    match language {
+        "ar" | "mixed" => "مرحبا! كيفاش نقدر نعاونك؟ نقدر نحلل إعلان عقار، نحسب، ولا نسجل ونفكرك بالملاحظات.",
+        "fr" => "Bonjour ! Je peux analyser une annonce immobilière, faire un calcul, ou noter et retrouver vos notes.",
+        _ => "Hello! I can analyse a property listing, do a calculation, or save and recall your notes.",
+    }
+}
+
 impl Engine {
     pub fn new(cfg: Config) -> Result<Engine> {
         let entries = registry::scan(&cfg)?;
@@ -72,7 +80,12 @@ impl Engine {
     pub fn ask(&self, text: &str) -> Value {
         let t0 = Instant::now();
         let entries = self.entries();
-        let u = understand::understand(text, &entries);
+        let mut u = understand::understand(text, &entries);
+        if u.needs_model() {
+            if let Some((label, confidence)) = self.model_intent(understand::strip_quotes(text)) {
+                u.apply_model(&label, confidence, &entries);
+            }
+        }
         let t_understand = ms(t0);
         let mut out = json!({"request": {"text": text}, "understanding": u.to_json()});
         let (status, answer, extra) = match &u.intent {
@@ -80,11 +93,11 @@ impl Engine {
                 Ok(v) => ("ok".to_string(), json!({"expression": expression, "result": v.to_json()}), Value::Null),
                 Err(e) => ("error".to_string(), Value::Null, json!({"error": e.to_json()})),
             },
-            Intent::Remember { text } => match self.memory.add(text, "ask") {
+            Intent::Remember { text } => match self.remember_with(text, "ask") {
                 Ok(rec) => ("ok".to_string(), json!({"remembered": rec}), Value::Null),
                 Err(e) => ("error".to_string(), Value::Null, json!({"error": e.to_json()})),
             },
-            Intent::Recall { query } => match self.memory.search(query, 5) {
+            Intent::Recall { query } => match self.search_memory(query, 5) {
                 Ok(hits) if hits.is_empty() => ("abstained".to_string(), Value::Null, json!({"reason": "nothing in memory matches"})),
                 Ok(hits) => ("ok".to_string(), json!({"memories": hits}), Value::Null),
                 Err(e) => ("error".to_string(), Value::Null, json!({"error": e.to_json()})),
@@ -94,10 +107,12 @@ impl Engine {
                 let (s, a, x) = self.delegate(text, routes, &entries);
                 (s, a, x)
             }
+            Intent::Search { query } => self.search(query, &entries),
+            Intent::Greeting => ("ok".to_string(), json!({"greeting": greeting(u.language)}), Value::Null),
             Intent::Unknown => (
                 "abstained".to_string(),
                 Value::Null,
-                json!({"reason": "no built-in skill or installed Expert matches this request"}),
+                json!({"reason": if u.source == "model" { "this request is outside what Aurioun Core One handles" } else { "no built-in skill or installed Expert matches this request" }}),
             ),
         };
         out["status"] = json!(status);
@@ -216,11 +231,56 @@ impl Engine {
     }
 
     pub fn remember(&self, text: &str) -> Result<Value> {
-        self.memory.add(text, "api")
+        self.remember_with(text, "api")
     }
 
     pub fn recall(&self, query: &str, k: usize) -> Result<Value> {
-        Ok(json!({"memories": self.memory.search(query, k)?}))
+        Ok(json!({"memories": self.search_memory(query, k)?}))
+    }
+
+    // ---- learned understanding (optional text-encoder Expert) --------------------------
+
+    /// `text.intent` prediction, or None when no encoder is installed or it fails (the
+    /// Core then keeps its rule and keyword understanding).
+    fn model_intent(&self, text: &str) -> Option<(String, f64)> {
+        let r = self.invoke("text.intent", &json!({"texts": [text]}), None).ok()?;
+        let p = r.pointer("/output/predictions/0")?;
+        Some((p["intent"].as_str()?.to_string(), p["confidence"].as_f64()?))
+    }
+
+    /// Sentence embedding for semantic memory, or None without an encoder.
+    fn embed(&self, text: &str) -> Option<Vec<f32>> {
+        let r = self.invoke("text.embed", &json!({"texts": [text]}), None).ok()?;
+        let v: Vec<f32> = r.pointer("/output/embeddings/0")?.as_array()?.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect();
+        (!v.is_empty()).then_some(v)
+    }
+
+    fn remember_with(&self, text: &str, source: &str) -> Result<Value> {
+        let vec = self.embed(text.trim());
+        self.memory.add(text, source, vec.as_deref())
+    }
+
+    fn search_memory(&self, query: &str, k: usize) -> Result<Vec<Value>> {
+        let vec = self.embed(query);
+        self.memory.search(query, k, vec.as_deref())
+    }
+
+    /// A property search: read what the person wants with the listing Experts, and look
+    /// for related notes (matching by meaning, across languages) in memory.
+    fn search(&self, query: &str, entries: &[Entry]) -> (String, Value, Value) {
+        let routes = understand::all_routes(entries);
+        let (status, criteria, extra) = if routes.is_empty() {
+            ("ok".to_string(), Value::Null, json!({}))
+        } else {
+            self.delegate(query, &routes, entries)
+        };
+        let notes = self.search_memory(query, 5).unwrap_or_default();
+        let status = if criteria.is_null() && notes.is_empty() { "abstained".to_string() } else { status };
+        let mut extra = extra;
+        if status == "abstained" {
+            extra["reason"] = json!("no listing Expert is installed and nothing in memory matches");
+        }
+        (status, json!({"looking_for": criteria, "matching_notes": notes}), extra)
     }
 
     // ---- administration ---------------------------------------------------------------

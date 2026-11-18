@@ -7,3 +7,11 @@ target/
 dist/
 data/
 experts/*/*/bin/
+models-src/
+training/data/
+graphify-out/
+
+# Encoder weights exceed GitHub's 100 MB file limit; the parity fixture holds texts
+# sampled from private training data. Both are written by training/train_intents.py.
+experts/text-encoder/*/model/weights.bin
+experts-src/text-encoder-native/tests/parity.jsonl

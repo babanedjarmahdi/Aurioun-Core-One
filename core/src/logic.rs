@@ -249,10 +249,56 @@ pub fn evaluate(expr: &str) -> Result<Outcome> {
 
 const MATH_CHARS: &str = "0123456789.+-*/^%()<>=!×÷−٫٠١٢٣٤٥٦٧٨٩ ";
 
+/// Operators written as words (Arabic / Darija, French, English), longest phrases first.
+/// Ambiguous words ("في", "على", "و", "de") are deliberately absent: they are only
+/// operators in some sentences.
+const WORD_OPS: &[(&str, &str)] = &[
+    ("multiplied by", "*"), ("divided by", "/"), ("percent of", "% *"), ("per cent of", "% *"),
+    ("multiplié par", "*"), ("divisé par", "/"), ("pour cent de", "% *"), ("pourcent de", "% *"),
+    ("مضروب في", "*"), ("مقسوم على", "/"), ("بالمئة من", "% *"), ("بالمائة من", "% *"), ("% من", "% *"), ("% of", "% *"), ("% de", "% *"), ("% du", "% *"),
+    ("plus", "+"), ("minus", "-"), ("times", "*"), ("moins", "-"), ("fois", "*"),
+    ("زائد", "+"), ("زايد", "+"), ("ناقص", "-"), ("ضرب", "*"), ("تقسيم", "/"), ("قسمة", "/"),
+];
+
+/// Replace operator words by symbols, but only between two numbers, so ordinary text
+/// ("plus de 3 pièces", "ضرب موعد") is left alone.
+pub fn words_to_symbols(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < lower.len() {
+        let mut matched = false;
+        for (w, sym) in WORD_OPS {
+            if lower[i..].starts_with(w) {
+                let before = lower[..i].trim_end();
+                let after = lower[i + w.len()..].trim_start();
+                let num_before = before.chars().next_back().map_or(false, |c| c.is_ascii_digit() || ('٠'..='٩').contains(&c) || c == '%' || c == ')');
+                let num_after = after.chars().next().map_or(false, |c| c.is_ascii_digit() || ('٠'..='٩').contains(&c) || c == '(');
+                let word_start = before.len() == i || !lower[..i].ends_with(|c: char| c.is_alphanumeric());
+                if num_before && num_after && word_start {
+                    // the spaces around the word are kept as they were
+                    out.push_str(sym);
+                    i += w.len();
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            let ch = lower[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 /// Find a calculation in free text: the longest run of math characters that holds at
 /// least two numbers joined by an operator. Returns (expression, share of the text's
 /// non-space characters that the expression covers).
 pub fn find_expression(text: &str) -> Option<(String, f64)> {
+    let rewritten = words_to_symbols(text);
+    let text = rewritten.as_str();
     let mut best: Option<String> = None;
     let mut cur = String::new();
     let flush = |cur: &mut String, best: &mut Option<String>| {
@@ -321,6 +367,27 @@ mod tests {
         for bad in ["", "1 +", "1 / 0", "(1 + 2", "foo(1)", "2 ** ", "1 2", "a"] {
             assert!(evaluate(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn operator_words_in_three_languages() {
+        let calc = |t: &str| {
+            let (e, _) = find_expression(t).unwrap_or_else(|| panic!("no expression in {t}"));
+            match evaluate(&e).unwrap() {
+                Outcome::Number(n) => n,
+                o => panic!("{o:?}"),
+            }
+        };
+        assert_eq!(calc("كم يساوي 2500 تقسيم 4"), 625.0);
+        assert_eq!(calc("احسب 1500 ضرب 3"), 4500.0);
+        assert_eq!(calc("شحال يجي 900 ناقص 250"), 650.0);
+        assert_eq!(calc("Combien font 1200 divisé par 3 ?"), 400.0);
+        assert_eq!(calc("What is 15 percent of 2400?"), 360.0);
+        assert_eq!(calc("950 plus 1250"), 2200.0);
+        assert_eq!(calc("احسب 15% من 2000"), 300.0);
+        // words that are not operators here are left alone
+        assert!(find_expression("appartement avec plus de 3 pièces").is_none());
+        assert!(find_expression("ضرب موعد مع الزبون").is_none());
     }
 
     #[test]

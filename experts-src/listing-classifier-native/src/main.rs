@@ -9,7 +9,16 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const COMPONENT: &str = "listing-classifier";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version reported in `hello`: the one in `component.json` in the working directory (the
+/// Core starts components in their version directory), so a model-only update can reuse
+/// the same binary. Falls back to the crate version.
+fn component_version() -> String {
+    std::fs::read_to_string("component.json")
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|m| m.get("version").and_then(Value::as_str).map(String::from))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
 const CAPABILITY: &str = "listing.classify";
 const MAX_BATCH: usize = 256;
 
@@ -106,7 +115,7 @@ impl Server {
 
     fn handle(&mut self, req: &Value) -> Result<Value, AcpError> {
         match req.get("op").and_then(Value::as_str) {
-            Some("hello") => Ok(json!({"component": COMPONENT, "version": VERSION, "protocol": 1, "capabilities": [CAPABILITY]})),
+            Some("hello") => Ok(json!({"component": COMPONENT, "version": component_version(), "protocol": 1, "capabilities": [CAPABILITY]})),
             Some("health") => Ok(json!({
                 "status": if self.model.is_some() { "ready" } else { "idle" },
                 "loaded": self.model.is_some(),

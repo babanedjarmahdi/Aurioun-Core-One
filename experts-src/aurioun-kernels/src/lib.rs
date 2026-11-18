@@ -1,4 +1,4 @@
-//! Dense kernels with runtime CPU dispatch. The baseline build targets plain x86-64
+//! Dense kernels with runtime CPU dispatch (shared by the native Experts). The baseline build targets plain x86-64
 //! (SSE2), which every target laptop has; AVX and AVX2+FMA versions are selected at
 //! runtime only when CPUID reports them (Sandy Bridge has AVX, Skylake has AVX2+FMA).
 

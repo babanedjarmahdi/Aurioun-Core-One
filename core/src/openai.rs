@@ -63,6 +63,24 @@ pub fn render(r: &Value) -> String {
                 out.push_str(&format!("- {}\n", scalar(&m["text"])));
             }
         }
+        "greeting" => out.push_str(r["answer"]["greeting"].as_str().unwrap_or("Hello!")),
+        "search" if status != "abstained" && status != "error" => {
+            out.push_str("**Property search**\n");
+            if let Some(o) = r["answer"]["looking_for"].as_object() {
+                for (k, v) in o {
+                    out.push_str(&format!("- {k}: {}\n", scalar(v)));
+                }
+            }
+            let notes = r["answer"]["matching_notes"].as_array().cloned().unwrap_or_default();
+            if notes.is_empty() {
+                out.push_str("\nNo related notes in memory.");
+            } else {
+                out.push_str("\nRelated notes:\n");
+                for m in &notes {
+                    out.push_str(&format!("- {}\n", scalar(&m["text"])));
+                }
+            }
+        }
         "capabilities" => {
             out.push_str("Aurioun Core One can currently do:\n");
             for c in r["answer"]["capabilities"].as_array().into_iter().flatten() {

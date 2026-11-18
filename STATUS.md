@@ -1,4 +1,4 @@
-# Status (2026-11-17)
+# Status (2026-11-18)
 
 Every "verified" item below was executed on the development machine (Intel i5-12400F,
 16 GB, Windows 11, no GPU used). Nothing has run on the two target laptops yet.
@@ -7,7 +7,11 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 
 | Component | Evidence |
 | --- | --- |
-| Native Core `aurioun` (Rust, 1.1 MB): registry, supervisor, scheduler, understanding, logic, planner/orchestrator, verification, memory, management API, CLI | 27 unit + 17 integration tests; system benchmark |
+| Native Core `aurioun` (Rust): registry, supervisor, scheduler, understanding, logic, planner/orchestrator, verification, memory, management API, CLI | 37 unit + 17 integration + 2 MCP tests; system benchmark |
+| Learned understanding behind the rules: the Core asks `text.intent` only when its exact rules do not decide, uses the answer at confidence >= 0.5, and records the deciding layer (`rules`, `model`, `keywords`, `none`) | unit tests; 20/20 intents on an end-to-end set in ar/fr/en (greeting, remember, recall, search, listing, calculation, out of scope); without the encoder every rule path still works and the rest abstains |
+| Semantic memory: notes are stored with their sentence vector; recall ranks by 0.7 x meaning + 0.3 x keywords | unit tests; end to end, an English and a French question both found a note saved in Darija (no shared word) |
+| `text-encoder` 1.0.0 (native Rust): multilingual MiniLM-L12 restricted to Arabic/French/English (106,240 pieces, int8 word table, 121 MB) with an 8-intent head trained on the user's three files | 19/19 protocol checks; parity with the Python reference (min cosine 1.000000, identical token ids, 0 changed intents) on SSE2, AVX, AVX2+FMA; frozen hand-written test 0.95 (ar 0.90, fr 1.0, en 1.0); loaded 140 MB, 29 ms per sentence |
+| `listing-classifier` 2.1.0 (native Rust): retrained with 1,447 new records from the three files | locked benchmark: property type 0.921 (2.0.0: 0.900), status 0.963 (0.953), deed 0.740 (0.715); parity with PyTorch 4.2e-7 |
 | Process isolation (Windows Job Objects): whole-tree kill, hard memory ceiling, no crash dialogs | tests: grandchild killed with its parent; 600 MB runaway stopped at 128 MB |
 | Crash recovery, deadlines, circuit breaker | tests + benchmark: Expert killed externally, next request `partial`, the one after `ok` |
 | Memory budget with LRU eviction, atomic admission | tests (incl. 20 rounds of simultaneous cold starts); benchmark under a 60 MB budget |
@@ -49,11 +53,21 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 
 ## Known limitations
 
-- **Understanding is deterministic.** It recognises the Core's own intents (calculate,
-  remember, recall, capabilities) and routes by vocabulary declared in Expert manifests.
-  Anything else is answered with `abstained`, by design. No language model is involved.
-- **The classifier's quality is unchanged.** 2.0.0 reproduces 1.0.0 exactly, faster and
-  smaller. It still only ties a logistic-regression baseline (see the terraflow-mlm repo).
+- **Understanding is rules first, then a small classifier, not a language model.** The
+  encoder sorts a request into one of 8 intents; it cannot answer open questions, and
+  out-of-scope requests are still answered with `abstained`. A question about a note
+  phrased without a recall verb ("le propriétaire accepte-t-il de payer en plusieurs
+  fois ?") is read as a listing, and the listing Experts then return a confident-looking
+  but meaningless classification.
+- **Arabic intent accuracy is lower than French and English** (0.90 vs 1.0 on the frozen
+  test of 40 sentences; 0.70 on the 56-sentence dev set before the Darija rules were
+  added). The test sets are small.
+- **Memory vectors are only as good as the encoder.** Cross-language similarity of a
+  correct match was as low as 0.36 (threshold 0.35); notes saved before an encoder was
+  installed have no vector and are found by keywords only.
+- **The classifier improved only modestly.** 2.1.0 gains 1-5 points on the locked
+  benchmark but loses about 1 point on the in-distribution test set (property type 0.943
+  vs 0.957).
 - **Benchmark labels contain errors.** Six locked-benchmark / validation records written
   in French are mislabelled (e.g. "acte notarié et livret foncier" labelled
   `non_specifie`, a monthly rental labelled for sale). Deed-type scores of around 0.70 on
@@ -77,6 +91,8 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 - Rule Expert code is the original JavaScript with targeted fixes; porting it to Rust
   would remove the Node runtime (65 MB) from the default installation.
 - The memory provider rebuilds its index from the JSONL file on first use; there is no
-  compaction or deletion.
+  compaction or deletion. Vectors are stored as JSON numbers (about 4 KB per note).
+- Every request the rules do not decide costs one encoder call (about 10-30 ms warm, plus
+  a cold start of about 100 ms after the idle unload).
 - Model files are committed to git (classifier 1.0.0: 20 MB, 2.0.0: 17 MB). Fine for a
   private repository; a model store is preferable once there are more models.

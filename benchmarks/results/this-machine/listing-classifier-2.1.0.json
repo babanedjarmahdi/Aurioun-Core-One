@@ -1,0 +1,177 @@
+{
+  "component": "listing-classifier",
+  "version": "2.1.0",
+  "machine": {
+    "platform": "Windows-10-10.0.26200-SP0",
+    "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+    "cpu_count": 12
+  },
+  "when_utc": "2026-11-18T12:26:45Z",
+  "disk_mb": 24.37,
+  "env_overrides": [],
+  "passed": 18,
+  "failed": 1,
+  "checks": [
+    {
+      "check": "manifest has every required field",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "check": "manifest protocol is 1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "manifest declares capabilities with schemas",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "hello succeeds",
+      "pass": true,
+      "detail": "{'id': 1, 'ok': True, 'result': {'capabilities': ['listing.classify'], 'component': 'listing-classifier', 'protocol': 1, 'version': '2.0.0'}}"
+    },
+    {
+      "check": "hello identity matches manifest",
+      "pass": false,
+      "detail": "{'capabilities': ['listing.classify'], 'component': 'listing-classifier', 'protocol': 1, 'version': '2.0.0'}"
+    },
+    {
+      "check": "hello capabilities match manifest",
+      "pass": true,
+      "detail": "{'capabilities': ['listing.classify'], 'component': 'listing-classifier', 'protocol': 1, 'version': '2.0.0'}"
+    },
+    {
+      "check": "component is not loaded after hello (lazy loading)",
+      "pass": true,
+      "detail": "{'id': 2, 'ok': True, 'result': {'kernels': None, 'loaded': False, 'rss_mb': 5.1, 'status': 'idle'}}"
+    },
+    {
+      "check": "unknown op -> BAD_REQUEST",
+      "pass": true,
+      "detail": "{'error': {'code': 'BAD_REQUEST', 'message': 'unknown op: nonsense-op', 'retryable': False}, 'id': 4, 'ok': False}"
+    },
+    {
+      "check": "malformed JSON -> BAD_REQUEST, process survives",
+      "pass": true,
+      "detail": "{'error': {'code': 'BAD_REQUEST', 'message': 'invalid JSON: key must be a string at line 1 column 2', 'retryable': False}, 'id': None, 'ok': False}"
+    },
+    {
+      "check": "unknown capability -> UNKNOWN_CAPABILITY",
+      "pass": true,
+      "detail": "{'error': {'code': 'UNKNOWN_CAPABILITY', 'message': 'unknown capability: \"no.such.capability\"', 'retryable': False}, 'id': 6, 'ok': False}"
+    },
+    {
+      "check": "bad input -> INVALID_INPUT",
+      "pass": true,
+      "detail": "{'error': {'code': 'INVALID_INPUT', 'message': 'expected {\"texts\": [string, ...]}', 'retryable': False}, 'id': 7, 'ok': False}"
+    },
+    {
+      "check": "errors did not load the model",
+      "pass": true,
+      "detail": "{'id': 8, 'ok': True, 'result': {'kernels': None, 'loaded': False, 'rss_mb': 5.2, 'status': 'idle'}}"
+    },
+    {
+      "check": "load succeeds",
+      "pass": true,
+      "detail": "{'id': 9, 'ok': True, 'result': {'load_ms': 13.6, 'loaded': True}}"
+    },
+    {
+      "check": "invoke succeeds",
+      "pass": true,
+      "detail": "None"
+    },
+    {
+      "check": "one output row per input, in order",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "empty batch -> empty result",
+      "pass": true,
+      "detail": "{'id': 11, 'ok': True, 'result': {'model_version': 'terraflow-mlm-0.2.0-20261117-174051', 'predictions': []}}"
+    },
+    {
+      "check": "unload succeeds",
+      "pass": true,
+      "detail": "{'id': 343, 'ok': True, 'result': {'loaded': False}}"
+    },
+    {
+      "check": "invoke after unload reloads transparently",
+      "pass": true,
+      "detail": "None"
+    },
+    {
+      "check": "shutdown answers and exits with code 0",
+      "pass": true,
+      "detail": "0"
+    }
+  ],
+  "bench": {
+    "startup_to_hello_ms": 14.0,
+    "rss_idle_mb": 5.1,
+    "load_ms": 13.7,
+    "first_invoke_batch8_ms": 2.88,
+    "sample_output": [
+      {
+        "abstain": false,
+        "deed_type": {
+          "confidence": 0.9746,
+          "label": "livret_foncier"
+        },
+        "property_type": {
+          "confidence": 0.9894,
+          "label": "فيلا"
+        },
+        "status": {
+          "confidence": 0.9196,
+          "label": "متوفر"
+        }
+      },
+      {
+        "abstain": false,
+        "deed_type": {
+          "confidence": 0.9489,
+          "label": "acte_notarie"
+        },
+        "property_type": {
+          "confidence": 0.9994,
+          "label": "أرض"
+        },
+        "status": {
+          "confidence": 0.9902,
+          "label": "متوفر"
+        }
+      }
+    ],
+    "batch1": {
+      "iterations": 100,
+      "p50_ms": 0.36,
+      "p95_ms": 0.527,
+      "p99_ms": 0.664,
+      "mean_ms": 0.383,
+      "texts_per_s": 2613.7
+    },
+    "batch8": {
+      "iterations": 100,
+      "p50_ms": 1.454,
+      "p95_ms": 1.749,
+      "p99_ms": 2.015,
+      "mean_ms": 1.491,
+      "texts_per_s": 5365.7
+    },
+    "batch32": {
+      "iterations": 100,
+      "p50_ms": 5.168,
+      "p95_ms": 5.836,
+      "p99_ms": 6.099,
+      "mean_ms": 5.193,
+      "texts_per_s": 6162.2
+    },
+    "rss_loaded_mb": 30.0,
+    "unload_ms": 1.33,
+    "rss_after_unload_mb": 6.4,
+    "reload_plus_invoke_ms": 14.3
+  }
+}

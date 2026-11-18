@@ -1,0 +1,56 @@
+{"text": "عندي دار في صالوحة 120 متر نبيعها بمليار و200 مع عقد موثق", "intent": "listing.analyze", "lang": "ar"}
+{"text": "للبيع قطعة ارض 300م في متليلي دفتر عقاري السعر على باب الله", "intent": "listing.analyze", "lang": "ar"}
+{"text": "شقة جديدة للكراء في وسط وهران الطابق الثالث 4 غرف", "intent": "listing.analyze", "lang": "ar"}
+{"text": "كركاس طابقين للبيع بني يزقن 200 متر شهادة حيازة 08.12.33.44.55", "intent": "listing.analyze", "lang": "ar"}
+{"text": "Villa R+1 à vendre à Béni Isguen, 350 m², livret foncier, 3 milliards à débattre", "intent": "listing.analyze", "lang": "fr"}
+{"text": "Appartement F4 à louer quartier El Bahdja, 110 m2, 3 chambres", "intent": "listing.analyze", "lang": "fr"}
+{"text": "Terrain agricole avec palmiers, 2 hectares, acte notarié, téléphone 0550 11 22 33", "intent": "listing.analyze", "lang": "fr"}
+{"text": "Three-bedroom flat for rent downtown Oran, 95 sqm, fully furnished", "intent": "listing.analyze", "lang": "en"}
+{"text": "House on a 250 m2 plot for sale in Ghardaia, registered deed, 1.5 billion", "intent": "listing.analyze", "lang": "en"}
+{"text": "Commercial shop 40 square meters on the main road, available for exchange", "intent": "listing.analyze", "lang": "en"}
+{"text": "واحد صاحبي يحوس على دار صغيرة في الغابة ما تفوتش 800 مليون", "intent": "property.search", "lang": "ar"}
+{"text": "هل توجد أراضي صالحة للبناء في بنورة بأقل من 500 مليون؟", "intent": "property.search", "lang": "ar"}
+{"text": "نبغي نكري شقة F3 قريبة من الجامعة", "intent": "property.search", "lang": "ar"}
+{"text": "زبونة تريد فيلا بمسبح في حيدرة ميزانيتها مفتوحة", "intent": "property.search", "lang": "ar"}
+{"text": "Mon frère cherche un studio pas cher près de la gare", "intent": "property.search", "lang": "fr"}
+{"text": "Auriez-vous un terrain constructible de 200 m² vers Bounoura ?", "intent": "property.search", "lang": "fr"}
+{"text": "Une cliente veut louer un local pour ouvrir une boutique", "intent": "property.search", "lang": "fr"}
+{"text": "My cousin needs a cheap apartment close to the university", "intent": "property.search", "lang": "en"}
+{"text": "Are there any plots under 500 million in Bounoura?", "intent": "property.search", "lang": "en"}
+{"text": "We are looking to rent an office space downtown for a year", "intent": "property.search", "lang": "en"}
+{"text": "كم يساوي 2500 تقسيم 4", "intent": "calculate", "lang": "ar"}
+{"text": "احسب لي ثمن 120 متر إذا كان المتر بـ 25000", "intent": "calculate", "lang": "ar"}
+{"text": "Combien font 950 plus 1250 ?", "intent": "calculate", "lang": "fr"}
+{"text": "Calcule 18% de 3200", "intent": "calculate", "lang": "fr"}
+{"text": "How much is 1250 divided by 5?", "intent": "calculate", "lang": "en"}
+{"text": "compute 7 * (45 + 5)", "intent": "calculate", "lang": "en"}
+{"text": "تذكر أن السيد بلقاسم سيمر يوم الخميس لرؤية الفيلا", "intent": "memory.remember", "lang": "ar"}
+{"text": "سجل ملاحظة: الزبونة فاطمة تفضل الطابق الأرضي", "intent": "memory.remember", "lang": "ar"}
+{"text": "Note bien que M. Haddad a augmenté son budget à 2 milliards", "intent": "memory.remember", "lang": "fr"}
+{"text": "Garde en mémoire que la visite de lundi est annulée", "intent": "memory.remember", "lang": "fr"}
+{"text": "Please remember the owner of the Metlili land accepts installments", "intent": "memory.remember", "lang": "en"}
+{"text": "Make a note: Karim wants to visit on Friday morning", "intent": "memory.remember", "lang": "en"}
+{"text": "ماذا كنت قد سجلت عن السيد بلقاسم؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "واش قلتلك على أرض متليلي؟", "intent": "memory.recall", "lang": "ar"}
+{"text": "Qu'est-ce que tu as noté à propos de M. Haddad ?", "intent": "memory.recall", "lang": "fr"}
+{"text": "Retrouve mes notes sur la visite de lundi", "intent": "memory.recall", "lang": "fr"}
+{"text": "What did we save about Karim?", "intent": "memory.recall", "lang": "en"}
+{"text": "Look up my notes on the Metlili land", "intent": "memory.recall", "lang": "en"}
+{"text": "شنو الحوايج اللي تعرف تديرها؟", "intent": "help", "lang": "ar"}
+{"text": "كيف يمكنني الاستفادة منك في الوكالة؟", "intent": "help", "lang": "ar"}
+{"text": "Tu sers à quoi exactement ?", "intent": "help", "lang": "fr"}
+{"text": "Quelles fonctions proposes-tu ?", "intent": "help", "lang": "fr"}
+{"text": "What are you able to help me with?", "intent": "help", "lang": "en"}
+{"text": "Give me an overview of your features", "intent": "help", "lang": "en"}
+{"text": "صباح النور يا صديقي", "intent": "greeting", "lang": "ar"}
+{"text": "الله يبارك فيك على المساعدة", "intent": "greeting", "lang": "ar"}
+{"text": "Bonjour à toi !", "intent": "greeting", "lang": "fr"}
+{"text": "Merci infiniment, à demain", "intent": "greeting", "lang": "fr"}
+{"text": "Hey, good afternoon!", "intent": "greeting", "lang": "en"}
+{"text": "Many thanks, bye for now", "intent": "greeting", "lang": "en"}
+{"text": "شكون ربح كأس العالم 2018؟", "intent": "out_of_scope", "lang": "ar"}
+{"text": "اقترح علي وصفة حلويات للعيد", "intent": "out_of_scope", "lang": "ar"}
+{"text": "Peux-tu me conseiller un bon film ce soir ?", "intent": "out_of_scope", "lang": "fr"}
+{"text": "Quelle est la distance entre la Terre et la Lune ?", "intent": "out_of_scope", "lang": "fr"}
+{"text": "Recommend me a good laptop for gaming", "intent": "out_of_scope", "lang": "en"}
+{"text": "Who painted the Mona Lisa?", "intent": "out_of_scope", "lang": "en"}

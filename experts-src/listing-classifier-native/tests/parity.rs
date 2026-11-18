@@ -11,12 +11,16 @@ fn root() -> PathBuf {
 }
 
 fn fixture() -> Vec<Value> {
-    let text = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("parity.jsonl")).unwrap();
+    // AURIOUN_PARITY_FIXTURE / AURIOUN_PARITY_MODEL let the same check run on a new version.
+    let path = std::env::var_os("AURIOUN_PARITY_FIXTURE").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("parity.jsonl"));
+    let text = std::fs::read_to_string(path).unwrap();
     text.lines().filter(|l| !l.is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
 fn model() -> Classifier {
-    Classifier::load(&root().join("experts/listing-classifier/2.0.0/model")).expect("load model")
+    let dir = std::env::var_os("AURIOUN_PARITY_MODEL").map(PathBuf::from).unwrap_or_else(|| root().join("experts/listing-classifier/2.0.0/model"));
+    Classifier::load(&dir).expect("load model")
 }
 
 #[test]

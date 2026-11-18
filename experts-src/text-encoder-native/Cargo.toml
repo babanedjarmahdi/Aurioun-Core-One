@@ -1,0 +1,18 @@
+[package]
+name = "text-encoder-native"
+description = "Native multilingual (Arabic, French, English) sentence encoder + intent head: Unigram tokenizer, BERT forward pass, mean pooling"
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "text_encoder"
+path = "src/lib.rs"
+
+[[bin]]
+name = "text-encoder"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+aurioun-kernels = { path = "../aurioun-kernels" }
