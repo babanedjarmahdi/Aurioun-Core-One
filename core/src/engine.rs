@@ -10,7 +10,8 @@ use crate::orchestrator;
 use crate::registry::{self, Entry};
 use crate::schema;
 use crate::supervisor::Supervisor;
-use crate::understand::{self, Intent, Route};
+use crate::planner;
+use crate::understand::{self, Intent, Route, Understanding};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
@@ -76,17 +77,32 @@ impl Engine {
 
     // ---- requests ---------------------------------------------------------------------
 
-    /// Understand a free-text request, plan it, run it and verify the results.
+    /// Understand a free-text request, plan it, run it and verify the results. A request
+    /// that asks for several things is split into dependent steps (see `planner.rs`).
     pub fn ask(&self, text: &str) -> Value {
         let t0 = Instant::now();
-        let entries = self.entries();
-        let mut u = understand::understand(text, &entries);
+        let clauses = planner::split(understand::strip_quotes(text));
+        if clauses.len() < 2 {
+            let entries = self.entries();
+            let u = self.understand(text, &entries);
+            let t_understand = ms(t0);
+            return self.answer(text, &u, &entries, t0, t_understand);
+        }
+        self.ask_plan(text, &clauses, t0)
+    }
+
+    /// Rules first, then the `text.intent` Expert when the rules do not decide.
+    fn understand(&self, text: &str, entries: &[Entry]) -> Understanding {
+        let mut u = understand::understand(text, entries);
         if u.needs_model() {
             if let Some((label, confidence)) = self.model_intent(understand::strip_quotes(text)) {
-                u.apply_model(&label, confidence, &entries);
+                u.apply_model(&label, confidence, entries);
             }
         }
-        let t_understand = ms(t0);
+        u
+    }
+
+    fn answer(&self, text: &str, u: &Understanding, entries: &[Entry], t0: Instant, t_understand: f64) -> Value {
         let mut out = json!({"request": {"text": text}, "understanding": u.to_json()});
         let (status, answer, extra) = match &u.intent {
             Intent::Calculate { expression } => match logic::evaluate(expression) {
@@ -104,10 +120,10 @@ impl Engine {
             },
             Intent::Capabilities => ("ok".to_string(), self.capabilities(), Value::Null),
             Intent::Delegate { routes } => {
-                let (s, a, x) = self.delegate(text, routes, &entries);
+                let (s, a, x) = self.delegate(understand::strip_quotes(text), routes, entries);
                 (s, a, x)
             }
-            Intent::Search { query } => self.search(query, &entries),
+            Intent::Search { query } => self.search(query, entries),
             Intent::Greeting => ("ok".to_string(), json!({"greeting": greeting(u.language)}), Value::Null),
             Intent::Unknown => (
                 "abstained".to_string(),
@@ -124,6 +140,143 @@ impl Engine {
         }
         out["timing_ms"] = json!({"understand": t_understand, "total": ms(t0)});
         out
+    }
+
+    /// Several requests in one: understand each clause (in parallel), build the dependency
+    /// plan, then run it level by level; steps of one level run in parallel.
+    fn ask_plan(&self, text: &str, clauses: &[String], t0: Instant) -> Value {
+        let entries = self.entries();
+        let us: Vec<Understanding> = std::thread::scope(|s| {
+            let hs: Vec<_> = clauses.iter().map(|c| s.spawn(|| self.understand(c, &entries))).collect();
+            hs.into_iter().map(|h| h.join().expect("understanding thread")).collect()
+        });
+        let kinds: Vec<&str> = us.iter().map(Understanding::kind).collect();
+        let steps = planner::build(clauses, &kinds);
+        let t_plan = ms(t0);
+
+        let mut results: Vec<Value> = vec![Value::Null; steps.len()];
+        let levels = steps.iter().map(|s| s.level).max().unwrap_or(0);
+        for level in 0..=levels {
+            let done = &results;
+            let wave: Vec<(usize, Value)> = std::thread::scope(|s| {
+                let hs: Vec<_> = steps
+                    .iter()
+                    .filter(|st| st.level == level)
+                    .map(|st| {
+                        let u = &us[st.index];
+                        let entries = &entries;
+                        s.spawn(move || (st.index, self.run_step(st, u, done, entries)))
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().expect("step thread")).collect()
+            });
+            for (i, mut v) in wave {
+                v["id"] = json!(format!("s{}", i + 1));
+                v["kind"] = json!(steps[i].kind.name());
+                v["depends_on"] = json!(steps[i].depends_on.iter().map(|d| format!("s{}", d + 1)).collect::<Vec<_>>());
+                results[i] = v;
+            }
+        }
+
+        let ok = results.iter().filter(|r| r["status"] == "ok").count();
+        let status = if ok == results.len() {
+            "ok"
+        } else if ok > 0 || results.iter().any(|r| matches!(r["status"].as_str(), Some("partial" | "uncertain" | "conflict"))) {
+            "partial"
+        } else if results.iter().all(|r| r["status"] == "abstained" || r["status"] == "skipped") {
+            "abstained"
+        } else {
+            "error"
+        };
+        let plan: Vec<Value> = steps
+            .iter()
+            .map(|s| json!({"step": format!("s{}", s.index + 1), "text": s.text, "kind": s.kind.name(), "intent": kinds[s.index],
+                            "depends_on": s.depends_on.iter().map(|d| format!("s{}", d + 1)).collect::<Vec<_>>(), "level": s.level}))
+            .collect();
+        let language = crate::text::detect_language(understand::strip_quotes(text));
+        json!({
+            "request": {"text": text},
+            "understanding": {"language": language, "intent": {"type": "plan", "steps": steps.len()}, "source": "planner"},
+            "status": status,
+            "plan": plan,
+            "results": results,
+            "timing_ms": {"understand_and_plan": t_plan, "total": ms(t0)},
+        })
+    }
+
+    fn run_step(&self, st: &planner::Step, u: &Understanding, done: &[Value], entries: &[Entry]) -> Value {
+        let t0 = Instant::now();
+        if st.kind == planner::StepKind::Ask {
+            return self.answer(&st.text, u, entries, t0, 0.0);
+        }
+        let out = json!({"request": {"text": st.text}});
+        let finish = |mut out: Value, intent: Value, status: &str, answer: Value, reason: Option<String>| {
+            out["understanding"] = json!({"language": u.language, "intent": intent, "source": "planner"});
+            out["status"] = json!(status);
+            out["answer"] = answer;
+            if let Some(r) = reason {
+                out["reason"] = json!(r);
+            }
+            out["timing_ms"] = json!({"total": ms(t0)});
+            out
+        };
+        let Some(&dep) = st.depends_on.first() else {
+            return finish(out, json!({"type": st.kind.name()}), "abstained", Value::Null,
+                          Some("this refers to an earlier listing, but the request contains none".into()));
+        };
+        let src = &done[dep];
+        if matches!(src["status"].as_str(), Some("error" | "skipped") | None) {
+            return finish(out, json!({"type": st.kind.name()}), "skipped", Value::Null, Some(format!("step s{} did not produce a result", dep + 1)));
+        }
+        // Fields the earlier step found: a listing's merged answer, or what a search wants.
+        let fields = if src["answer"]["looking_for"].is_object() { src["answer"]["looking_for"].clone() } else { src["answer"].clone() };
+        let field = |name: &str| fields.get(name).filter(|v| v.is_number()).map(|v| v.to_string());
+        match st.kind {
+            planner::StepKind::RememberFrom => {
+                let source_text = done[dep]["request"]["text"].as_str().unwrap_or("").to_string();
+                let facts: Vec<String> = fields
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, v)| !v.is_null() && v.as_str() != Some("non_specifie"))
+                    .map(|(k, v)| format!("{k}: {}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))
+                    .collect();
+                let note = if facts.is_empty() { source_text } else { format!("{source_text} [{}]", facts.join("; ")) };
+                match self.remember_with(&note, "plan") {
+                    Ok(rec) => finish(out, json!({"type": "remember", "text": note}), "ok", json!({"remembered": rec}), None),
+                    Err(e) => finish(out, json!({"type": "remember", "text": note}), "error", Value::Null, Some(e.message)),
+                }
+            }
+            planner::StepKind::PricePerM2 => match (field("price_in_million"), field("area_m2")) {
+                (Some(p), Some(a)) => {
+                    let expression = format!("{p} / {a}");
+                    match logic::evaluate(&expression) {
+                        Ok(v) => finish(out, json!({"type": "calculate", "expression": expression}), "ok",
+                                        json!({"expression": expression, "result": v.to_json(), "unit": "million per m²",
+                                               // 1 million (مليون) = 10,000 DA
+                                               "dzd_per_m2": logic::evaluate(&format!("{p} * 10000 / {a}")).ok().map(|v| v.to_json()),
+                                               "inputs": {"price_in_million": fields["price_in_million"], "area_m2": fields["area_m2"]}}), None),
+                        Err(e) => finish(out, json!({"type": "calculate", "expression": expression}), "error", Value::Null, Some(e.message)),
+                    }
+                }
+                (p, _) => {
+                    let missing = if p.is_none() { "price" } else { "area" };
+                    finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some(format!("step s{} found no {missing}", dep + 1)))
+                }
+            },
+            planner::StepKind::CalculateFrom => match planner::substitute(&st.text, |f| field(f)) {
+                Some(Ok(filled)) => match logic::find_expression(&filled) {
+                    Some((expression, _)) => match logic::evaluate(&expression) {
+                        Ok(v) => finish(out, json!({"type": "calculate", "expression": expression}), "ok", json!({"expression": expression, "result": v.to_json()}), None),
+                        Err(e) => finish(out, json!({"type": "calculate", "expression": expression}), "error", Value::Null, Some(e.message)),
+                    },
+                    None => finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some("no calculation found".into())),
+                },
+                Some(Err(f)) => finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some(format!("step s{} found no {f}", dep + 1))),
+                None => finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some("no field named".into())),
+            },
+            planner::StepKind::Ask => unreachable!(),
+        }
     }
 
     /// Run every routed capability in parallel, verify outputs, reconcile.

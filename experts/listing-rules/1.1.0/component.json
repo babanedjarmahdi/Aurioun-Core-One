@@ -1,0 +1,160 @@
+{
+  "id": "listing-rules",
+  "version": "1.1.0",
+  "kind": "expert",
+  "description": "Deterministic extraction from Arabic / Darija / French real-estate listings: area, price, phone, location, deed, property type. 1.1.0: prices written as millions / milliards / billion in French or English.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "${node}",
+    "args": [
+      "server.mjs"
+    ]
+  },
+  "capabilities": [
+    {
+      "name": "listing.extract",
+      "description": "Extract structured fields from listing texts. Returns one extraction per input text, in order. Fields that are not found are null.",
+      "languages": [
+        "ar",
+        "fr"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "extractions"
+        ],
+        "properties": {
+          "extractions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "property_type",
+                "status",
+                "deed_type",
+                "area_m2",
+                "price_in_million",
+                "phone"
+              ]
+            }
+          }
+        }
+      },
+      "routing": {
+        "keywords": [
+          "فيلا",
+          "شقة",
+          "شقق",
+          "أرض",
+          "ارض",
+          "قطعة أرض",
+          "منزل",
+          "دار",
+          "حوش",
+          "محل تجاري",
+          "محل",
+          "كراج",
+          "كركاس",
+          "مزرعة",
+          "جنان",
+          "للبيع",
+          "للكراء",
+          "للإيجار",
+          "للمبادلة",
+          "متر",
+          "م²",
+          "عقد",
+          "دفتر عقاري",
+          "مليون",
+          "مليار",
+          "appartement",
+          "villa",
+          "terrain",
+          "maison",
+          "local commercial",
+          "garage",
+          "à louer",
+          "a louer",
+          "à vendre",
+          "a vendre",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "duplex",
+          "studio",
+          "m2",
+          "apartment",
+          "house",
+          "land",
+          "for sale",
+          "for rent"
+        ],
+        "min_hits": 2,
+        "input_template": {
+          "texts": [
+            "$TEXT"
+          ]
+        },
+        "output_path": "/extractions/0"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "javascript",
+    "requires": "node>=18"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64",
+      "arm64"
+    ],
+    "cpu_features": [],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 36,
+    "loaded_mb": 55,
+    "measured": true
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows",
+      "linux",
+      "macos"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 10000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  }
+}

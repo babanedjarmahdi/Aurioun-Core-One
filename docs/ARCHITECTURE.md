@@ -54,9 +54,21 @@ exchanges messages.
    and recall ranks by 0.7 x cosine + 0.3 x keyword share (BM25 divided by the score of a
    note containing every query term). With vectors, a note is returned when cosine >= 0.35
    or at least half the query matches literally. Without an encoder, keywords only.
-2. **Plan** (`engine.rs`). Every matching capability becomes an independent step. Steps
-   have no dependencies today, so they run in parallel. The plan is returned with the
-   answer.
+2. **Plan** (`planner.rs`, `engine.rs`).
+   - A request that asks for several things is first split into clauses, only at
+     explicit sequencing words (then / puis / ثم / بعدها) or at and / et / و directly
+     followed by a request verb ("and remember", "واحسب"). Listing text such as
+     "و سجل عقاري" (land register) is not cut.
+   - Each clause is understood on its own (in parallel). A clause that refers to the
+     most recent listing or search becomes a dependent step: "save it" / "سجلها" (saves
+     the listing with the fields the Experts found), "price per m²" / "سعر المتر"
+     (price ÷ area), or an expression naming fields ("price * 1.1"). Without an earlier
+     listing such a step abstains and says why.
+   - Steps run level by level; steps of one level run in parallel. A step whose source
+     failed is `skipped`. The overall status is `ok` when every step is, `partial` when
+     some are.
+   - Within a single listing step, every matching capability is an independent sub-step
+     run in parallel, as before. The plan and every step's result are returned.
 3. **Execute** (`supervisor.rs`).
    - Each step's input is built from the manifest's `input_template` and validated
      against `input_schema`.

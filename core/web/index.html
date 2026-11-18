@@ -120,6 +120,7 @@ tr:last-child td { border-bottom: 0; }
 .pill.info { background: var(--info-subtle); border-color: var(--info-border); color: var(--info); }
 
 .notice { border-radius: var(--radius-input); padding: 10px 12px; font-size: var(--text-sm); margin-bottom: 12px; border: 1px solid; }
+.plan-step > .card { box-shadow: none; border: 1px solid var(--border, rgba(127,127,127,.25)); margin-top: 12px; }
 .notice.warn { background: var(--warning-subtle); border-color: var(--warning-border); color: var(--warning); }
 .notice.bad { background: var(--danger-subtle); border-color: var(--danger-border); color: var(--danger); }
 .notice.info { background: var(--info-subtle); border-color: var(--info-border); color: var(--info); }
@@ -197,10 +198,10 @@ const T = {
     raw: 'الاستجابة الكاملة (JSON)', conflict_note: 'الخبراء مختلفون في الحقول المظللة؛ لم يتم اختيار أي قيمة.',
     uncertain_note: 'ثقة منخفضة: تعامل مع هذه الإجابة بحذر.', partial_note: 'أجاب بعض الخبراء فقط.',
     abstain_note: 'لم تستطع النواة الإجابة. هي ليست نموذج لغة عاماً؛ تعالج الإعلانات العقارية والحسابات والذاكرة.',
-    st_ok: 'تم', st_partial: 'جزئي', st_conflict: 'تعارض', st_uncertain: 'غير مؤكد', st_abstained: 'امتناع', st_error: 'خطأ',
+    st_ok: 'تم', st_partial: 'جزئي', st_conflict: 'تعارض', st_uncertain: 'غير مؤكد', st_abstained: 'امتناع', st_skipped: 'تُخطّي', st_error: 'خطأ',
     f_property_type: 'نوع العقار', f_status: 'الحالة', f_deed_type: 'نوع العقد', f_area_m2: 'المساحة (م²)', f_price_in_million: 'السعر (مليون)',
     f_price_per_meter: 'سعر المتر', f_phone: 'الهاتف', f_location: 'الموقع',
-    calc_result: 'النتيجة', saved: 'حُفظت في الذاكرة.', from_memory: 'من الذاكرة', looking_for: 'المطلوب', related_notes: 'ملاحظات ذات صلة', no_related: 'لا توجد ملاحظات ذات صلة.', src_rules: 'قواعد', src_model: 'نموذج', src_keywords: 'كلمات مفتاحية', src_none: '—',
+    calc_result: 'النتيجة', saved: 'حُفظت في الذاكرة.', from_memory: 'من الذاكرة', looking_for: 'المطلوب', related_notes: 'ملاحظات ذات صلة', no_related: 'لا توجد ملاحظات ذات صلة.', src_rules: 'قواعد', src_model: 'نموذج', src_keywords: 'كلمات مفتاحية', src_none: '—', src_planner: 'مخطط', step: 'الخطوة', request: 'الطلب', uses: 'يعتمد على',
     experts_title: 'الخبراء', experts_sub: 'المكونات المثبتة وإصداراتها', id: 'المعرّف', active: 'النشط', versions: 'الإصدارات',
     runtime: 'البيئة', capabilities: 'القدرات', mem_decl: 'الذاكرة المعلنة', state: 'الحالة', actions: 'الإجراءات',
     usable: 'جاهز', not_usable: 'غير جاهز', disabled: 'معطّل', enable: 'تفعيل', disable: 'تعطيل', activate: 'تنشيط', rollback: 'تراجع',
@@ -227,10 +228,10 @@ const T = {
     raw: 'Full response (JSON)', conflict_note: 'The Experts disagree on the highlighted fields; no value was chosen.',
     uncertain_note: 'Low confidence: treat this answer with care.', partial_note: 'Only some Experts answered.',
     abstain_note: 'The Core could not answer. It is not a general language model; it handles listings, calculations and memory.',
-    st_ok: 'ok', st_partial: 'partial', st_conflict: 'conflict', st_uncertain: 'uncertain', st_abstained: 'abstained', st_error: 'error',
+    st_ok: 'ok', st_partial: 'partial', st_conflict: 'conflict', st_uncertain: 'uncertain', st_abstained: 'abstained', st_skipped: 'skipped', st_error: 'error',
     f_property_type: 'Property type', f_status: 'Status', f_deed_type: 'Deed type', f_area_m2: 'Area (m²)', f_price_in_million: 'Price (million)',
     f_price_per_meter: 'Price per m²', f_phone: 'Phone', f_location: 'Location',
-    calc_result: 'Result', saved: 'Saved to memory.', from_memory: 'From memory', looking_for: 'Looking for', related_notes: 'Related notes', no_related: 'No related notes in memory.', src_rules: 'rules', src_model: 'model', src_keywords: 'keywords', src_none: '—',
+    calc_result: 'Result', saved: 'Saved to memory.', from_memory: 'From memory', looking_for: 'Looking for', related_notes: 'Related notes', no_related: 'No related notes in memory.', src_rules: 'rules', src_model: 'model', src_keywords: 'keywords', src_none: '—', src_planner: 'planner', step: 'Step', request: 'Request', uses: 'Uses',
     experts_title: 'Experts', experts_sub: 'Installed components and their versions', id: 'ID', active: 'Active', versions: 'Versions',
     runtime: 'Runtime', capabilities: 'Capabilities', mem_decl: 'Declared memory', state: 'State', actions: 'Actions',
     usable: 'Ready', not_usable: 'Not ready', disabled: 'Disabled', enable: 'Enable', disable: 'Disable', activate: 'Activate', rollback: 'Roll back',
@@ -329,7 +330,7 @@ function show(page) {
 }
 
 function head(titleKey, subKey, ...extra) { return h('div', { class: 'page-head' }, h('h1', {}, t(titleKey)), h('span', { class: 'sub' }, t(subKey)), h('div', { class: 'spacer' }), ...extra); }
-const STATUS_CLASS = { ok: 'ok', partial: 'warn', conflict: 'warn', uncertain: 'warn', abstained: 'info', error: 'bad' };
+const STATUS_CLASS = { ok: 'ok', partial: 'warn', conflict: 'warn', uncertain: 'warn', abstained: 'info', skipped: 'info', error: 'bad' };
 const statusPill = s => h('span', { class: `pill ${STATUS_CLASS[s] || ''}` }, t(`st_${s}`) || s);
 const fmt = v => v == null ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
 const fieldName = k => T[lang][`f_${k}`] || k;
@@ -370,8 +371,14 @@ function resultCard({ text, r, err }) {
   if (note) card.append(h('div', { class: `notice ${note[0]}` }, t(note[1]) + (r.reason ? ` (${r.reason})` : '')));
   if (r.status === 'error' && r.error) card.append(h('div', { class: 'notice bad' }, r.error.message || r.error.code));
 
-  if (intent === 'calculate' && r.answer) {
-    card.append(h('div', { class: 'stat' }, h('div', { class: 'k mono' }, r.answer.expression), h('div', { class: 'v num' }, fmt(r.answer.result))));
+  if (intent === 'plan') {
+    card.append(h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, t('step')), h('th', {}, t('request')), h('th', {}, t('uses')), h('th', {}, t('result')))),
+      h('tbody', {}, (r.results || []).map(s => h('tr', {}, h('td', { class: 'mono' }, s.id), h('td', { dir: 'auto' }, s.request.text),
+        h('td', { class: 'mono' }, (s.depends_on || []).join(', ') || '—'), h('td', {}, statusPill(s.status))))))));
+    for (const s of r.results || []) card.append(h('div', { class: 'plan-step' }, resultCard({ text: `${s.id} · ${s.request.text}`, r: s })));
+  } else if (intent === 'calculate' && r.answer) {
+    card.append(h('div', { class: 'stat' }, h('div', { class: 'k mono' }, r.answer.expression), h('div', { class: 'v num' }, `${fmt(r.answer.result)}${r.answer.unit ? ' ' + r.answer.unit : ''}`)));
   } else if (intent === 'remember' && r.status === 'ok') {
     card.append(h('div', { class: 'notice info' }, t('saved')));
   } else if (intent === 'recall' && r.answer) {

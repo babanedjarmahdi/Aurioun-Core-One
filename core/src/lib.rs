@@ -16,6 +16,7 @@ pub mod openai;
 pub mod memory;
 pub mod orchestrator;
 pub mod osproc;
+pub mod planner;
 pub mod registry;
 pub mod schema;
 pub mod supervisor;

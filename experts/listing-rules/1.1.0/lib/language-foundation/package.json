@@ -1,0 +1,16 @@
+{
+  "name": "@terraflow/language-foundation",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./normalizer": "./src/normalizer.js",
+    "./lang-detector": "./src/lang-detector.js",
+    "./tokenizer": "./src/tokenizer.js",
+    "./quantities": "./src/quantities.js"
+  },
+  "scripts": {
+    "test": "node --test test/**/*.test.js"
+  }
+}

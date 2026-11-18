@@ -1,0 +1,285 @@
+//! Planner: turn one request that asks for several things into dependent steps.
+//!
+//! "حلل هذا الإعلان … ثم سجله واحسب سعر المتر" becomes
+//!   s1  analyse the listing           (Experts)
+//!   s2  remember it                   depends on s1 (the note carries s1's fields)
+//!   s3  price per m²                  depends on s1 (price and area come from s1)
+//! s2 and s3 run in parallel once s1 is done.
+//!
+//! Everything here is deterministic and conservative. A request is split only at explicit
+//! sequencing words ("then", "puis", "ثم") or at "and / et / و" directly followed by a
+//! request verb ("and remember…", "واحسب…"), so ordinary listing text is never cut. A
+//! clause becomes a dependent step only when it clearly refers to an earlier listing or
+//! search ("save it", "سجلها", "prix au m²", "price * 1.1"); otherwise it is answered on
+//! its own.
+
+use crate::logic;
+use crate::text;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepKind {
+    /// Understood and answered on its own.
+    Ask,
+    /// Save the earlier listing / search, with the fields the Experts extracted.
+    RememberFrom,
+    /// Price per square metre of the earlier listing.
+    PricePerM2,
+    /// An expression that names fields of the earlier result ("price * 1.1").
+    CalculateFrom,
+}
+
+impl StepKind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            StepKind::Ask => "ask",
+            StepKind::RememberFrom => "remember_from",
+            StepKind::PricePerM2 => "price_per_m2",
+            StepKind::CalculateFrom => "calculate_from",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub index: usize,
+    pub text: String,
+    pub kind: StepKind,
+    pub depends_on: Vec<usize>,
+    /// 0 for steps with no dependency; steps of the same level run in parallel.
+    pub level: usize,
+}
+
+const PUNCT: &[char] = &[',', '.', ';', ':', '!', '?', '؟', '،', '؛', '"', '\'', '«', '»', '(', ')'];
+
+fn norm(t: &str) -> String {
+    text::normalize(t).trim_matches(|c: char| PUNCT.contains(&c)).to_string()
+}
+
+/// Always a boundary (longest first).
+const SEQUENCE: &[&[&str]] = &[
+    &["and", "then"], &["and", "after", "that"], &["after", "that"], &["then"],
+    &["et", "puis"], &["et", "ensuite"], &["puis"], &["ensuite"], &["après", "ça"], &["apres", "ca"],
+    &["و", "بعدها"], &["وبعدها"], &["بعدها"], &["ثم"], &["من", "بعد"], &["ومن", "بعد"],
+];
+const CONJUNCTIONS: &[&str] = &["and", "et", "و", "also", "aussi", "كذلك"];
+
+/// A clause that starts with one of these is a request of its own.
+const STARTERS: &[&str] = &[
+    "remember", "note that", "note it", "note this", "save it", "save this", "keep it", "calculate", "compute", "recall",
+    "what do you know", "what is the price per", "the price per", "price per", "give me the price per", "how much",
+    "retiens", "note que", "note-la", "notez", "mémorise", "memorise", "enregistre", "calcule", "calculez", "calculer",
+    "combien", "donne-moi le prix", "donne moi le prix", "le prix au", "le prix du", "prix au", "prix du m2", "prix du m²",
+    "prix du metre", "prix du mètre", "rappelle-moi", "rappelle moi", "que sais-tu",
+    "تذكر", "تذكرها", "تذكره", "احفظ", "احفظها", "احفظه", "سجل", "سجلها", "سجله", "احسب", "احسبلي", "احسب لي",
+    "ذكرني", "سعر المتر", "ثمن المتر", "شحال", "كم سعر المتر",
+];
+/// "سجل عقاري" (land register) and "سجل تجاري" (trade register) are nouns, not "save".
+const NOT_A_VERB: &[(&str, &[&str])] = &[("سجل", &["عقاري", "تجاري", "العقاري", "التجاري"])];
+
+fn starts_request(next: &[String]) -> bool {
+    let joined = next.iter().take(5).cloned().collect::<Vec<_>>().join(" ");
+    STARTERS.iter().any(|s| {
+        let s = text::normalize(s);
+        let boundary = joined == s || joined.starts_with(&format!("{s} "));
+        let noun = NOT_A_VERB.iter().any(|(w, after)| *w == s && next.get(1).is_some_and(|n| after.iter().any(|a| n.starts_with(a))));
+        boundary && !noun
+    })
+}
+
+/// Split a request into clauses. One clause means "not a multi-step request".
+pub fn split(request: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in request.split(['\n', ';', '؛']) {
+        let toks: Vec<&str> = part.split_whitespace().collect();
+        let norms: Vec<String> = toks.iter().map(|t| norm(t)).collect();
+        let mut cur: Vec<String> = Vec::new();
+        let flush = |cur: &mut Vec<String>, out: &mut Vec<String>| {
+            let c = cur.join(" ");
+            let c = c.trim().trim_end_matches([',', '،']).trim();
+            if c.chars().any(|ch| ch.is_alphanumeric()) {
+                out.push(c.to_string());
+            }
+            cur.clear();
+        };
+        let mut i = 0;
+        while i < toks.len() {
+            if let Some(k) = SEQUENCE.iter().find(|seq| norms.len() - i >= seq.len() && seq.iter().zip(&norms[i..]).all(|(a, b)| text::normalize(a) == *b)).map(|s| s.len()) {
+                flush(&mut cur, &mut out);
+                i += k;
+                continue;
+            }
+            if !cur.is_empty() && CONJUNCTIONS.contains(&norms[i].as_str()) && starts_request(&norms[i + 1..]) {
+                flush(&mut cur, &mut out);
+                i += 1;
+                continue;
+            }
+            // Arabic "و" written onto the verb: "واحسب", "وسجلها".
+            if !cur.is_empty() && norms[i].starts_with('و') && norms[i].chars().count() > 2 {
+                let mut next = vec![norms[i]['و'.len_utf8()..].to_string()];
+                next.extend(norms[i + 1..].iter().cloned());
+                if starts_request(&next) {
+                    flush(&mut cur, &mut out);
+                    cur.push(toks[i].strip_prefix('و').unwrap_or(&next[0]).to_string());
+                    i += 1;
+                    continue;
+                }
+            }
+            cur.push(toks[i].to_string());
+            i += 1;
+        }
+        flush(&mut cur, &mut out);
+    }
+    out
+}
+
+const REMEMBER_REF: &[&str] = &[
+    "remember it", "remember this", "remember that listing", "remember this listing", "save it", "save this", "save this listing",
+    "note it", "note this", "keep it", "keep this",
+    "retiens-la", "retiens la", "retiens-le", "retiens le", "retiens ça", "retiens ca", "enregistre-la", "enregistre la",
+    "enregistre-le", "enregistre le", "enregistre ça", "note-la", "note-le", "mémorise-la", "memorise-la", "garde-la", "garde la",
+    "سجلها", "سجله", "احفظها", "احفظه", "تذكرها", "تذكره", "سجل هذا", "سجل هذه", "احفظ هذا", "احفظ هذه", "تذكر هذا",
+    "سجل هذا الإعلان", "احفظ هذا الإعلان", "سجل الإعلان", "احفظ الإعلان", "سجلها في الذاكرة", "احفظها في الذاكرة",
+];
+
+pub fn is_remember_ref(clause: &str) -> bool {
+    let n = norm(clause);
+    REMEMBER_REF.iter().any(|r| text::normalize(r) == n)
+}
+
+const PRICE_PER_M2: &[&str] = &[
+    "price per m2", "price per m²", "price per square meter", "price per square metre", "price per meter", "price per metre",
+    "prix au m2", "prix au m²", "prix du m2", "prix du m²", "prix au metre", "prix au mètre", "prix du metre", "prix du mètre",
+    "prix par m2", "prix par m²", "سعر المتر", "ثمن المتر", "سعر المتر المربع",
+];
+
+pub fn is_price_per_m2(clause: &str) -> bool {
+    let n = text::normalize(clause);
+    PRICE_PER_M2.iter().any(|p| text::contains_phrase(&n, &text::normalize(p)))
+}
+
+/// Words that name a field of a listing result, with the field they stand for.
+pub const FIELD_WORDS: &[(&str, &str)] = &[
+    ("price", "price_in_million"), ("prix", "price_in_million"), ("السعر", "price_in_million"), ("سعر", "price_in_million"),
+    ("الثمن", "price_in_million"), ("ثمن", "price_in_million"),
+    ("area", "area_m2"), ("surface", "area_m2"), ("superficie", "area_m2"), ("المساحة", "area_m2"), ("مساحة", "area_m2"),
+];
+
+/// Replace field words by values from `lookup`. Returns None when the clause names no
+/// field; Err(field) when a named field has no value.
+pub fn substitute(clause: &str, lookup: impl Fn(&str) -> Option<String>) -> Option<Result<String, &'static str>> {
+    let mut used = false;
+    let mut out = Vec::new();
+    for tok in clause.split_whitespace() {
+        let n = norm(tok);
+        match FIELD_WORDS.iter().find(|(w, _)| text::normalize(w) == n) {
+            Some((_, field)) => {
+                used = true;
+                match lookup(field) {
+                    Some(v) => out.push(v),
+                    None => return Some(Err(field)),
+                }
+            }
+            None => out.push(tok.to_string()),
+        }
+    }
+    used.then(|| Ok(out.join(" ")))
+}
+
+/// A clause that computes something from fields of an earlier result.
+pub fn is_field_calculation(clause: &str) -> bool {
+    matches!(substitute(clause, |_| Some("7".into())), Some(Ok(s)) if logic::find_expression(&s).is_some())
+}
+
+/// Build the plan. `intents[i]` is the understood intent type of clause i ("delegate",
+/// "search", "remember", ...); listings and searches are what later clauses refer to.
+pub fn build(clauses: &[String], intents: &[&str]) -> Vec<Step> {
+    let mut steps: Vec<Step> = Vec::new();
+    let mut last_source: Option<usize> = None;
+    for (i, c) in clauses.iter().enumerate() {
+        // "save it" and "price per m²" only make sense about an earlier listing; without
+        // one they become steps with no dependency, which abstain and say why (rather
+        // than letting the intent model guess what "it" is).
+        let kind = if is_remember_ref(c) {
+            StepKind::RememberFrom
+        } else if is_price_per_m2(c) {
+            StepKind::PricePerM2
+        } else if last_source.is_some() && is_field_calculation(c) {
+            StepKind::CalculateFrom
+        } else {
+            StepKind::Ask
+        };
+        let depends_on = match (&kind, last_source) {
+            (StepKind::Ask, _) | (_, None) => vec![],
+            (_, Some(d)) => vec![d],
+        };
+        let level = depends_on.iter().map(|&d| steps[d].level + 1).max().unwrap_or(0);
+        if kind == StepKind::Ask && matches!(intents.get(i), Some(&"delegate") | Some(&"search")) {
+            last_source = Some(i);
+        }
+        steps.push(Step { index: i, text: c.clone(), kind, depends_on, level });
+    }
+    steps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_requests_and_listings_are_not_split() {
+        for t in [
+            "فيلا للبيع R+1 مساحة 300م في بئر الجير و سجل عقاري",
+            "Villa à vendre avec jardin et garage, 3 milliards",
+            "a house with a garden and a pool in Oran",
+            "remember that the client prefers Oran",
+            "calculate 2 + 2",
+        ] {
+            assert_eq!(split(t).len(), 1, "{t}: {:?}", split(t));
+        }
+    }
+
+    #[test]
+    fn splits_at_sequence_words_and_request_verbs() {
+        assert_eq!(split("analyse: villa 300 m² à Oran 4 milliards, puis retiens-la"), vec!["analyse: villa 300 m² à Oran 4 milliards", "retiens-la"]);
+        assert_eq!(split("Villa 300 m2 in Oran for 4000 million and then save it and calculate the price per m2"),
+                   vec!["Villa 300 m2 in Oran for 4000 million", "save it", "calculate the price per m2"]);
+        assert_eq!(split("فيلا للبيع 300م السعر 4 ملايير ثم سجلها واحسب سعر المتر"),
+                   vec!["فيلا للبيع 300م السعر 4 ملايير", "سجلها", "احسب سعر المتر"]);
+        assert_eq!(split("calculate 3 * 4; remember that Oran is sunny"), vec!["calculate 3 * 4", "remember that Oran is sunny"]);
+    }
+
+    #[test]
+    fn later_clauses_depend_on_the_listing_they_refer_to() {
+        let clauses: Vec<String> = ["villa 300 m2 4000 million", "save it", "calculate the price per m2", "price * 1.1", "calculate 2 + 2"]
+            .iter().map(|s| s.to_string()).collect();
+        let plan = build(&clauses, &["delegate", "remember", "unknown", "unknown", "calculate"]);
+        let kinds: Vec<_> = plan.iter().map(|s| (s.kind.clone(), s.depends_on.clone(), s.level)).collect();
+        assert_eq!(kinds, vec![
+            (StepKind::Ask, vec![], 0),
+            (StepKind::RememberFrom, vec![0], 1),
+            (StepKind::PricePerM2, vec![0], 1),
+            (StepKind::CalculateFrom, vec![0], 1),
+            (StepKind::Ask, vec![], 0),
+        ]);
+    }
+
+    #[test]
+    fn references_without_an_earlier_listing_have_no_dependency() {
+        let clauses: Vec<String> = ["calculate 2 + 2", "save it", "price * 2"].iter().map(|s| s.to_string()).collect();
+        let plan = build(&clauses, &["calculate", "remember", "unknown"]);
+        assert_eq!(plan[1].kind, StepKind::RememberFrom);
+        assert!(plan[1].depends_on.is_empty());
+        assert_eq!(plan[2].kind, StepKind::Ask, "a field calculation with no source is an ordinary request");
+    }
+
+    #[test]
+    fn field_substitution() {
+        let look = |f: &str| match f { "price_in_million" => Some("4000".to_string()), "area_m2" => Some("300".to_string()), _ => None };
+        assert_eq!(substitute("price / area", look), Some(Ok("4000 / 300".into())));
+        assert_eq!(substitute("السعر ضرب 2", look), Some(Ok("4000 ضرب 2".into())));
+        assert_eq!(substitute("price / area", |_| None), Some(Err("price_in_million")));
+        assert_eq!(substitute("2 + 2", look), None);
+        assert!(is_field_calculation("prix fois 1.1"));
+        assert!(!is_field_calculation("le prix est bon"));
+    }
+}

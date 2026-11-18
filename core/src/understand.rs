@@ -112,6 +112,20 @@ pub fn understand(text_: &str, entries: &[Entry]) -> Understanding {
 }
 
 impl Understanding {
+    /// Intent type as named in the JSON output ("calculate", "delegate", ...).
+    pub fn kind(&self) -> &'static str {
+        match self.intent {
+            Intent::Calculate { .. } => "calculate",
+            Intent::Remember { .. } => "remember",
+            Intent::Recall { .. } => "recall",
+            Intent::Capabilities => "capabilities",
+            Intent::Delegate { .. } => "delegate",
+            Intent::Search { .. } => "search",
+            Intent::Greeting => "greeting",
+            Intent::Unknown => "unknown",
+        }
+    }
+
     /// The exact rules decided nothing definite, so a learned model may help.
     pub fn needs_model(&self) -> bool {
         !self.normalized.is_empty() && matches!(self.intent, Intent::Delegate { .. } | Intent::Unknown)

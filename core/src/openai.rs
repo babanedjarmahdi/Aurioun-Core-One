@@ -48,13 +48,37 @@ fn scalar(v: &Value) -> String {
 
 /// Human-readable report of an `ask` result.
 pub fn render(r: &Value) -> String {
+    let ms = r["timing_ms"]["total"].as_f64().unwrap_or(0.0);
+    format!("{}\n\n_Aurioun Core One · {ms:.1} ms_", body(r))
+}
+
+fn body(r: &Value) -> String {
     let status = r["status"].as_str().unwrap_or("error");
     let intent = r["understanding"]["intent"]["type"].as_str().unwrap_or("");
-    let ms = r["timing_ms"]["total"].as_f64().unwrap_or(0.0);
     let mut out = String::new();
     match intent {
+        "plan" => {
+            out.push_str(&format!("**Plan: {} steps, status {status}**\n", r["results"].as_array().map_or(0, |a| a.len())));
+            for s in r["results"].as_array().into_iter().flatten() {
+                let after: Vec<String> = s["depends_on"].as_array().into_iter().flatten().map(scalar).collect();
+                let after = if after.is_empty() { String::new() } else { format!(" (uses {})", after.join(", ")) };
+                out.push_str(&format!("\n**{}** {}{after}\n\n", scalar(&s["id"]), scalar(&s["request"]["text"])));
+                if s["status"] == "skipped" || s["status"] == "abstained" {
+                    out.push_str(&format!("Not done ({}): {}\n", scalar(&s["status"]), scalar(&s["reason"])));
+                } else {
+                    out.push_str(&body(s));
+                    out.push('\n');
+                }
+            }
+        }
         "calculate" if status == "ok" => {
             out.push_str(&format!("`{}` = **{}**", scalar(&r["answer"]["expression"]), scalar(&r["answer"]["result"])));
+            if let Some(u) = r["answer"]["unit"].as_str() {
+                out.push_str(&format!(" {u}"));
+            }
+            if r["answer"]["dzd_per_m2"].is_number() {
+                out.push_str(&format!(" (= {} DA per m²)", scalar(&r["answer"]["dzd_per_m2"])));
+            }
         }
         "remember" if status == "ok" => out.push_str("Saved to memory."),
         "recall" if status == "ok" => {
@@ -112,7 +136,6 @@ pub fn render(r: &Value) -> String {
             ));
         }
     }
-    out.push_str(&format!("\n\n_Aurioun Core One · {ms:.1} ms_"));
     out
 }
 
