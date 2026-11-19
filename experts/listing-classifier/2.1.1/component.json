@@ -1,0 +1,208 @@
+{
+  "id": "listing-classifier",
+  "version": "2.1.1",
+  "kind": "expert",
+  "description": "Classifies Arabic / Darija / French real-estate listing text: property type, status, deed type. Native Rust; retrained 2026-11-18 on the KML cases, Training data.txt and the CRM spreadsheet (2,900 training records). 2.1.1: declares example requests for routing by meaning (manifest-only change).",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/listing-classifier",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "listing.classify",
+      "description": "Classify listing texts. Returns one prediction per input text, in order.",
+      "languages": [
+        "ar",
+        "fr"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "predictions"
+        ],
+        "properties": {
+          "predictions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "property_type",
+                "status",
+                "deed_type",
+                "abstain"
+              ],
+              "properties": {
+                "property_type": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "confidence"
+                  ]
+                },
+                "status": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "confidence"
+                  ]
+                },
+                "deed_type": {
+                  "type": "object",
+                  "required": [
+                    "label",
+                    "confidence"
+                  ]
+                },
+                "abstain": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "model_version": {
+            "type": "string"
+          }
+        }
+      },
+      "routing": {
+        "keywords": [
+          "فيلا",
+          "شقة",
+          "شقق",
+          "أرض",
+          "ارض",
+          "قطعة أرض",
+          "منزل",
+          "دار",
+          "حوش",
+          "محل تجاري",
+          "محل",
+          "كراج",
+          "كركاس",
+          "مزرعة",
+          "جنان",
+          "للبيع",
+          "للكراء",
+          "للإيجار",
+          "للمبادلة",
+          "متر",
+          "م²",
+          "عقد",
+          "دفتر عقاري",
+          "مليون",
+          "مليار",
+          "appartement",
+          "villa",
+          "terrain",
+          "maison",
+          "local commercial",
+          "garage",
+          "à louer",
+          "a louer",
+          "à vendre",
+          "a vendre",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "duplex",
+          "studio",
+          "m2",
+          "apartment",
+          "house",
+          "land",
+          "for sale",
+          "for rent"
+        ],
+        "min_hits": 2,
+        "input_template": {
+          "texts": [
+            "$TEXT"
+          ]
+        },
+        "output_path": "/predictions/0",
+        "examples": [
+          "فيلا للبيع في وهران 300 متر عقد موثق السعر 4 ملايير",
+          "شقة F3 للكراء وسط المدينة الطابق الثاني",
+          "قطعة أرض 500م للبيع دفتر عقاري",
+          "عندي دار نبيعها 120 متر في الحي الجديد",
+          "محل تجاري للكراء 40 متر على الطريق",
+          "كركاس R+1 للبيع 200م شهادة حيازة",
+          "مزرعة 3 هكتار فيها بئر للبيع",
+          "نكري شقة F2 مفروشة بالشهر",
+          "ارض ناحية الطريق الوطني 400م العقد عرفي طالب 600 مليون",
+          "منزل للبيع 2 طوابق 5 غرف وحوش",
+          "Vends villa R+2 400 m² avec jardin, acte notarié",
+          "Appartement F4 à louer, 3ème étage, ascenseur",
+          "Terrain 600 m² à vendre, livret foncier, prix 3 milliards",
+          "Local commercial à louer 60 m² centre-ville",
+          "Maison à vendre 180 m², 4 chambres, garage",
+          "Duplex à vendre quartier calme, 220 m²",
+          "Villa for sale 350 m2, garden and pool, notarized deed",
+          "Two-bedroom apartment for rent near the university",
+          "Plot of land for sale 800 m2 with title deed",
+          "Shop for rent 50 m2 on the main street",
+          "House for sale, 3 floors, 6 rooms, price negotiable",
+          "Farm for sale, 2 hectares, olive trees and a well"
+        ]
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 5,
+    "loaded_mb": 30,
+    "measured": true
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 10000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  }
+}

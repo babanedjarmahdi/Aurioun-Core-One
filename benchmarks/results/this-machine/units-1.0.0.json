@@ -1,0 +1,161 @@
+{
+  "component": "units",
+  "version": "1.0.0",
+  "machine": {
+    "platform": "Windows-10-10.0.26200-SP0",
+    "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+    "cpu_count": 12
+  },
+  "when_utc": "2026-11-18T17:57:27Z",
+  "disk_mb": 0.42,
+  "env_overrides": [],
+  "passed": 19,
+  "failed": 0,
+  "checks": [
+    {
+      "check": "manifest has every required field",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "check": "manifest protocol is 1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "manifest declares capabilities with schemas",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "hello succeeds",
+      "pass": true,
+      "detail": "{'id': 1, 'ok': True, 'result': {'capabilities': ['units.convert'], 'component': 'units', 'protocol': 1, 'version': '1.0.0'}}"
+    },
+    {
+      "check": "hello identity matches manifest",
+      "pass": true,
+      "detail": "{'capabilities': ['units.convert'], 'component': 'units', 'protocol': 1, 'version': '1.0.0'}"
+    },
+    {
+      "check": "hello capabilities match manifest",
+      "pass": true,
+      "detail": "{'capabilities': ['units.convert'], 'component': 'units', 'protocol': 1, 'version': '1.0.0'}"
+    },
+    {
+      "check": "component is not loaded after hello (lazy loading)",
+      "pass": true,
+      "detail": "{'id': 2, 'ok': True, 'result': {'loaded': False, 'rss_mb': 5.0, 'status': 'idle'}}"
+    },
+    {
+      "check": "unknown op -> BAD_REQUEST",
+      "pass": true,
+      "detail": "{'error': {'code': 'BAD_REQUEST', 'message': 'unknown op: nonsense-op', 'retryable': False}, 'id': 4, 'ok': False}"
+    },
+    {
+      "check": "malformed JSON -> BAD_REQUEST, process survives",
+      "pass": true,
+      "detail": "{'error': {'code': 'BAD_REQUEST', 'message': 'invalid JSON: key must be a string at line 1 column 2', 'retryable': False}, 'id': None, 'ok': False}"
+    },
+    {
+      "check": "unknown capability -> UNKNOWN_CAPABILITY",
+      "pass": true,
+      "detail": "{'error': {'code': 'UNKNOWN_CAPABILITY', 'message': 'unknown capability: \"no.such.capability\"', 'retryable': False}, 'id': 6, 'ok': False}"
+    },
+    {
+      "check": "bad input -> INVALID_INPUT",
+      "pass": true,
+      "detail": "{'error': {'code': 'INVALID_INPUT', 'message': 'expected {\"texts\": [string, ...]}', 'retryable': False}, 'id': 7, 'ok': False}"
+    },
+    {
+      "check": "errors did not load the model",
+      "pass": true,
+      "detail": "{'id': 8, 'ok': True, 'result': {'loaded': False, 'rss_mb': 5.1, 'status': 'idle'}}"
+    },
+    {
+      "check": "load succeeds",
+      "pass": true,
+      "detail": "{'id': 9, 'ok': True, 'result': {'load_ms': 0.0, 'loaded': True}}"
+    },
+    {
+      "check": "invoke succeeds",
+      "pass": true,
+      "detail": "None"
+    },
+    {
+      "check": "one output row per input, in order",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "empty batch -> empty result",
+      "pass": true,
+      "detail": "{'id': 11, 'ok': True, 'result': {'conversions': []}}"
+    },
+    {
+      "check": "unload succeeds",
+      "pass": true,
+      "detail": "{'id': 643, 'ok': True, 'result': {'loaded': False}}"
+    },
+    {
+      "check": "invoke after unload reloads transparently",
+      "pass": true,
+      "detail": "None"
+    },
+    {
+      "check": "shutdown answers and exits with code 0",
+      "pass": true,
+      "detail": "0"
+    }
+  ],
+  "bench": {
+    "startup_to_hello_ms": 49.6,
+    "rss_idle_mb": 5.0,
+    "load_ms": 0.2,
+    "first_invoke_batch8_ms": 0.36,
+    "sample_output": [
+      {
+        "answer": "240 m² = 0.024 ha",
+        "from": "m²",
+        "result": 0.024,
+        "to": "ha",
+        "value": 240.0
+      },
+      {
+        "answer": "300 m² = 0.03 ha",
+        "from": "m²",
+        "result": 0.03,
+        "to": "ha",
+        "value": 300.0
+      }
+    ],
+    "batch1": {
+      "iterations": 200,
+      "p50_ms": 0.092,
+      "p95_ms": 0.12,
+      "p99_ms": 0.154,
+      "mean_ms": 0.096,
+      "texts_per_s": 10459.7
+    },
+    "batch8": {
+      "iterations": 200,
+      "p50_ms": 0.124,
+      "p95_ms": 0.152,
+      "p99_ms": 0.179,
+      "mean_ms": 0.127,
+      "texts_per_s": 63008.5
+    },
+    "batch32": {
+      "iterations": 200,
+      "p50_ms": 0.385,
+      "p95_ms": 0.506,
+      "p99_ms": 0.703,
+      "mean_ms": 0.406,
+      "texts_per_s": 78818.8
+    },
+    "rss_loaded_mb": 5.2,
+    "unload_ms": 0.09,
+    "rss_after_unload_mb": 5.4,
+    "reload_plus_invoke_ms": 0.1
+  }
+}

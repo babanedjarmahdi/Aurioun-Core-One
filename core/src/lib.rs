@@ -18,6 +18,7 @@ pub mod orchestrator;
 pub mod osproc;
 pub mod planner;
 pub mod registry;
+pub mod router;
 pub mod schema;
 pub mod supervisor;
 pub mod text;

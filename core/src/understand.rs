@@ -53,6 +53,11 @@ pub struct Understanding {
     pub source: &'static str,
     /// The `text.intent` prediction, when the model was consulted.
     pub model: Option<Value>,
+    /// The closest capabilities by meaning (routing examples), when scored.
+    pub meaning: Option<Value>,
+    /// The decision before routing by meaning (intent, source): used when every capability
+    /// reached by meaning declines the request.
+    pub before_meaning: Option<(Intent, &'static str)>,
 }
 
 const CALC_PREFIXES: &[&str] = &[
@@ -110,10 +115,52 @@ pub fn understand(text_: &str, entries: &[Entry]) -> Understanding {
         Intent::Unknown => "none",
         _ => "rules",
     };
-    Understanding { text: text_.to_string(), normalized, language, intent, source, model: None }
+    Understanding { text: text_.to_string(), normalized, language, intent, source, model: None, meaning: None, before_meaning: None }
 }
 
 impl Understanding {
+    /// Route by meaning: when the request is closest to some capability's examples (see
+    /// `router`), and the model did not settle it as one of the Core's own intents, it goes
+    /// to that capability. This is how a newly installed Expert gets requests without any
+    /// retraining.
+    ///
+    /// The model's own intents (calculate, remember, recall, help, greeting) are kept. Its
+    /// other decisions are kept too, unless the closest capability is one routed by meaning
+    /// only (it declares examples but no keywords): the intent model was trained before such
+    /// capabilities existed and cannot know them, while their examples can.
+    pub fn apply_semantic(&mut self, scored: &[(Route, f64)], entries: &[Entry]) {
+        self.meaning = Some(json!(scored
+            .iter()
+            .take(3)
+            .map(|(r, s)| json!({"component": r.component, "capability": r.capability, "score": (s * 1e4).round() / 1e4}))
+            .collect::<Vec<_>>()));
+        let routes = crate::router::select(scored);
+        if routes.is_empty() {
+            return;
+        }
+        let meaning_only = |r: &Route| {
+            entries.iter().filter(|e| e.id == r.component).filter_map(|e| e.manifest.as_ref()).flat_map(|m| &m.capabilities).any(|c| {
+                c.name == r.capability && c.routing.as_ref().is_some_and(|rt| rt.keywords.is_empty())
+            })
+        };
+        // What keywords decided, or nobody understood, may be routed by meaning. What the
+        // intent model decided (a listing, a property search, out of scope) is overridden only
+        // by a capability the model cannot know: one declared by examples alone. Measured on
+        // the intent test sets: without this, off-topic questions ("كم سعر الدولار في السوق
+        // السوداء؟") reached the listing Experts by meaning.
+        let overridable = match self.intent {
+            Intent::Delegate { .. } | Intent::Unknown | Intent::Search { .. } if self.source == "model" => meaning_only(&routes[0]),
+            Intent::Delegate { .. } | Intent::Unknown => true,
+            _ => false,
+        };
+        if !overridable {
+            return;
+        }
+        self.before_meaning = Some((self.intent.clone(), self.source));
+        self.intent = Intent::Delegate { routes };
+        self.source = "meaning";
+    }
+
     /// Intent type as named in the JSON output ("calculate", "delegate", ...).
     pub fn kind(&self) -> &'static str {
         match self.intent {
@@ -255,7 +302,9 @@ pub fn all_routes(entries: &[Entry]) -> Vec<Route> {
     let mut out = Vec::new();
     for e in entries.iter().filter(|e| e.usable()) {
         let Some(m) = &e.manifest else { continue };
-        for c in m.capabilities.iter().filter(|c| c.routing.is_some()) {
+        // only capabilities routable by keywords: one that declares examples only is reached
+        // by meaning, never by this catch-all
+        for c in m.capabilities.iter().filter(|c| c.routing.as_ref().is_some_and(|r| !r.keywords.is_empty())) {
             out.push(Route { component: e.id.clone(), capability: c.name.clone(), hits: vec![] });
         }
     }
@@ -336,7 +385,7 @@ impl Understanding {
             Intent::Greeting => json!({"type": "greeting"}),
             Intent::Unknown => json!({"type": "unknown"}),
         };
-        json!({"language": self.language, "normalized": self.normalized, "intent": intent, "source": self.source, "model": self.model})
+        json!({"language": self.language, "normalized": self.normalized, "intent": intent, "source": self.source, "model": self.model, "meaning": self.meaning})
     }
 }
 

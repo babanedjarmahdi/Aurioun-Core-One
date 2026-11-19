@@ -1,6 +1,6 @@
 //! text-encoder: ACP v1 server (JSON lines on stdin/stdout), native, no Python.
 //!   text.embed   {"texts": [...]} -> {"embeddings": [[f32; dim], ...], "dim": n}  (L2-normalised)
-//!   text.intent  {"texts": [...]} -> {"predictions": [{"intent", "confidence", "ranked"}]}
+//!   text.intent  {"texts": [...], "with_embedding"?: bool} -> {"predictions": [{"intent", "confidence", "ranked", "embedding"?}]}
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -121,12 +121,20 @@ impl Server {
                         if m.intents.is_none() {
                             return Err(fail("NOT_READY", "this model has no intent head"));
                         }
+                        // {"with_embedding": true} also returns each text's L2-normalised
+                        // embedding, so a caller needing both pays for one encoder pass.
+                        let with_embedding = input.get("with_embedding").and_then(Value::as_bool).unwrap_or(false);
                         let preds: Vec<Value> = texts
                             .iter()
                             .map(|t| {
-                                let p = m.intent_from_embedding(&m.embed(t)).unwrap();
-                                json!({"intent": p.label, "confidence": (p.confidence as f64 * 1e4).round() / 1e4,
-                                       "ranked": p.ranked.iter().take(3).map(|(l, c)| json!({"intent": l, "p": (*c as f64 * 1e4).round() / 1e4})).collect::<Vec<_>>()})
+                                let e = m.embed(t);
+                                let p = m.intent_from_embedding(&e).unwrap();
+                                let mut v = json!({"intent": p.label, "confidence": (p.confidence as f64 * 1e4).round() / 1e4,
+                                       "ranked": p.ranked.iter().take(3).map(|(l, c)| json!({"intent": l, "p": (*c as f64 * 1e4).round() / 1e4})).collect::<Vec<_>>()});
+                                if with_embedding {
+                                    v["embedding"] = json!(e);
+                                }
+                                v
                             })
                             .collect();
                         Ok(json!({"predictions": preds, "model_version": m.model_version}))

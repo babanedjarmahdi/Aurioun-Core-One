@@ -11,10 +11,11 @@ use crate::registry::{self, Entry};
 use crate::schema;
 use crate::supervisor::Supervisor;
 use crate::planner;
+use crate::router;
 use crate::understand::{self, Intent, Route, Understanding};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 pub struct Engine {
@@ -23,6 +24,9 @@ pub struct Engine {
     entries: RwLock<Vec<Entry>>,
     memory: Box<dyn MemoryProvider>,
     started: Instant,
+    /// Routing-by-meaning index of the installed capabilities' examples (built on first
+    /// use, cached in `data/routing-index.json`, rebuilt when components change).
+    semantic: Mutex<Option<Arc<router::Index>>>,
 }
 
 fn ms(t: Instant) -> f64 {
@@ -51,7 +55,7 @@ impl Engine {
     pub fn new(cfg: Config) -> Result<Engine> {
         let entries = registry::scan(&cfg)?;
         let memory = Box::new(FileMemory::new(cfg.data_dir.join("memory.jsonl")));
-        Ok(Engine { supervisor: Supervisor::new(cfg.clone()), cfg, entries: RwLock::new(entries), memory, started: Instant::now() })
+        Ok(Engine { supervisor: Supervisor::new(cfg.clone()), cfg, entries: RwLock::new(entries), memory, started: Instant::now(), semantic: Mutex::new(None) })
     }
 
     /// Re-read the registry from disk (after any administrative change).
@@ -95,11 +99,53 @@ impl Engine {
     fn understand(&self, text: &str, entries: &[Entry]) -> Understanding {
         let mut u = understand::understand(text, entries);
         if u.needs_model() {
-            if let Some(ranked) = self.model_intent(understand::strip_quotes(text)) {
+            if let Some((ranked, embedding)) = self.model_intent(understand::strip_quotes(text)) {
                 u.apply_ranked(&ranked, entries);
+                if let Some(ix) = embedding.and_then(|e| self.semantic_index(entries).map(|ix| ix.score(&e))) {
+                    u.apply_semantic(&ix, entries);
+                }
             }
         }
         u
+    }
+
+    /// The routing-by-meaning index for the installed components, or None without an
+    /// encoder or without capabilities that declare examples.
+    fn semantic_index(&self, entries: &[Entry]) -> Option<Arc<router::Index>> {
+        let caps = router::routable(entries);
+        if caps.is_empty() {
+            return None;
+        }
+        let encoder = registry::providers(entries, "text.embed").first().map(|e| format!("{}@{}", e.id, e.active.clone().unwrap_or_default()))?;
+        let fp = router::fingerprint(&caps, &encoder);
+        let mut slot = self.semantic.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ix) = slot.as_ref().filter(|ix| ix.fingerprint == fp) {
+            return Some(Arc::clone(ix));
+        }
+        let path = self.cfg.data_dir.join("routing-index.json");
+        let cached = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| router::Index::from_json(&v));
+        let ix = match cached.filter(|ix| ix.fingerprint == fp) {
+            Some(ix) => ix,
+            None => {
+                let mut out = Vec::new();
+                for (component, _, capability, examples) in caps {
+                    let mut vectors = Vec::new();
+                    for chunk in examples.chunks(64) {
+                        let r = self.invoke("text.embed", &json!({"texts": chunk}), None).ok()?;
+                        for e in r.pointer("/output/embeddings")?.as_array()? {
+                            vectors.push(e.as_array()?.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect());
+                        }
+                    }
+                    out.push(router::Cap { component, capability, vectors });
+                }
+                let ix = router::Index { fingerprint: fp, caps: out };
+                let _ = std::fs::create_dir_all(&self.cfg.data_dir).and_then(|_| std::fs::write(&path, ix.to_json().to_string()));
+                ix
+            }
+        };
+        let ix = Arc::new(ix);
+        *slot = Some(Arc::clone(&ix));
+        Some(ix)
     }
 
     fn answer(&self, text: &str, u: &Understanding, entries: &[Entry], t0: Instant, t_understand: f64) -> Value {
@@ -121,6 +167,22 @@ impl Engine {
             Intent::Capabilities => ("ok".to_string(), self.capabilities(), Value::Null),
             Intent::Delegate { routes } => {
                 let (s, a, x) = self.delegate(understand::strip_quotes(text), routes, entries);
+                // Reached by meaning, and every Expert declined: answer as decided before
+                // routing by meaning (a capability's examples can be close to a request it
+                // cannot serve; the Expert knows better).
+                let steps = x["steps"].as_array().cloned().unwrap_or_default();
+                let all_declined = !steps.is_empty() && steps.iter().all(|s| s["ok"] == json!(true) && s["answer"]["abstain"] == json!(true));
+                if u.source == "meaning" && all_declined {
+                    if let Some((intent, source)) = u.before_meaning.clone() {
+                        let mut back = u.clone();
+                        back.intent = intent;
+                        back.source = source;
+                        back.before_meaning = None;
+                        let mut out = self.answer(text, &back, entries, t0, t_understand);
+                        out["understanding"]["meaning_declined"] = json!(routes.iter().map(|r| format!("{}:{}", r.component, r.capability)).collect::<Vec<_>>());
+                        return out;
+                    }
+                }
                 (s, a, x)
             }
             Intent::Search { query } => self.search(query, entries),
@@ -395,9 +457,12 @@ impl Engine {
 
     /// `text.intent` prediction, or None when no encoder is installed or it fails (the
     /// Core then keeps its rule and keyword understanding).
-    fn model_intent(&self, text: &str) -> Option<Vec<(String, f64)>> {
-        let r = self.invoke("text.intent", &json!({"texts": [text]}), None).ok()?;
+    /// Ranked intents and the sentence embedding (one encoder pass), or None without an
+    /// encoder.
+    fn model_intent(&self, text: &str) -> Option<(Vec<(String, f64)>, Option<Vec<f32>>)> {
+        let r = self.invoke("text.intent", &json!({"texts": [text], "with_embedding": true}), None).ok()?;
         let p = r.pointer("/output/predictions/0")?;
+        let embedding = p["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect::<Vec<f32>>()).filter(|v| !v.is_empty());
         let mut ranked: Vec<(String, f64)> = p["ranked"]
             .as_array()
             .into_iter()
@@ -407,7 +472,7 @@ impl Engine {
         if ranked.is_empty() {
             ranked.push((p["intent"].as_str()?.to_string(), p["confidence"].as_f64()?));
         }
-        Some(ranked)
+        Some((ranked, embedding))
     }
 
     /// Sentence embedding for semantic memory, or None without an encoder.

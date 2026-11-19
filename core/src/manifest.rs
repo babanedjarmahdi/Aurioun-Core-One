@@ -69,7 +69,13 @@ pub struct Capability {
 #[serde(deny_unknown_fields)]
 pub struct Routing {
     /// Normalised phrases that indicate this capability (matched on word boundaries).
+    #[serde(default)]
     pub keywords: Vec<String>,
+    /// Example requests (any language) that this capability answers. With a text encoder
+    /// installed, the Core routes requests to the capability whose examples are closest in
+    /// meaning, so a new capability needs no retraining of the Core.
+    #[serde(default)]
+    pub examples: Vec<String>,
     #[serde(default = "one_usize")]
     pub min_hits: usize,
     /// Input to send; the string "$TEXT" anywhere inside is replaced by the request text.
@@ -194,8 +200,8 @@ pub fn structural_problems(m: &Manifest) -> Vec<String> {
             p.push(format!("capability '{}' needs object input/output schemas", c.name));
         }
         if let Some(r) = &c.routing {
-            if r.keywords.is_empty() || r.min_hits == 0 {
-                p.push(format!("capability '{}': routing needs keywords and min_hits >= 1", c.name));
+            if (r.keywords.is_empty() && r.examples.is_empty()) || r.min_hits == 0 {
+                p.push(format!("capability '{}': routing needs keywords or examples, and min_hits >= 1", c.name));
             }
             if !r.output_path.is_empty() && !r.output_path.starts_with('/') {
                 p.push(format!("capability '{}': output_path must be a JSON pointer", c.name));
