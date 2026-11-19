@@ -1,0 +1,13 @@
+[package]
+name = "llm-local-native"
+description = "llm-local: ACP language-model component. Runs the model chosen by the Core (models/active.json) in a bundled llama.cpp server and offers text.generate"
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "llm-local"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }

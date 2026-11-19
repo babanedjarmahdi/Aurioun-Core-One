@@ -1,0 +1,113 @@
+//! real-estate: domain knowledge that does not belong in the Core or in a generic tool.
+//!
+//! - listing.price    Algerian asking prices, including the agency's unitless shorthand
+//!                    (price.rs); routed like a listing Expert, reconciled with them
+//! - property.search  someone looking for a property: what they want (listing Experts,
+//!                    through the Core) and the related notes in memory (core.recall)
+//! - listing.read     the local language model with the agency LoRA reads the listing
+//!                    (text.generate, then json.validate); a third reader next to the rules
+//!                    and the classifier. Only fields written the same way as the other
+//!                    readers are put to the vote (type, price, price per m², phone); deed,
+//!                    status, location and area go under "detail" (different label sets in
+//!                    the training data; area is weak, 0.37 on validation).
+
+mod price;
+
+/// Exactly the prompt the adapter was trained with (training/build_lora_data.py).
+const FIELDS: [&str; 8] = ["property_type", "status", "deed_type", "location", "area_m2", "price_in_million", "price_per_meter", "phone"];
+fn listing_prompt(text: &str) -> String {
+    format!("Extract the real-estate listing fields as JSON with exactly these keys: {}. price_in_million is the total in million centimes (1 مليار = 1000), price_per_meter is the price per m² as written. Use null for anything the text does not say.
+
+Listing:
+{}", FIELDS.join(", "), text.trim())
+}
+const ADAPTER: &str = "terraflow-agency";
+
+fn adapter_installed() -> bool {
+    std::env::var("AURIOUN_MODEL_STATE").ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["adapters"].as_array().is_some_and(|a| a.iter().any(|x| x["id"] == ADAPTER)))
+}
+
+/// One listing read by the model; no fields (and no abstention) when the model is absent.
+fn model_read(text: &str, core: &mut Core) -> Value {
+    let empty = |why: String| json!({"detail": {"label": null, "note": why}});
+    if !adapter_installed() {
+        return empty("the agency adapter is not installed on the active model".into());
+    }
+    let gen = core.call("text.generate", json!({"prompt": listing_prompt(text), "max_tokens": 200, "temperature": 0.0, "adapter": ADAPTER}));
+    let Ok(g) = gen else { return empty(format!("language model: {}", gen.err().map(|e| e.message).unwrap_or_default())) };
+    let schema = json!({"type": "object", "required": FIELDS});
+    let checked = core.call("json.validate", json!({"text": g["text"], "schema": schema}));
+    let Ok(c) = checked else { return empty("json.validate unavailable".into()) };
+    if c["valid"] != true {
+        return empty(format!("model output is not valid: {}", c["errors"]));
+    }
+    let v = &c["value"];
+    let num = |k: &str| v[k].as_f64().map(|x| json!(x)).unwrap_or(Value::Null);
+    json!({
+        "property_type": v["property_type"].as_str().map(|t| json!({"label": t, "confidence": 0.7})).unwrap_or(Value::Null),
+        "price_in_million": num("price_in_million"),
+        "price_per_meter": num("price_per_meter"),
+        "phone": v["phone"].as_str().map(|p| json!(p.chars().filter(|c| c.is_ascii_digit()).collect::<String>())).unwrap_or(Value::Null),
+        "confidence": 0.7,
+        "detail": {"label": null, "deed_type": v["deed_type"], "status": v["status"], "location": v["location"], "area_m2": v["area_m2"],
+                   "model": g["model"], "tokens_per_s": g["tokens_per_s"], "repairs": c["repairs"]}
+    })
+}
+
+use acp::{str_field, Component, Core, Result};
+use serde_json::{json, Value};
+
+struct RealEstate;
+
+impl Component for RealEstate {
+    fn id(&self) -> &str {
+        "real-estate"
+    }
+    fn capabilities(&self) -> Vec<&'static str> {
+        vec!["listing.price", "property.search", "listing.read"]
+    }
+    fn invoke(&mut self, cap: &str, input: &Value, core: &mut Core) -> Result {
+        match cap {
+            "listing.price" => {
+                let kind = input["property_type"].as_str();
+                let texts = input["texts"].as_array().ok_or_else(|| acp::Error { code: "INVALID_INPUT", message: "'texts' must be an array".into() })?;
+                let prices: Vec<Value> = texts
+                    .iter()
+                    .map(|t| match price::parse(t.as_str().unwrap_or(""), kind) {
+                        // Top level: only the price fields and a confidence (reconciled by the
+                        // Core with the other listing Experts); the rest under "detail", which
+                        // reconciliation ignores. No price written: no fields, no abstention.
+                        Some(p) => json!({"price_in_million": p.price_in_million, "price_per_meter": p.price_per_meter, "confidence": p.confidence,
+                                          "detail": {"label": null, "note": p.note, "reading": p.reading, "plausible": p.plausible, "price_per_meter_da": p.price_per_meter_da}}),
+                        None => json!({"price_in_million": null, "price_per_meter": null, "detail": {"label": null, "note": "no price found"}}),
+                    })
+                    .collect();
+                Ok(json!({"prices": prices}))
+            }
+            "listing.read" => {
+                let texts = input["texts"].as_array().ok_or_else(|| acp::Error { code: "INVALID_INPUT", message: "'texts' must be an array".into() })?;
+                let readings: Vec<Value> = texts.iter().map(|t| model_read(t.as_str().unwrap_or(""), core)).collect();
+                Ok(json!({"readings": readings}))
+            }
+            _ => {
+                let text = str_field(input, "text")?;
+                let wanted = core.call("listing.extract", json!({"texts": [text]})).ok().and_then(|v| v["extractions"].get(0).cloned());
+                let price = price::parse(text, None).map(|p| p.to_json());
+                let notes = core.call("core.recall", json!({"query": text})).ok().and_then(|v| v["memories"].as_array().cloned()).unwrap_or_default();
+                let mut looking_for = wanted.unwrap_or(Value::Null);
+                if let (Some(o), Some(p)) = (looking_for.as_object_mut(), &price) {
+                    o.insert("budget".into(), p.clone());
+                }
+                let nothing = looking_for.is_null() && notes.is_empty();
+                Ok(json!({"status": if nothing { "abstained" } else { "ok" },
+                          "reason": if nothing { json!("no listing Expert answered and nothing in memory matches") } else { Value::Null },
+                          "looking_for": looking_for, "matching_notes": notes}))
+            }
+        }
+    }
+}
+
+fn main() {
+    acp::serve(RealEstate)
+}

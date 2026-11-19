@@ -11,18 +11,26 @@ use crate::registry::{self, Entry};
 use crate::schema;
 use crate::supervisor::Supervisor;
 use crate::planner;
+use crate::router;
 use crate::understand::{self, Intent, Route, Understanding};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 pub struct Engine {
     pub cfg: Config,
     pub supervisor: Arc<Supervisor>,
-    entries: RwLock<Vec<Entry>>,
+    entries: Arc<RwLock<Vec<Entry>>>,
+    /// The last 500 events emitted by components.
+    recent_events: crate::runtime::Recent,
+    /// Taken by `attach`, which starts the event bus.
+    event_rx: Mutex<Option<std::sync::mpsc::Receiver<Value>>>,
     memory: Box<dyn MemoryProvider>,
     started: Instant,
+    /// Routing-by-meaning index of the installed capabilities' examples (built on first
+    /// use, cached in `data/routing-index.json`, rebuilt when components change).
+    semantic: Mutex<Option<Arc<router::Index>>>,
 }
 
 fn ms(t: Instant) -> f64 {
@@ -41,9 +49,9 @@ fn fill_template(t: &Value, text: &str) -> Value {
 
 fn greeting(language: &str) -> &'static str {
     match language {
-        "ar" | "mixed" => "مرحبا! كيفاش نقدر نعاونك؟ نقدر نحلل إعلان عقار، نحسب، ولا نسجل ونفكرك بالملاحظات.",
-        "fr" => "Bonjour ! Je peux analyser une annonce immobilière, faire un calcul, ou noter et retrouver vos notes.",
-        _ => "Hello! I can analyse a property listing, do a calculation, or save and recall your notes.",
+        "ar" | "mixed" => "مرحبا! كيفاش نقدر نعاونك؟ اكتب help باش تشوف واش نقدر ندير.",
+        "fr" => "Bonjour ! Comment puis-je vous aider ? Tapez help pour voir ce que je sais faire.",
+        _ => "Hello! How can I help? Type help to see what I can do.",
     }
 }
 
@@ -51,7 +59,14 @@ impl Engine {
     pub fn new(cfg: Config) -> Result<Engine> {
         let entries = registry::scan(&cfg)?;
         let memory = Box::new(FileMemory::new(cfg.data_dir.join("memory.jsonl")));
-        Ok(Engine { supervisor: Supervisor::new(cfg.clone()), cfg, entries: RwLock::new(entries), memory, started: Instant::now() })
+        // Point `models/active.json` at the configured model when it is downloaded. Cheap
+        // (no hashing, no network); a missing catalog only means no language model.
+        let _ = crate::models::sync(&cfg);
+        let entries = Arc::new(RwLock::new(entries));
+        let supervisor = Supervisor::new(cfg.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        supervisor.set_event_sink(tx);
+        Ok(Engine { supervisor, cfg, entries, recent_events: Arc::default(), event_rx: Mutex::new(Some(rx)), memory, started: Instant::now(), semantic: Mutex::new(None) })
     }
 
     /// Re-read the registry from disk (after any administrative change).
@@ -81,7 +96,9 @@ impl Engine {
     /// that asks for several things is split into dependent steps (see `planner.rs`).
     pub fn ask(&self, text: &str) -> Value {
         let t0 = Instant::now();
-        let clauses = planner::split(understand::strip_quotes(text));
+        // A request an Expert takes whole (exclusive routing) is never split by the planner.
+        let whole = understand::exclusive_route(&crate::text::normalize(understand::strip_quotes(text)), &self.entries()).is_some();
+        let clauses = if whole { vec![text.to_string()] } else { planner::split(understand::strip_quotes(text)) };
         if clauses.len() < 2 {
             let entries = self.entries();
             let u = self.understand(text, &entries);
@@ -95,11 +112,53 @@ impl Engine {
     fn understand(&self, text: &str, entries: &[Entry]) -> Understanding {
         let mut u = understand::understand(text, entries);
         if u.needs_model() {
-            if let Some(ranked) = self.model_intent(understand::strip_quotes(text)) {
+            if let Some((ranked, embedding)) = self.model_intent(understand::strip_quotes(text)) {
                 u.apply_ranked(&ranked, entries);
+                if let Some(ix) = embedding.and_then(|e| self.semantic_index(entries).map(|ix| ix.score(&e))) {
+                    u.apply_semantic(&ix, entries);
+                }
             }
         }
         u
+    }
+
+    /// The routing-by-meaning index for the installed components, or None without an
+    /// encoder or without capabilities that declare examples.
+    fn semantic_index(&self, entries: &[Entry]) -> Option<Arc<router::Index>> {
+        let caps = router::routable(entries);
+        if caps.is_empty() {
+            return None;
+        }
+        let encoder = registry::providers(entries, "text.embed").first().map(|e| format!("{}@{}", e.id, e.active.clone().unwrap_or_default()))?;
+        let fp = router::fingerprint(&caps, &encoder);
+        let mut slot = self.semantic.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ix) = slot.as_ref().filter(|ix| ix.fingerprint == fp) {
+            return Some(Arc::clone(ix));
+        }
+        let path = self.cfg.data_dir.join("routing-index.json");
+        let cached = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| router::Index::from_json(&v));
+        let ix = match cached.filter(|ix| ix.fingerprint == fp) {
+            Some(ix) => ix,
+            None => {
+                let mut out = Vec::new();
+                for (component, _, capability, examples) in caps {
+                    let mut vectors = Vec::new();
+                    for chunk in examples.chunks(64) {
+                        let r = self.invoke("text.embed", &json!({"texts": chunk}), None).ok()?;
+                        for e in r.pointer("/output/embeddings")?.as_array()? {
+                            vectors.push(e.as_array()?.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect());
+                        }
+                    }
+                    out.push(router::Cap { component, capability, vectors });
+                }
+                let ix = router::Index { fingerprint: fp, caps: out };
+                let _ = std::fs::create_dir_all(&self.cfg.data_dir).and_then(|_| std::fs::write(&path, ix.to_json().to_string()));
+                ix
+            }
+        };
+        let ix = Arc::new(ix);
+        *slot = Some(Arc::clone(&ix));
+        Some(ix)
     }
 
     fn answer(&self, text: &str, u: &Understanding, entries: &[Entry], t0: Instant, t_understand: f64) -> Value {
@@ -123,13 +182,13 @@ impl Engine {
                 let (s, a, x) = self.delegate(understand::strip_quotes(text), routes, entries);
                 (s, a, x)
             }
-            Intent::Search { query } => self.search(query, entries),
+            Intent::Handoff { route } => self.handoff(understand::strip_quotes(text), route, entries),
             Intent::Greeting => ("ok".to_string(), json!({"greeting": greeting(u.language)}), Value::Null),
-            Intent::Unknown => (
-                "abstained".to_string(),
-                Value::Null,
-                json!({"reason": if u.source == "model" { "this request is outside what Aurioun Core One handles" } else { "no built-in skill or installed Expert matches this request" }}),
-            ),
+            Intent::Instruct => self.generate_fallback(text, u.language, "this is a task for the language model"),
+            Intent::Unknown => {
+                let reason = if u.source == "model" { "this request is outside what Aurioun Core One handles" } else { "no built-in skill or installed Expert matches this request" };
+                self.generate_fallback(text, u.language, reason)
+            }
         };
         out["status"] = json!(status);
         out["answer"] = answer;
@@ -151,7 +210,8 @@ impl Engine {
             hs.into_iter().map(|h| h.join().expect("understanding thread")).collect()
         });
         let kinds: Vec<&str> = us.iter().map(Understanding::kind).collect();
-        let steps = planner::build(clauses, &kinds);
+        let vocab = planner::Vocab::from_entries(&entries);
+        let steps = planner::build(clauses, &kinds, &vocab);
         let t_plan = ms(t0);
 
         let mut results: Vec<Value> = vec![Value::Null; steps.len()];
@@ -247,24 +307,31 @@ impl Engine {
                     Err(e) => finish(out, json!({"type": "remember", "text": note}), "error", Value::Null, Some(e.message)),
                 }
             }
-            planner::StepKind::PricePerM2 => match (field("price_in_million"), field("area_m2")) {
-                (Some(p), Some(a)) => {
-                    let expression = format!("{p} / {a}");
-                    match logic::evaluate(&expression) {
-                        Ok(v) => finish(out, json!({"type": "calculate", "expression": expression}), "ok",
-                                        json!({"expression": expression, "result": v.to_json(), "unit": "million per m²",
-                                               // 1 million (مليون) = 10,000 DA
-                                               "dzd_per_m2": logic::evaluate(&format!("{p} * 10000 / {a}")).ok().map(|v| v.to_json()),
-                                               "inputs": {"price_in_million": fields["price_in_million"], "area_m2": fields["area_m2"]}}), None),
-                        Err(e) => finish(out, json!({"type": "calculate", "expression": expression}), "error", Value::Null, Some(e.message)),
+            planner::StepKind::Derived(d) => {
+                let vocab = planner::Vocab::from_entries(entries);
+                let Some(def) = vocab.derived.get(d) else {
+                    return finish(out, json!({"type": "calculate"}), "error", Value::Null, Some("the Expert that declared this calculation is gone".into()));
+                };
+                // Replace each field name of the expression by the earlier result's value.
+                let mut expression = def.expression.clone();
+                let mut inputs = serde_json::Map::new();
+                let names: Vec<String> = def.expression.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| w.chars().next().is_some_and(|c| c.is_alphabetic())).map(String::from).collect();
+                for name in names {
+                    match field(&name) {
+                        Some(v) => {
+                            inputs.insert(name.clone(), fields[&name].clone());
+                            expression = expression.replace(&name, &v);
+                        }
+                        None => return finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some(format!("step s{} found no {name}", dep + 1))),
                     }
                 }
-                (p, _) => {
-                    let missing = if p.is_none() { "price" } else { "area" };
-                    finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some(format!("step s{} found no {missing}", dep + 1)))
+                match logic::evaluate(&expression) {
+                    Ok(v) => finish(out, json!({"type": "calculate", "expression": expression, "derived": def.name}), "ok",
+                                    json!({"expression": expression, "result": v.to_json(), "unit": def.unit, "inputs": inputs}), None),
+                    Err(e) => finish(out, json!({"type": "calculate", "expression": expression}), "error", Value::Null, Some(e.message)),
                 }
-            },
-            planner::StepKind::CalculateFrom => match planner::substitute(&st.text, |f| field(f)) {
+            }
+            planner::StepKind::CalculateFrom => match planner::substitute(&st.text, &planner::Vocab::from_entries(entries), |f| field(f)) {
                 Some(Ok(filled)) => match logic::find_expression(&filled) {
                     Some((expression, _)) => match logic::evaluate(&expression) {
                         Ok(v) => finish(out, json!({"type": "calculate", "expression": expression}), "ok", json!({"expression": expression, "result": v.to_json()}), None),
@@ -291,7 +358,15 @@ impl Engine {
         let answers: Vec<orchestrator::Answer> = results
             .iter()
             .filter(|r| r["ok"] == json!(true))
-            .map(|r| orchestrator::flatten(r["component"].as_str().unwrap_or("?"), &r["answer"], self.cfg.min_confidence))
+            .map(|r| {
+                let (comp, cap) = (r["component"].as_str().unwrap_or("?"), r["capability"].as_str().unwrap_or(""));
+                let fallback = entries.iter().find(|e| e.id == comp).and_then(|e| e.manifest.as_ref())
+                    .and_then(|m| m.capabilities.iter().find(|c| c.name == cap)).and_then(|c| c.routing.as_ref()).is_some_and(|r| r.fallback);
+                let source = if fallback { format!("{comp} (fallback)") } else { comp.to_string() };
+                let mut a = orchestrator::flatten(&source, &r["answer"], self.cfg.min_confidence);
+                a.fallback = fallback;
+                a
+            })
             .collect();
         let (mut status, merged, report) = orchestrator::reconcile(&answers);
         let failed = results.iter().filter(|r| r["ok"] != json!(true)).count();
@@ -348,26 +423,109 @@ impl Engine {
 
     /// Call one capability directly with structured input (input and output are validated).
     pub fn invoke(&self, capability: &str, input: &Value, component: Option<&str>) -> Result<Value> {
+        self.dispatch(capability, input, None, component, 0)
+    }
+
+    /// Connect components to the Core: their calls (ACP `call`) and events go through this
+    /// Engine. Call once, right after wrapping the Engine in an Arc.
+    pub fn attach(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        let dispatch: Arc<crate::runtime::Dispatch> = Arc::new(move |cap: &str, input: &Value, from: Option<&str>, provider: Option<&str>, depth: u32| {
+            let Some(e) = me.upgrade() else { return err(ErrorCode::Unavailable, "the Core is shutting down") };
+            e.dispatch(cap, input, from, provider, depth)
+        });
+        self.supervisor.set_call_hook(crate::runtime::call_hook(Arc::clone(&dispatch)));
+        if let Some(rx) = self.event_rx.lock().unwrap().take() {
+            crate::runtime::start_event_bus(self.cfg.clone(), dispatch, rx, Arc::clone(&self.recent_events));
+        }
+    }
+
+    /// Run a capability for a user (`from` None) or a component: `core.*` here, everything
+    /// else through the shared runtime path (schemas, approvals, audit).
+    pub fn dispatch(&self, capability: &str, input: &Value, from: Option<&str>, provider: Option<&str>, depth: u32) -> Result<Value> {
+        if let Some(name) = capability.strip_prefix("core.") {
+            let out = self.core_capability(name, input, from)?;
+            return Ok(json!({"component": "core", "version": crate::CORE_VERSION, "cold_start": false, "latency_ms": 0.0, "output": out}));
+        }
         let entries = self.entries();
-        let mut providers = registry::providers(&entries, capability);
-        if let Some(c) = component {
-            providers.retain(|e| e.id == c);
-        }
-        let Some(entry) = providers.first() else {
-            return err(ErrorCode::UnknownCapability, format!("no usable component offers '{capability}'"));
+        crate::runtime::run(&self.cfg, &self.supervisor, &entries, capability, input,
+                            &crate::runtime::Caller { component: from, provider, depth, approved: false })
+    }
+
+    fn core_capability(&self, name: &str, input: &Value, from: Option<&str>) -> Result<Value> {
+        let s = |k: &str| input.get(k).and_then(Value::as_str).ok_or_else(|| CoreError::new(ErrorCode::InvalidInput, format!("'{k}' is required")));
+        let approver = |from: Option<&str>| -> Result<()> {
+            match from {
+                None => Ok(()),
+                Some(c) if self.cfg.permissions.approvers.iter().any(|a| a == c) => Ok(()),
+                Some(c) => err(ErrorCode::InvalidInput, format!("'{c}' is not in permissions.approvers")),
+            }
         };
-        let cap = entry.manifest.as_ref().unwrap().capabilities.iter().find(|c| c.name == capability).unwrap();
-        let errors = schema::validate(&cap.input_schema, input);
-        if !errors.is_empty() {
-            return err(ErrorCode::InvalidInput, errors.join("; "));
+        match name {
+            "ask" => Ok(self.ask(s("text")?)),
+            "status" => Ok(self.status()),
+            "approvals" => Ok(self.approvals()),
+            "approve" => {
+                approver(from)?;
+                self.approve(s("id")?)
+            }
+            "reject" => {
+                approver(from)?;
+                self.reject(s("id")?)
+            }
+            "events" => Ok(self.events(input.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize)),
+            "remember" => self.remember(s("text")?),
+            "recall" => self.recall(s("query")?, 5),
+            // Every capability a component may call, with schemas: what an agent offers its model.
+            "capabilities" => {
+                let mut caps = Vec::new();
+                for e in self.entries().iter().filter(|e| e.usable() && Some(e.id.as_str()) != from) {
+                    let m = e.manifest.as_ref().unwrap();
+                    for c in &m.capabilities {
+                        caps.push(json!({"capability": c.name, "component": e.id, "kind": m.kind, "description": c.description, "input_schema": c.input_schema}));
+                    }
+                }
+                caps.push(json!({"capability": "core.ask", "component": "core", "kind": "core", "description": "Understand and answer a free-text request with the Experts (listings, calculations, memory...).", "input_schema": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}}));
+                caps.push(json!({"capability": "core.remember", "component": "core", "kind": "core", "description": "Save a note to memory.", "input_schema": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}}));
+                caps.push(json!({"capability": "core.recall", "component": "core", "kind": "core", "description": "Search the notes in memory.", "input_schema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}}}}));
+                Ok(json!({"capabilities": caps}))
+            }
+            other => err(ErrorCode::UnknownCapability, format!("no core capability '{other}'")),
         }
-        let (out, info) = self.supervisor.invoke(entry, capability, input, None)?;
-        let errors = schema::validate(&cap.output_schema, &out);
-        if !errors.is_empty() {
-            return err(ErrorCode::Internal, format!("output violates schema: {}", errors.join("; ")));
+    }
+
+    // ---- approvals and events -------------------------------------------------------------
+
+    pub fn approvals(&self) -> Value {
+        json!({"pending": crate::permissions::list_pending(&self.cfg), "policy": self.cfg.permissions.approval})
+    }
+
+    /// Run a pending action as approved.
+    pub fn approve(&self, id: &str) -> Result<Value> {
+        let rec = crate::permissions::take_pending(&self.cfg, id, "approved")?;
+        let entries = self.entries();
+        let r = crate::runtime::run(&self.cfg, &self.supervisor, &entries, rec["capability"].as_str().unwrap_or(""), &rec["input"],
+                                    &crate::runtime::Caller { component: None, provider: rec["component"].as_str(), depth: 0, approved: true })?;
+        Ok(json!({"approved": id, "result": r}))
+    }
+
+    pub fn reject(&self, id: &str) -> Result<Value> {
+        crate::permissions::take_pending(&self.cfg, id, "rejected").map(|_| json!({"rejected": id}))
+    }
+
+    pub fn events(&self, limit: usize) -> Value {
+        let r = self.recent_events.lock().unwrap();
+        json!({"events": r.iter().rev().take(limit).cloned().collect::<Vec<_>>(), "rules": self.cfg.events.rules.len()})
+    }
+
+    /// Start every usable persistent component (event sources). Returns what started.
+    pub fn start_persistent(&self) -> Value {
+        let mut out = Vec::new();
+        for e in self.entries().iter().filter(|e| e.usable() && e.manifest.as_ref().is_some_and(|m| m.persistent)) {
+            let r = self.supervisor.preload(e);
+            out.push(json!({"component": e.id, "ok": r.is_ok(), "error": r.err().map(|x| x.to_string())}));
         }
-        Ok(json!({"component": info.component, "version": info.version, "cold_start": info.cold_start,
-                  "latency_ms": (info.latency_ms * 1000.0).round() / 1000.0, "output": out}))
+        json!(out)
     }
 
     pub fn capabilities(&self) -> Value {
@@ -395,9 +553,12 @@ impl Engine {
 
     /// `text.intent` prediction, or None when no encoder is installed or it fails (the
     /// Core then keeps its rule and keyword understanding).
-    fn model_intent(&self, text: &str) -> Option<Vec<(String, f64)>> {
-        let r = self.invoke("text.intent", &json!({"texts": [text]}), None).ok()?;
+    /// Ranked intents and the sentence embedding (one encoder pass), or None without an
+    /// encoder.
+    fn model_intent(&self, text: &str) -> Option<(Vec<(String, f64)>, Option<Vec<f32>>)> {
+        let r = self.invoke("text.intent", &json!({"texts": [text], "with_embedding": true}), None).ok()?;
         let p = r.pointer("/output/predictions/0")?;
+        let embedding = p["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect::<Vec<f32>>()).filter(|v| !v.is_empty());
         let mut ranked: Vec<(String, f64)> = p["ranked"]
             .as_array()
             .into_iter()
@@ -407,7 +568,7 @@ impl Engine {
         if ranked.is_empty() {
             ranked.push((p["intent"].as_str()?.to_string(), p["confidence"].as_f64()?));
         }
-        Some(ranked)
+        Some((ranked, embedding))
     }
 
     /// Sentence embedding for semantic memory, or None without an encoder.
@@ -427,22 +588,30 @@ impl Engine {
         self.memory.search(query, k, vec.as_deref())
     }
 
-    /// A property search: read what the person wants with the listing Experts, and look
-    /// for related notes (matching by meaning, across languages) in memory.
-    fn search(&self, query: &str, entries: &[Entry]) -> (String, Value, Value) {
-        let routes = understand::all_routes(entries);
-        let (status, criteria, extra) = if routes.is_empty() {
-            ("ok".to_string(), Value::Null, json!({}))
-        } else {
-            self.delegate(query, &routes, entries)
-        };
-        let notes = self.search_memory(query, 5).unwrap_or_default();
-        let status = if criteria.is_null() && notes.is_empty() { "abstained".to_string() } else { status };
-        let mut extra = extra;
-        if status == "abstained" {
-            extra["reason"] = json!("no listing Expert is installed and nothing in memory matches");
+    /// An Expert takes the whole request; its output is the answer (status, reason and
+    /// notes lifted to the top level, like the Core's own answers).
+    fn handoff(&self, text: &str, route: &Route, entries: &[Entry]) -> (String, Value, Value) {
+        let template = entries.iter().find(|e| e.id == route.component).and_then(|e| e.manifest.as_ref())
+            .and_then(|m| m.capabilities.iter().find(|c| c.name == route.capability)).and_then(|c| c.routing.as_ref()).map(|r| r.input_template.clone())
+            .unwrap_or(json!({"text": "$TEXT"}));
+        match self.invoke(&route.capability, &fill_template(&template, text), Some(&route.component)) {
+            Ok(r) => {
+                let mut out = r["output"].clone();
+                let status = out["status"].as_str().unwrap_or("ok").to_string();
+                let mut extra = json!({"source": format!("{}@{}", r["component"].as_str().unwrap_or("?"), r["version"].as_str().unwrap_or("?"))});
+                if let Some(o) = out.as_object_mut() {
+                    for k in ["status", "reason", "notes", "checked_by", "language_model"] {
+                        if let Some(v) = o.remove(k).filter(|v| !v.is_null()) {
+                            if k != "status" {
+                                extra[k] = v;
+                            }
+                        }
+                    }
+                }
+                (status, out, extra)
+            }
+            Err(e) => ("error".to_string(), Value::Null, json!({"error": e.to_json()})),
         }
-        (status, json!({"looking_for": criteria, "matching_notes": notes}), extra)
     }
 
     // ---- administration ---------------------------------------------------------------
@@ -545,6 +714,84 @@ impl Engine {
 
     pub fn config_json(&self) -> Value {
         serde_json::to_value(&self.cfg).unwrap_or(Value::Null)
+    }
+
+    /// Nothing understood the request: ask the local language model, if one is installed
+    /// and `language_model.fallback` is on. Its answer is marked unverified (no Expert
+    /// checked it). Without a model the request is abstained, as before.
+    fn generate_fallback(&self, text: &str, language: &str, reason: &str) -> (String, Value, Value) {
+        let lm = &self.cfg.language_model;
+        let abstain = |extra: Option<String>| {
+            let mut x = json!({"reason": reason});
+            if let Some(e) = extra {
+                x["language_model"] = json!(e);
+            }
+            ("abstained".to_string(), Value::Null, x)
+        };
+        if !lm.fallback || lm.model.eq_ignore_ascii_case("none") {
+            return abstain(None);
+        }
+        if registry::providers(&self.entries(), "text.generate").is_empty() {
+            return abstain(None);
+        }
+        let lang = match language {
+            "ar" | "mixed" => "Arabic (Algerian Darija is fine)",
+            "fr" => "French",
+            _ => "the user's language",
+        };
+        let system = format!(
+            "You are the language model inside Aurioun Core One, a local assistant. \
+             Answer briefly and plainly in {lang}. If you do not know, say so; never invent facts, figures or laws."
+        );
+        let input = json!({"messages": [{"role": "system", "content": system}, {"role": "user", "content": understand::strip_quotes(text)}],
+                           "max_tokens": 384, "temperature": 0.3});
+        match self.invoke("text.generate", &input, None) {
+            Ok(r) => {
+                let out = &r["output"];
+                (
+                    "ok".to_string(),
+                    json!({"generated": out["text"], "model": out["model"], "tokens_per_s": out["tokens_per_s"]}),
+                    json!({"verified": false, "source": format!("{}@{}", r["component"].as_str().unwrap_or("?"), r["version"].as_str().unwrap_or("?")),
+                           "note": "generated by the local language model; no Expert checked this answer"}),
+                )
+            }
+            Err(e) => abstain(Some(format!("{}: {}", e.code.as_str(), e.message))),
+        }
+    }
+
+    // ---- language models ----------------------------------------------------------------
+
+    /// Catalog, machine, recommendation, configured choice and active model.
+    pub fn models(&self) -> Result<Value> {
+        crate::models::overview(&self.cfg)
+    }
+
+    /// Download and verify a model (`auto` = the recommended one) and its runtime.
+    pub fn models_pull(&self, id: &str, log: &mut dyn FnMut(&str)) -> Result<Value> {
+        let r = crate::models::pull(&self.cfg, id, log)?;
+        self.restart_language_models();
+        Ok(r)
+    }
+
+    /// Choose the model (`auto`, `none` or a catalog id) in the configuration file.
+    pub fn models_use(&self, id: &str) -> Result<Value> {
+        let r = crate::models::set_configured(&self.cfg, id)?;
+        self.restart_language_models();
+        Ok(r)
+    }
+
+    pub fn models_remove(&self, id: &str) -> Result<Value> {
+        crate::models::remove(&self.cfg, id)
+    }
+
+    /// A running language-model component holds the previous model: stop it so the next
+    /// call loads the new `active.json`.
+    fn restart_language_models(&self) {
+        for e in self.entries() {
+            if e.manifest.as_ref().is_some_and(|m| m.kind == "language-model") {
+                self.supervisor.stop(&e.id);
+            }
+        }
     }
 
     pub fn shutdown(&self) {

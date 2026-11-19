@@ -1,0 +1,150 @@
+{
+  "id": "tools",
+  "version": "1.0.0",
+  "kind": "tool",
+  "description": "Deterministic tools: spoken dates in Darija, Arabic, French and English; tables (CSV, JSON, XLSX) from the folders granted for reading; JSON schema validation with repair of model output. Native Rust, no model, no network.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/tools",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "datetime.resolve",
+      "description": "Calendar date (and time) of a spoken date: غدوة، الخميس الجاي، dans 3 jours, next friday, 05/12/2026. Optional 'now' (ISO date).",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          },
+          "now": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "dates"
+        ],
+        "properties": {
+          "dates": {
+            "type": "array"
+          }
+        }
+      }
+    },
+    {
+      "name": "table.read",
+      "description": "Rows of a CSV, TSV, JSON, JSONL or XLSX file inside the folders granted for reading.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sheet": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "columns",
+          "rows",
+          "total_rows"
+        ]
+      }
+    },
+    {
+      "name": "json.validate",
+      "description": "Check JSON against a schema subset; from text (model output) it first recovers the JSON.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "value": {},
+          "schema": {
+            "type": "object"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "valid",
+          "errors"
+        ]
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 8,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 10000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [
+    "fs.read"
+  ],
+  "persistent": false
+}

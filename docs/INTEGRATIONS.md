@@ -98,7 +98,13 @@ To undo the registration:
 hermes mcp remove aurioun
 ```
 
-## Ollama: designed, not implemented
+## Ollama: not used
+
+The local language model runs in a bundled llama.cpp server instead (`experts/llm-local`,
+see `docs/LANGUAGE_MODELS.md`), so clients need no Ollama install. The design below is
+kept for reference.
+
+### Original design (not implemented)
 
 Ollama 0.33.3 is installed and its API answers on 127.0.0.1:11434, but **no model is
 installed** (`GET /api/tags` returns `{"models": []}`). With nothing to run, an adapter

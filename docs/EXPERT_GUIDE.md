@@ -42,10 +42,12 @@ The working directory is always the version directory. Environment variables in
 
 ## 3. Making it reachable from free text (optional)
 
-Add `routing` to a capability:
+Add `routing` to a capability, with example requests (routing by meaning, see
+`docs/ROUTING.md`), keywords, or both:
 
 ```json
 "routing": {
+  "examples": ["Vends villa R+2 400 m² avec jardin", "شقة F3 للكراء وسط المدينة", "Plot of land for sale 800 m2"],
   "keywords": ["villa", "appartement", "شقة", "à louer"],
   "min_hits": 2,
   "input_template": {"texts": ["$TEXT"]},
@@ -53,7 +55,9 @@ Add `routing` to a capability:
 }
 ```
 
-Keywords are matched on word boundaries after normalisation (letters folded, lower case,
+With a text encoder installed, the Core routes a request to the capability whose
+`examples` are closest in meaning; no retraining is needed when an Expert is added.
+A capability with examples only is reachable by meaning only. Keywords are matched on word boundaries after normalisation (letters folded, lower case,
 diacritics removed). `$TEXT` is replaced by the request. `output_path` is a JSON pointer
 to the single answer the Core should reconcile. Without `routing`, the capability is
 still callable directly (`/v1/invoke`, MCP, CLI `invoke`).

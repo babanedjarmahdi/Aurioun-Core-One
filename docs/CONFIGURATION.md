@@ -16,6 +16,31 @@ The Core runs with no configuration file. To change anything, create
 | `sweep_interval_s` | 5 | Idle and memory-pressure checks |
 | `min_confidence` | 0.6 | Expert answers below this are treated as uncertain |
 | `hard_memory_factor` | 3.0 | Per-component committed-memory ceiling = factor × `loaded_mb` (at least 128 MB); 0 disables |
+| `language_model.model` | `auto` | `auto` = the Core picks the best catalog model this machine can run; a catalog id pins one; `none` turns it off. Change it with `aurioun models use …` or by editing the file |
+| `language_model.catalog` | `config/models.json` | Model catalog (ids, sizes, SHA-256, RAM, languages, adapters) |
+| `language_model.models_dir` | `data/models` | Downloaded models, the llama.cpp runtime and `active.json` |
+| `language_model.languages` | `["ar","fr","en"]` | `auto` only picks models supporting all of these |
+| `language_model.prefer_moe` | true | Among fitting models, Mixture-of-Experts first |
+| `language_model.max_ram_mb` | 0 = half of physical RAM | RAM the model may use |
+| `language_model.min_tokens_per_s` | 3 | `auto` skips models estimated slower than this |
+| `language_model.context` | 0 = catalog value | Context window in tokens (more context = more RAM) |
+| `language_model.threads` | 0 = physical cores | Generation threads |
+| `language_model.fallback` | true | Requests nothing else understands go to the model (answer marked unverified) instead of `abstained` |
+
+See `docs/LANGUAGE_MODELS.md` for how the choice is made and how to add your own model.
+| `permissions.fs_read` / `fs_write` | `["data/files"]` | Folders components may read / write (writes need approval and are backed up to `data/backups`) |
+| `permissions.net` | `{"enabled": false, "hosts": []}` | Internet for web, telegram-pc; `hosts` limits api.call and watchers; local / private addresses only when listed |
+| `permissions.db` | off | `connections` (name → `postgres://…`), `allow_writes` |
+| `permissions.desktop` | off | Mouse, keyboard, screen, windows, starting `apps` (empty = any found) |
+| `permissions.exec` | off | Reserved for running programs |
+| `permissions.approvers` | `[]` | Components that may approve pending actions on your behalf (e.g. `telegram-pc` relaying your button press) |
+| `permissions.approval` | `required` | `none` runs writing actions at once (still backed up and audited) |
+| `events.rules` | `[]` | `{"on": {"type", "source", "match"}, "do": {"capability", "input"}}`; `$data.<key>`, `$event`, `$type`, `$source` in the input |
+| `runtimes.psql` | — | Path to `psql.exe` for the db tool |
+
+Approvals: `aurioun approvals`, `aurioun approve <id>`, `aurioun reject <id>` (or the API,
+or Telegram buttons). Every side effect is logged in `data/audit.jsonl`; events in
+`data/events.jsonl`. See `docs/TOOLS_AND_EXPERTS.md`.
 
 Per-component settings live in each `component.json`:
 

@@ -96,6 +96,32 @@ pub fn memory_mb() -> Option<(f64, f64)> {
     }
 }
 
+/// Free space in MB on the volume holding `path` (the nearest existing ancestor is used).
+pub fn disk_free_mb(path: &std::path::Path) -> Option<f64> {
+    let mut p = path;
+    while !p.exists() {
+        p = p.parent()?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        }
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: `wide` is NUL-terminated; the three out-pointers are valid u64s.
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+        (ok != 0).then(|| avail as f64 / 1048576.0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        None
+    }
+}
+
 /// Resident memory of the current process in MB.
 pub fn self_rss_mb() -> Option<f64> {
     crate::osproc::pid_rss_mb(std::process::id())

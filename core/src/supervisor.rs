@@ -26,6 +26,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const CIRCUIT_COOLDOWN: Duration = Duration::from_secs(30);
+/// Calls from a component back into the Core may nest this deep.
+pub const MAX_CALL_DEPTH: u32 = 3;
+
+/// Runs a capability on behalf of a component: (capability, input, calling component, depth).
+pub type CallHook = dyn Fn(&str, &Value, &str, u32) -> Result<Value> + Send + Sync;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 
 struct Proc {
@@ -35,6 +40,10 @@ struct Proc {
     next_id: u64,
     iso: Option<Isolation>,
     started: Instant,
+    component: String,
+    hook: Option<Arc<CallHook>>,
+    /// Call depth of the request being served (0 = from a user, API or rule).
+    depth: u32,
 }
 
 impl Proc {
@@ -60,6 +69,16 @@ impl Proc {
                     let Ok(resp) = serde_json::from_str::<Value>(&text) else {
                         return err(ErrorCode::Internal, "component wrote a line that is not JSON");
                     };
+                    if let Some(call) = resp.get("call") {
+                        // The component asks the Core to run a capability for it.
+                        let reply = self.serve_call(call.clone(), &resp);
+                        let mut line = serde_json::to_string(&reply)?;
+                        line.push('\n');
+                        if self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.flush()).is_err() {
+                            return err(ErrorCode::Crashed, "component closed its input");
+                        }
+                        continue;
+                    }
                     if resp.get("id").and_then(Value::as_u64) != Some(id) {
                         continue; // late answer to an earlier, timed-out request
                     }
@@ -76,6 +95,20 @@ impl Proc {
                 }
                 Err(RecvTimeoutError::Disconnected) => return err(ErrorCode::Crashed, "component exited"),
             }
+        }
+    }
+
+    fn serve_call(&self, call: Value, req: &Value) -> Value {
+        let cap = req.get("capability").and_then(Value::as_str).unwrap_or("");
+        let input = req.get("input").cloned().unwrap_or(Value::Null);
+        let res = match &self.hook {
+            None => err(ErrorCode::NotReady, "this Core does not accept calls from components"),
+            Some(_) if self.depth + 1 > MAX_CALL_DEPTH => err(ErrorCode::BadRequest, format!("calls nested deeper than {MAX_CALL_DEPTH}")),
+            Some(h) => h(cap, &input, &self.component, self.depth + 1),
+        };
+        match res {
+            Ok(v) => json!({"call": call, "ok": true, "result": v}),
+            Err(e) => json!({"call": call, "ok": false, "error": e.to_json()}),
         }
     }
 
@@ -162,6 +195,8 @@ pub struct CallInfo {
 
 pub struct Supervisor {
     cfg: Config,
+    hook: std::sync::OnceLock<Arc<CallHook>>,
+    events: std::sync::OnceLock<mpsc::Sender<Value>>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     gate: Gate,
     /// Serialises cold starts so budget checks and process starts are atomic together.
@@ -175,6 +210,8 @@ impl Supervisor {
         let n = cfg.max_concurrency.max(1);
         Arc::new(Supervisor {
             cfg,
+            hook: std::sync::OnceLock::new(),
+            events: std::sync::OnceLock::new(),
             slots: Mutex::new(HashMap::new()),
             gate: Gate { free: Mutex::new(n), cv: Condvar::new() },
             admission: Mutex::new(()),
@@ -185,6 +222,28 @@ impl Supervisor {
 
     pub fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    /// Install the function that serves calls from components (set once by the Engine).
+    pub fn set_call_hook(&self, hook: Arc<CallHook>) {
+        let _ = self.hook.set(hook);
+    }
+
+    /// Where events emitted by components go (set once by the Engine).
+    pub fn set_event_sink(&self, tx: mpsc::Sender<Value>) {
+        let _ = self.events.set(tx);
+    }
+
+    /// Put an event on the bus from inside the Core.
+    pub fn emit(&self, ev: Value) {
+        if let Some(tx) = self.events.get() {
+            let _ = tx.send(ev);
+        }
+    }
+
+    /// Ids of running components.
+    pub fn running(&self) -> Vec<String> {
+        self.slot_list().iter().filter(|s| s.running.load(Ordering::Relaxed)).map(|s| s.id.clone()).collect()
     }
 
     /// Background thread: stop idle components and relieve memory pressure.
@@ -207,7 +266,7 @@ impl Supervisor {
         let mut stopped = Vec::new();
         for slot in self.slot_list() {
             let idle = slot.manifest.health.idle_unload_s;
-            if idle > 0 && slot.running.load(Ordering::Relaxed) && slot.last_used.lock().unwrap().elapsed().as_secs() >= idle {
+            if idle > 0 && !slot.manifest.persistent && slot.running.load(Ordering::Relaxed) && slot.last_used.lock().unwrap().elapsed().as_secs() >= idle {
                 if self.try_stop_slot(&slot) {
                     stopped.push(slot.id.clone());
                 }
@@ -257,10 +316,24 @@ impl Supervisor {
         Ok(slot)
     }
 
+    /// Memory a component needs when loaded. A `language-model` component's need depends
+    /// on the model chosen for this machine (`models/active.json`), not on its manifest.
+    fn need_mb(&self, m: &Manifest) -> f64 {
+        if m.kind == "language-model" {
+            if let Some(mb) = crate::models::active_ram_mb(&self.cfg.language_model) {
+                return mb.max(m.memory.loaded_mb);
+            }
+        }
+        m.memory.loaded_mb
+    }
+
+    /// Memory held against `memory_budget_mb`. The language model is not counted: its size
+    /// is bounded by `language_model.max_ram_mb` when it is chosen, and its admission checks
+    /// free RAM instead (see `admit`).
     fn committed_mb(&self, except: &str) -> f64 {
         self.slot_list()
             .iter()
-            .filter(|s| s.id != except && s.running.load(Ordering::Relaxed))
+            .filter(|s| s.id != except && s.running.load(Ordering::Relaxed) && s.manifest.kind != "language-model")
             .map(|s| s.manifest.memory.loaded_mb)
             .sum()
     }
@@ -270,7 +343,7 @@ impl Supervisor {
         let mut candidates: Vec<Arc<Slot>> = self
             .slot_list()
             .into_iter()
-            .filter(|s| Some(s.id.as_str()) != except && s.running.load(Ordering::Relaxed))
+            .filter(|s| Some(s.id.as_str()) != except && s.running.load(Ordering::Relaxed) && !s.manifest.persistent)
             .collect();
         candidates.sort_by_key(|s| *s.last_used.lock().unwrap());
         for s in candidates {
@@ -305,9 +378,10 @@ impl Supervisor {
     /// Make room for `slot` within the memory budget. Must be called with `admission` held,
     /// so two cold starts can never both see the same free space.
     fn admit(&self, slot: &Slot) -> Result<()> {
-        let need = slot.manifest.memory.loaded_mb;
+        let need = self.need_mb(&slot.manifest);
         let deadline = Instant::now() + Duration::from_millis(slot.manifest.health.startup_timeout_ms.max(1000));
-        while self.committed_mb(&slot.id) + need > self.cfg.memory_budget_mb {
+        let budgeted = slot.manifest.kind != "language-model";
+        while budgeted && self.committed_mb(&slot.id) + need > self.cfg.memory_budget_mb {
             if self.evict_lru(Some(&slot.id)).is_some() {
                 continue;
             }
@@ -339,6 +413,7 @@ impl Supervisor {
 
     fn spawn(&self, slot: &Slot) -> Result<Proc> {
         let m = &slot.manifest;
+        let grant = crate::permissions::grant_for(&self.cfg, m)?;
         let exe = manifest::resolve_command(m, &slot.dir, &self.cfg)?;
         let logs = self.cfg.data_dir.join("logs");
         std::fs::create_dir_all(&logs)?;
@@ -347,6 +422,10 @@ impl Supervisor {
         cmd.args(&m.entrypoint.args)
             .current_dir(&slot.dir)
             .envs(&m.entrypoint.env)
+            .env("AURIOUN_DATA_DIR", &self.cfg.data_dir)
+            .env("AURIOUN_MODEL_STATE", crate::models::state_path(&self.cfg.language_model))
+            .env("AURIOUN_PERMISSIONS", grant.to_string())
+            .envs(self.cfg.runtimes.iter().map(|(k, v)| (format!("AURIOUN_RUNTIME_{}", k.to_uppercase()), v)))
             .env("PYTHONUTF8", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::piped())
@@ -362,11 +441,13 @@ impl Supervisor {
             .map_err(|e| CoreError::new(ErrorCode::NotReady, format!("cannot start {}: {e}", exe.display())))?;
         // Hard ceiling on committed memory. Generous on purpose: it exists to stop runaway
         // leaks, not to police normal use.
-        let limit = (self.cfg.hard_memory_factor > 0.0).then(|| (m.memory.loaded_mb * self.cfg.hard_memory_factor).max(128.0));
+        let limit = (self.cfg.hard_memory_factor > 0.0).then(|| (self.need_mb(m) * self.cfg.hard_memory_factor).max(128.0));
         let iso = Isolation::attach(&child, limit).ok();
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let (tx, rx) = mpsc::channel();
+        let events = self.events.get().cloned();
+        let source = slot.id.clone();
         std::thread::Builder::new()
             .name(format!("acp-{}", slot.id))
             .spawn(move || {
@@ -377,14 +458,24 @@ impl Supervisor {
                     match reader.read_line(&mut line) {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
-                            if tx.send(line.trim_end().to_string()).is_err() {
+                            let text = line.trim_end();
+                            // Events are not answers: they go to the Core's event bus.
+                            if text.starts_with("{\"event\"") {
+                                if let (Some(ev), Ok(v)) = (&events, serde_json::from_str::<Value>(text)) {
+                                    let mut e = v["event"].clone();
+                                    e["source"] = json!(source);
+                                    let _ = ev.send(e);
+                                }
+                                continue;
+                            }
+                            if tx.send(text.to_string()).is_err() {
                                 break;
                             }
                         }
                     }
                 }
             })?;
-        let mut p = Proc { child, stdin, rx, next_id: 0, iso, started: Instant::now() };
+        let mut p = Proc { child, stdin, rx, next_id: 0, iso, started: Instant::now(), component: slot.id.clone(), hook: self.hook.get().cloned(), depth: 0 };
         let timeout = Duration::from_millis(m.health.startup_timeout_ms);
         match p.request("hello", json!({"protocol": crate::PROTOCOL_VERSION}), timeout) {
             Ok(h) => {
@@ -405,11 +496,17 @@ impl Supervisor {
 
     /// Invoke `capability` on the active version of `entry`.
     pub fn invoke(&self, entry: &Entry, capability: &str, input: &Value, deadline_ms: Option<u64>) -> Result<(Value, CallInfo)> {
+        self.invoke_at(entry, capability, input, deadline_ms, 0)
+    }
+
+    /// `depth` > 0: a call made by a component while it serves a request. It does not take
+    /// a concurrency permit (its caller holds one), so nested calls cannot deadlock.
+    pub fn invoke_at(&self, entry: &Entry, capability: &str, input: &Value, deadline_ms: Option<u64>, depth: u32) -> Result<(Value, CallInfo)> {
         if !entry.usable() {
             return err(ErrorCode::NotReady, format!("'{}' is not usable: {}", entry.id, entry.problems.join("; ")));
         }
         let slot = self.slot_for(entry)?;
-        let _permit = self.gate.acquire();
+        let _permit = (depth == 0).then(|| self.gate.acquire());
         let mut st = slot.state.lock().unwrap();
         if let Some(until) = st.circuit_open_until {
             if Instant::now() < until {
@@ -439,11 +536,9 @@ impl Supervisor {
         }
         let timeout = Duration::from_millis(deadline_ms.unwrap_or(slot.manifest.health.invoke_timeout_ms).min(slot.manifest.health.invoke_timeout_ms));
         st.calls += 1;
-        let result = st
-            .proc
-            .as_mut()
-            .expect("process present")
-            .request("invoke", json!({"capability": capability, "input": input, "deadline_ms": timeout.as_millis() as u64}), timeout);
+        let proc = st.proc.as_mut().expect("process present");
+        proc.depth = depth;
+        let result = proc.request("invoke", json!({"capability": capability, "input": input, "deadline_ms": timeout.as_millis() as u64}), timeout);
         *slot.last_used.lock().unwrap() = Instant::now();
         match result {
             Ok(v) => {

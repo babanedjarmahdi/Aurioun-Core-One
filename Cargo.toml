@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "experts-src/aurioun-kernels", "experts-src/listing-classifier-native", "experts-src/text-encoder-native", "experts-src/listing-rules-native"]
+members = ["core", "experts-src/aurioun-kernels", "experts-src/listing-classifier-native", "experts-src/text-encoder-native", "experts-src/listing-rules-native", "experts-src/units-native", "experts-src/llm-local-native", "experts-src/tools-native", "experts-src/acp", "experts-src/fs-tool", "experts-src/web-tool", "experts-src/reason-tool", "experts-src/db-tool", "experts-src/desktop-tool", "experts-src/telegram-pc", "experts-src/commerce", "experts-src/real-estate"]
 
 [workspace.package]
 version = "0.1.0"

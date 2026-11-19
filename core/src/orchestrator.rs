@@ -18,6 +18,8 @@ pub struct Answer {
     pub fields: BTreeMap<String, Value>,
     pub confidence: Option<f64>,
     pub abstain: bool,
+    /// Fills only fields no other answer gives; never votes against them.
+    pub fallback: bool,
 }
 
 /// Reduce one Expert answer to comparable scalar fields.
@@ -53,7 +55,7 @@ pub fn flatten(source: &str, v: &Value, min_confidence: f64) -> Answer {
     if confidence.map_or(false, |c| c < min_confidence) {
         abstain = true;
     }
-    Answer { source: source.to_string(), fields, confidence, abstain }
+    Answer { source: source.to_string(), fields, confidence, abstain, fallback: false }
 }
 
 fn same(a: &Value, b: &Value) -> bool {
@@ -66,11 +68,21 @@ fn same(a: &Value, b: &Value) -> bool {
 /// Merge answers. Returns (status, merged answer, per-field report).
 pub fn reconcile(answers: &[Answer]) -> (String, Value, Value) {
     let mut by_field: BTreeMap<&str, Vec<(&str, &Value)>> = BTreeMap::new();
-    for a in answers {
+    for a in answers.iter().filter(|a| !a.fallback) {
         for (k, v) in &a.fields {
             by_field.entry(k.as_str()).or_default().push((a.source.as_str(), v));
         }
     }
+    // Fallback readers only fill fields nobody else gave.
+    let mut filled: BTreeMap<String, (String, Value)> = BTreeMap::new();
+    for a in answers.iter().filter(|a| a.fallback && !a.abstain) {
+        for (k, v) in &a.fields {
+            if !by_field.contains_key(k.as_str()) && !filled.contains_key(k) {
+                filled.insert(k.clone(), (a.source.clone(), v.clone()));
+            }
+        }
+    }
+    let answers: Vec<&Answer> = answers.iter().filter(|a| !a.fallback).collect();
     let mut merged = Map::new();
     let mut report = Map::new();
     let mut conflicts = Vec::new();
@@ -91,6 +103,10 @@ pub fn reconcile(answers: &[Answer]) -> (String, Value, Value) {
             let status = if vals.len() > 1 { "agreed" } else { "single-source" };
             report.insert(field.to_string(), json!({"status": status, "values": sources}));
         }
+    }
+    for (k, (src, v)) in &filled {
+        merged.insert(k.clone(), v.clone());
+        report.insert(k.clone(), json!({"status": "fallback", "values": {src.clone(): v}}));
     }
     let all_abstain = !answers.is_empty() && answers.iter().all(|a| a.abstain);
     let any_abstain = answers.iter().any(|a| a.abstain);
@@ -152,5 +168,23 @@ mod tests {
         let a = flatten("a", &json!({"area": 80}), 0.0);
         let b = flatten("b", &json!({"area": 80.0}), 0.0);
         assert_eq!(reconcile(&[a, b]).0, "ok");
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_fallback_fills_gaps_and_never_conflicts() {
+        let rules = flatten("rules", &json!({"property_type": "منزل", "price_in_million": 1250}), 0.6);
+        let mut model = flatten("model (fallback)", &json!({"property_type": "أرض", "phone": "0661234567", "confidence": 0.7}), 0.6);
+        model.fallback = true;
+        let (status, merged, report) = reconcile(&[rules, model]);
+        assert_eq!(status, "ok", "the model disagrees on the type but does not vote");
+        assert_eq!(merged["property_type"], "منزل");
+        assert_eq!(merged["phone"], "0661234567");
+        assert_eq!(report["fields"]["phone"]["status"], "fallback");
     }
 }

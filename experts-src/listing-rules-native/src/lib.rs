@@ -268,6 +268,8 @@ pub struct Rules {
     per_meter: Regex,
     million: Regex,
     milliard: Regex,
+    /// 2.2.0: "مليار و250 مليون", "1 milliard 300 millions", "مليار ونص", "2 مليار ومية".
+    compound: Regex,
     phone: Regex,
     deeds: Vec<(Regex, Regex, &'static str)>, // (on normalised text, on raw text, deed type)
     weak: Vec<(f64, usize, Regex)>,
@@ -371,6 +373,7 @@ impl Rules {
             per_meter: b(r"(\d+(?:\.\d+)?)\s*(?:الف\s+للمتر|للمترا|للمتر|دج\s*للمتر|لمتر)"),
             million: b(r"(\d+(?:[.,]\d+)?)\s*(?:مليون|ملايين|مليار|ملايير|ملبيون|milliards?\b|millions?\b|billions?\b|mds\b)"),
             milliard: b(r"مليار|ملايير|milliard|billion|mds"),
+            compound: Regex::new(r"(?i)(\d+(?:\.\d+)?)?\s*(مليارين|ملياران|مليار|ملايير|ملاير|ميليار|milliards?|billions?|mds)(?:[ 	]*(و|et|and)?[ 	]*(نص|نصف|ربع|مية|ميه|ميا|مئة|\d+(?:\.\d+)?)(\s*(?:مليون|ملايين|ملاين|millions?|م2|m2|m²|م²|متر|فصاد|m\b))?)?").unwrap(),
             phone: js(r"(?:(?:\+213|00213|0)\s*[5679](?:[\s.-]*\d){8})", false),
             deeds: vec![
                 (b(r"دفتر\s*عقاري|كدستر|كادستر|كارني|الكارني|مسح\s*الاراضي"), b(r"livret\s*foncier|cadastr"), "livret_foncier"),
@@ -397,6 +400,32 @@ impl Rules {
     }
 
     /// `parseAreaFromText`.
+    /// A price written around "مليار": the number before it (none = 1, "مليارين" = 2) and the
+    /// part after it ("و250 مليون", "et 300", "ونص", "ومية"). The part after counts only on
+    /// the same line, not glued to a word ("2غرف"), not followed by a length ("200 متر"),
+    /// and below 1000. None when the text has no milliard.
+    pub fn compound_price(&self, text: &str) -> Option<f64> {
+        let c = self.compound.captures(text)?;
+        let word = c[2].to_lowercase();
+        let base = if word == "مليارين" || word == "ملياران" { 2.0 } else { c.get(1).map_or(Some(1.0), |m| m.as_str().parse().ok())? };
+        let unit = c.get(5).map(|u| u.as_str().trim().to_lowercase()).unwrap_or_default();
+        let length = !unit.is_empty() && !["مليون", "ملايين", "ملاين"].contains(&unit.as_str()) && !unit.starts_with("million");
+        let after = &text[c.get(0).unwrap().end()..];
+        let glued = c.get(5).is_none() && c.get(4).is_some() && after.chars().next().is_some_and(char::is_alphabetic);
+        // "2 ملاير، 5 غرف": with no "و/et" and no "مليون", a number followed by a word is
+        // something else (rooms, floors), not the rest of the price.
+        let stray = c.get(3).is_none() && c.get(5).is_none() && after.trim_start().chars().next().is_some_and(char::is_alphabetic);
+        let extra = match c.get(4).map(|m| m.as_str()) {
+            _ if length || glued || stray => 0.0,
+            Some("نص") | Some("نصف") => 500.0,
+            Some("ربع") => 250.0,
+            Some("مية") | Some("ميه") | Some("ميا") | Some("مئة") => 100.0,
+            Some(n) => n.parse::<f64>().ok().filter(|v| *v < 1000.0).unwrap_or(0.0),
+            None => 0.0,
+        };
+        Some(base * 1000.0 + extra)
+    }
+
     pub fn parse_area(&self, text: &str) -> Option<f64> {
         if text.is_empty() {
             return None;
@@ -528,14 +557,14 @@ impl Rules {
         // 5. price
         let price_per_meter = self.per_meter.captures(&west).map(|c| parse_f(&c[1]));
         let decimal_text = to_west(&self.decimal_comma.replace_all(sanitized, "$1.$2"));
-        let price_in_million = self.million.captures(&decimal_text).map(|c| {
+        let price_in_million = self.compound_price(&decimal_text).or_else(|| self.million.captures(&decimal_text).map(|c| {
             let v = parse_f(&c[1].replace(',', "."));
             if self.milliard.is_match(&c[0]) {
                 v * 1000.0
             } else {
                 v
             }
-        });
+        }));
 
         // 6. phone
         let phone = self.parse_phone(raw);
@@ -590,5 +619,36 @@ mod tests {
         assert_eq!(normalize_arabic_letters("  أَحمد\u{0640} \t مدرسة "), "احمد مدرسه");
         assert_eq!(js_round(2.5), 3.0);
         assert_eq!(js_len("😀a"), 3);
+    }
+}
+
+#[cfg(test)]
+mod compound_prices {
+    use super::*;
+
+    fn price(t: &str) -> Option<f64> {
+        Rules::new().extract(t).price_in_million
+    }
+
+    #[test]
+    fn milliard_with_a_remainder() {
+        assert_eq!(price("منزل 110 متر عقد ملكية السعر مليار و250 مليون"), Some(1250.0));
+        assert_eq!(price("سعر 3 مليار و 200 مليون عطاو 2 مليار و 500"), Some(3200.0));
+        assert_eq!(price("طالب مليار و700"), Some(1700.0));
+        assert_eq!(price("Ghardaïa, 1 milliard 300 millions, deux façades"), Some(1300.0));
+        assert_eq!(price("prix 1 milliard 100 millions négociable"), Some(1100.0));
+        assert_eq!(price("فيلا السومة 6 ملاير ونص"), Some(6500.0));
+        assert_eq!(price("كركاس طالب 2 مليار ومية"), Some(2100.0));
+        assert_eq!(price("طالب مليارين"), Some(2000.0));
+        assert_eq!(price("13 غرفة\nسعر مليارو 800 م\nمبادلة"), Some(1800.0), "800 م after a milliard is millions");
+        assert_eq!(price("فيلا 320 متر، 2 ملاير، 5 غرف وحديقة"), Some(2000.0), "5 غرف is not part of the price");
+    }
+
+    #[test]
+    fn what_is_not_part_of_the_price() {
+        assert_eq!(price("السعر 1.2 مليار\n2غرف + غرفة صلاة"), Some(1200.0), "next line");
+        assert_eq!(price("3 مليار 200 متر"), Some(3000.0), "an area");
+        assert_eq!(price("السعر 4 مليار"), Some(4000.0));
+        assert_eq!(price("السعر 900 مليون"), Some(900.0), "no milliard: the 2.1 rule");
     }
 }

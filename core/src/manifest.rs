@@ -35,7 +35,36 @@ pub struct Manifest {
     pub compatibility: Compatibility,
     pub health: Health,
     pub errors: ErrorPolicy,
+    /// Side effects the component needs: "fs.read", "fs.write", "net", "db", "exec".
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// Started with `serve` and never stopped for being idle (event sources: watchers,
+    /// the Telegram agent).
+    #[serde(default)]
+    pub persistent: bool,
+    /// Calculations on a result of this component that a later request may ask for
+    /// ("price per m²"): the planner learns them from here, not from the Core.
+    #[serde(default)]
+    pub derived: Vec<Derived>,
+    /// Words that name a field of this component's results, in any language
+    /// ("السعر" -> "price_in_million"), for requests such as "price * 1.1".
+    #[serde(default)]
+    pub field_words: BTreeMap<String, String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Derived {
+    pub name: String,
+    /// Phrases that ask for it (matched on word boundaries, normalised).
+    pub phrases: Vec<String>,
+    /// Arithmetic over result field names, e.g. "price_in_million * 10000 / area_m2".
+    pub expression: String,
+    #[serde(default)]
+    pub unit: String,
+}
+
+pub const PERMISSIONS: &[&str] = &["fs.read", "fs.write", "net", "db", "exec", "desktop"];
 
 fn one() -> u32 {
     1
@@ -69,9 +98,30 @@ pub struct Capability {
 #[serde(deny_unknown_fields)]
 pub struct Routing {
     /// Normalised phrases that indicate this capability (matched on word boundaries).
+    #[serde(default)]
     pub keywords: Vec<String>,
+    /// Example requests (any language) that this capability answers. With a text encoder
+    /// installed, the Core routes requests to the capability whose examples are closest in
+    /// meaning, so a new capability needs no retraining of the Core.
+    #[serde(default)]
+    pub examples: Vec<String>,
     #[serde(default = "one_usize")]
     pub min_hits: usize,
+    /// Regular expressions on the normalised request (lower case, Arabic letters folded):
+    /// any match routes the request here.
+    #[serde(default)]
+    pub patterns: Vec<String>,
+    /// Labels of the intent model that mean this capability (e.g. "property.search").
+    #[serde(default)]
+    pub intents: Vec<String>,
+    /// The capability takes the whole request and its output is the answer, returned as it
+    /// is (no field reconciliation). Checked before keyword routing and the planner.
+    #[serde(default)]
+    pub exclusive: bool,
+    /// A fallback reader: its fields are used only where no other Expert gives that field,
+    /// so it fills gaps and never causes a conflict.
+    #[serde(default)]
+    pub fallback: bool,
     /// Input to send; the string "$TEXT" anywhere inside is replaced by the request text.
     pub input_template: Value,
     /// JSON pointer to the single-text answer inside the output, e.g. "/predictions/0".
@@ -194,8 +244,13 @@ pub fn structural_problems(m: &Manifest) -> Vec<String> {
             p.push(format!("capability '{}' needs object input/output schemas", c.name));
         }
         if let Some(r) = &c.routing {
-            if r.keywords.is_empty() || r.min_hits == 0 {
-                p.push(format!("capability '{}': routing needs keywords and min_hits >= 1", c.name));
+            if (r.keywords.is_empty() && r.examples.is_empty() && r.patterns.is_empty() && r.intents.is_empty()) || r.min_hits == 0 {
+                p.push(format!("capability '{}': routing needs keywords, examples, patterns or intents, and min_hits >= 1", c.name));
+            }
+            for pat in &r.patterns {
+                if let Err(e) = regex::Regex::new(pat) {
+                    p.push(format!("capability '{}': bad routing pattern: {e}", c.name));
+                }
             }
             if !r.output_path.is_empty() && !r.output_path.starts_with('/') {
                 p.push(format!("capability '{}': output_path must be a JSON pointer", c.name));
@@ -216,6 +271,14 @@ pub fn structural_problems(m: &Manifest) -> Vec<String> {
     }
     if m.memory.idle_mb < 0.0 || m.memory.loaded_mb < 0.0 {
         p.push("memory figures must be non-negative".into());
+    }
+    for perm in &m.permissions {
+        if !PERMISSIONS.contains(&perm.as_str()) {
+            p.push(format!("unknown permission '{perm}' (known: {})", PERMISSIONS.join(", ")));
+        }
+    }
+    if m.kind == "tool" && m.capabilities.iter().any(|c| c.routing.is_some()) {
+        p.push("a tool is never routed free text; routing belongs to Experts".into());
     }
     if m.concurrency == 0 {
         p.push("concurrency must be >= 1".into());

@@ -1,0 +1,40 @@
+{"id": "k01", "lang": "ar-dz", "text": "نحب زوج تلفونات Samsung A15", "qty": 2, "tests": "زوج = 2; A15 is a model"}
+{"id": "k02", "lang": "ar-dz", "text": "بغيت ربعة كراطن تاع الحليب", "qty": 4, "tests": "Darija ربعة (not اربعة)"}
+{"id": "k03", "lang": "ar-dz", "text": "جيبلي ثلاث قارورات زيت", "qty": 3, "tests": "ثلاث before a noun"}
+{"id": "k04", "lang": "ar-dz", "text": "عطيني خمسة كيلو بطاطا", "qty": 5, "tests": "خمسة"}
+{"id": "k05", "lang": "ar-dz", "text": "حاب نكوموندي حبة وحدة برك", "qty": 1, "tests": "حبة وحدة"}
+{"id": "k06", "lang": "ar-dz", "text": "ديرلي زوج حبات", "qty": 2, "tests": "زوج حبات"}
+{"id": "k07", "lang": "ar-dz", "text": "نحب ستة تاع iPhone 13", "qty": 6, "tests": "ستة; 13 is a model"}
+{"id": "k08", "lang": "ar-dz", "text": "راني حاب سبعة", "qty": 7, "tests": "سبعة alone"}
+{"id": "k09", "lang": "ar-dz", "text": "ابعثلي عشرة باكيات", "qty": 10, "tests": "عشرة"}
+{"id": "k10", "lang": "ar-dz", "text": "نشري تلفونين", "qty": 2, "tests": "dual تلفونين"}
+{"id": "k11", "lang": "ar-dz", "text": "حاب جهازين PlayStation 5", "qty": 2, "tests": "dual; 5 is a model"}
+{"id": "k12", "lang": "ar-dz", "text": "جيبلي طناش حبة", "qty": 12, "tests": "Darija 12 طناش"}
+{"id": "k13", "lang": "ar-dz", "text": "نحب 20 قطعة", "qty": 20, "tests": "digits"}
+{"id": "k14", "lang": "ar-dz", "text": "ممكن تبعثلي واحد iPhone 15 Pro Max؟", "qty": 1, "tests": "واحد; 15 is a model"}
+{"id": "k15", "lang": "ar-dz", "text": "نحب نشري كرطونة وحدة", "qty": 1, "tests": "وحدة after the noun"}
+{"id": "k16", "lang": "ar-dz", "text": "حاب ثمنية", "qty": 8, "tests": "Darija ثمنية"}
+{"id": "k17", "lang": "ar-dz", "text": "بغيت تسعة كاسكيطات", "qty": 9, "tests": "تسعة"}
+{"id": "k18", "lang": "ar-dz", "text": "ديرلي خمسطاش حبة", "qty": 15, "tests": "Darija 15 خمسطاش"}
+{"id": "k19", "lang": "ar-dz", "text": "عندي طلبية: 3 حبات Redmi Note 13", "qty": 3, "tests": "طلبية followed by a number is not an order marker; 13 is a model"}
+{"id": "k20", "lang": "ar-dz", "text": "نحب iPhone 15", "qty": 1, "tests": "no number: one unit"}
+{"id": "k21", "lang": "ar", "text": "أريد طلب هاتفين من نوع iPhone 15", "qty": 2, "tests": "dual هاتفين"}
+{"id": "k22", "lang": "ar", "text": "أرجو حجز ثلاثة أجهزة", "qty": 3, "tests": "ثلاثة"}
+{"id": "k23", "lang": "ar", "text": "أحتاج إلى أربعة هواتف Galaxy S24", "qty": 4, "tests": "أربعة; S24 is a model"}
+{"id": "k24", "lang": "ar", "text": "أود شراء جهاز واحد", "qty": 1, "tests": "واحد after the noun"}
+{"id": "k25", "lang": "ar", "text": "نريد عشرين قطعة", "qty": 20, "tests": "tens: عشرين"}
+{"id": "k26", "lang": "ar", "text": "احجز لي خمس علب", "qty": 5, "tests": "خمس before a noun"}
+{"id": "k27", "lang": "ar", "text": "أطلب ستة هواتف للشركة", "qty": 6, "tests": "ستة"}
+{"id": "k28", "lang": "fr", "text": "Je voudrais deux iPhone 15", "qty": 2, "tests": "deux; 15 is a model"}
+{"id": "k29", "lang": "fr", "text": "Envoyez-moi trois cartons s'il vous plaît", "qty": 3, "tests": "trois"}
+{"id": "k30", "lang": "fr", "text": "Je prends 4 Samsung Galaxy A55", "qty": 4, "tests": "digit before a brand"}
+{"id": "k31", "lang": "fr", "text": "Une seule pièce pour moi", "qty": 1, "tests": "une seule"}
+{"id": "k32", "lang": "fr", "text": "Réservez-moi 12 unités", "qty": 12, "tests": "digits"}
+{"id": "k33", "lang": "fr", "text": "J'en veux cinq", "qty": 5, "tests": "cinq"}
+{"id": "k34", "lang": "en", "text": "I'd like two iPhone 15 please", "qty": 2, "tests": "two; 15 is a model"}
+{"id": "k35", "lang": "en", "text": "Please reserve 3 units of the iPhone 15 Pro", "qty": 3, "tests": "digit first, model later"}
+{"id": "k36", "lang": "en", "text": "Send me a dozen boxes", "qty": 12, "tests": "dozen"}
+{"id": "k37", "lang": "en", "text": "I want one", "qty": 1, "tests": "one"}
+{"id": "k38", "lang": "mixed", "text": "نحب 2 iPhone 15 Pro", "qty": 2, "tests": "digit then model"}
+{"id": "k39", "lang": "mixed", "text": "svp ديرلي ثلاثة Redmi 13C", "qty": 3, "tests": "ثلاثة; 13C is a model"}
+{"id": "k40", "lang": "ar-dz", "text": "حاب نشري ربع تلفونات", "qty": 4, "tests": "ربع before a noun = 4 (not a quarter)"}

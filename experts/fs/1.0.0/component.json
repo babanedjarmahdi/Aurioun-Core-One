@@ -1,0 +1,286 @@
+{
+  "id": "fs",
+  "version": "1.0.0",
+  "kind": "tool",
+  "description": "Files for every component: list, read, fast text/regex search, compare (diff), write and edit (approval + backup), and folder watching with fs.changed events. Only inside the folders granted in permissions.fs_read / fs_write.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/fs",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "fs.list",
+      "description": "Files and sub-folders of a folder (optionally recursive, filtered by a glob such as *.xlsx).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "recursive": {
+            "type": "boolean"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.read",
+      "description": "Text of a file, optionally a range of lines (offset, limit).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.search",
+      "description": "Lines matching a text or a regular expression in a file or a folder tree (glob filter, case sensitivity).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "regex": {
+            "type": "boolean"
+          },
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.diff",
+      "description": "Compare two files or texts line by line (a_path|a_text, b_path|b_text): unified diff and counts.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "a_path": {
+            "type": "string"
+          },
+          "b_path": {
+            "type": "string"
+          },
+          "a_text": {
+            "type": "string"
+          },
+          "b_text": {
+            "type": "string"
+          },
+          "context": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.write",
+      "description": "Create, overwrite or append to a text file. With approval required, returns the plan (diff) first.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "path",
+          "text"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "create",
+              "overwrite",
+              "append"
+            ]
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.edit",
+      "description": "Replace an exact text in a file (unique unless replace_all). With approval required, returns the plan (diff) first.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "path",
+          "old",
+          "new"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "old": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          },
+          "replace_all": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.watch",
+      "description": "Watch a folder (optional glob); emits fs.changed events (created, modified, deleted). Kept across restarts.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "glob": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.unwatch",
+      "description": "Stop a watch by id.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "fs.watches",
+      "description": "Current watches.",
+      "languages": [],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 12,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 30000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [
+    "fs.read",
+    "fs.write"
+  ],
+  "persistent": true
+}

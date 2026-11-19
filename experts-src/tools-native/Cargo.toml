@@ -1,0 +1,20 @@
+[package]
+name = "tools-native"
+description = "tools: deterministic capabilities every assistant needs - Algerian price reading, dates, tables (CSV/JSON/XLSX), JSON validation"
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tools"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { workspace = true }
+regex = { workspace = true }
+miniz_oxide = "0.8"
+acp = { path = "../acp" }

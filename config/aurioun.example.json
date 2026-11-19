@@ -11,5 +11,21 @@
   "api_port": 7311,
   "sweep_interval_s": 5,
   "min_confidence": 0.6,
-  "hard_memory_factor": 3.0
+  "hard_memory_factor": 3.0,
+  "language_model": {
+    "model": "auto",
+    "catalog": "config/models.json",
+    "models_dir": "data/models",
+    "languages": [
+      "ar",
+      "fr",
+      "en"
+    ],
+    "prefer_moe": true,
+    "max_ram_mb": 0,
+    "min_tokens_per_s": 3,
+    "context": 0,
+    "threads": 0,
+    "fallback": true
+  }
 }

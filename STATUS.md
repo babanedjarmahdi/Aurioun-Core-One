@@ -18,6 +18,12 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 | `text-encoder` 1.1.0 (active; 1.0.0 kept for rollback): intent head retrained with question-form recall ("did X agree…?") and matching search / out-of-scope questions; the Core sets listing and remember aside for questions (they are statements) | Whole Core, cases correct, before → after: question set (33, written before the change) 14 → 28; frozen test (40) 40 → 39; dev set (56) 52 → 51. Model alone: questions 0.42 → 0.73, frozen 0.95 → 0.95. Parity with the Python reference exact on all kernel levels. 1.0.0 was retrained from its saved corpus and is byte-identical to the original |
 | `text-encoder` 1.0.0 (native Rust): multilingual MiniLM-L12 restricted to Arabic/French/English (106,240 pieces, int8 word table, 121 MB) with an 8-intent head trained on the user's three files | 19/19 protocol checks; parity with the Python reference (min cosine 1.000000, identical token ids, 0 changed intents) on SSE2, AVX, AVX2+FMA; frozen hand-written test 0.95 (ar 0.90, fr 1.0, en 1.0); loaded 140 MB, 29 ms per sentence |
 | `listing-classifier` 2.1.0 (native Rust): retrained with 1,447 new records from the three files | locked benchmark: property type 0.921 (2.0.0: 0.900), status 0.963 (0.953), deed 0.740 (0.715); parity with PyTorch 4.2e-7 |
+| Local language model (2026-11-18): `language_model` config (`auto` / catalog id / `none`), catalog `config/models.json` (4 MoE models, llama.cpp b12521 runtime, real SHA-256 and sizes from Hugging Face / GitHub), per-machine choice (RAM allowance, CPU class speed estimate, languages, disk), `aurioun models` / `pull` / `use` / `remove` and `/v1/language-models`, `llm-local` 1.0.0 component, fallback for unknown requests marked `verified: false` | 11 unit tests (choice on modern / 8 GB / 4 GB / AVX-only machines, pinned, none, languages, RAM cap, SHA-256 vectors); end to end here: runtime (25.6 MB) and `granite-3.1-1b-a400m` (784 MB) downloaded and SHA-256-verified by `models pull`; `text.generate` cold start 1.67 s including model load, 86 tokens/s; 1.04 GB resident with `--no-repack` (1.63 GB without, same speed); `auto` recommends `granite-4.0-h-tiny` here and runs the installed 1B-A400M as interim; `use` pin / not-downloaded pin (previous model kept) / `none` (unknown request abstains) / `auto`; `remove` of the active model refused; no `llama-server` left after the Core exits |
+| `listing-rules` 2.2.0 (active; 2.1.1 kept for rollback): compound milliard prices ("مليار و250 مليون" was 250, "3 مليار و 200 مليون" was 3000, "1 milliard 300 millions" was 1000); the remainder never taken from the next line, an area, or a following word ("2 ملاير، 5 غرف") | price conflicts with the real-estate reader on 5,379 real listings 118 → 5 (the rest: one ambiguous listing, "720م كاش 700مليون"); agreed prices 2,360 → 2,554; final price on the blind set 12/20 → 17/20; evaluation suite unchanged; differs from the JavaScript 1.1.0 reference on 218 price fields, all of this kind |
+| LoRA v2 (active): listing-rules labels + generated French/English/Arabic listings | validation 0.933; blind set type 15/20 (v1 11), price 17/20 (v1 14); unseen type agreement 19/21 (v1 12); as fallback reader no change to final answers, 20x slower, so not routed |
+| `listing.read` (real-estate): the LoRA model as a listing reader through text.generate + json.validate; not routed by default after measurement | agreement with the rules on 22 unseen listings: type 12/21, price 5/6 (120 real listings: type 45/68, price 52/55, phone 16/16); 1.1 s per listing |
+| Agency LoRA `terraflow-agency` on granite-3.1-1b-a400m (2026-11-19, `docs/LANGUAGE_MODELS.md`) | held-out listing field accuracy 0.20 → 0.843; independent quantity set through llama.cpp 28/40 → 38/40; adapter loaded by llm-local (log: 1 adapters) |
+| Tools and Experts split (2026-11-19, `docs/TOOLS_AND_EXPERTS.md`): ACP calls from components to the Core (nested, no deadlock) and push events; event bus with rules; permissions (fs_read / fs_write / net / db / desktop / exec) checked before start and enforced by tools; approvals with plan, backup and audit; tools `fs`, `web`, `db`, `reason`, `desktop`, `tools`; Experts `real-estate`, `commerce`, `telegram-pc`; generic routing (`patterns`, `intents`, `exclusive`); real-estate and commerce logic removed from the Core | 68+ Core tests and tool tests; end to end: fs write → plan → approve → backup, `../` escape refused; web search (Arabic), Wikipedia (fr), fetch, 127.0.0.1 refused; db on a throw-away PostgreSQL: parameters bound, injection stays text, writes need approval; desktop screenshot (valid PNG), windows, UI elements, CPU; evaluation after the refactor identical to before (intents 0.875 / 0.925 / 0.848, routing 0.955, quantities 40/40, order lists 25/25) |
 | Process isolation (Windows Job Objects): whole-tree kill, hard memory ceiling, no crash dialogs | tests: grandchild killed with its parent; 600 MB runaway stopped at 128 MB |
 | Crash recovery, deadlines, circuit breaker | tests + benchmark: Expert killed externally, next request `partial`, the one after `ok` |
 | Memory budget with LRU eviction, atomic admission | tests (incl. 20 rounds of simultaneous cold starts); benchmark under a 60 MB budget |
@@ -58,6 +64,25 @@ Every "verified" item below was executed on the development machine (Intel i5-12
 - OCR, ASR, TTS, vision, video Experts. None exist; the old project's files are placeholders.
 
 ## Known limitations
+
+- **Telegram is installed but not connected**: the `.env` files found (telegram_pc_agent,
+  Aguira) have empty token and key values. Fill `data/secrets/telegram-pc.json`
+  (`docs/TOOLS_AND_EXPERTS.md`, section 7). The agent loop, approvals by button and
+  notifications have not run against Telegram yet.
+- **No SQLite, no crates that compile C** on this machine (no C compiler; the toolchain's
+  dlltool fails). HTTPS goes through Windows `curl.exe`, PostgreSQL through `psql.exe`.
+- Derived steps and field words are declared by Experts (`derived`, `field_words`); the
+  planner keeps only a few splitting hints ("سجل عقاري").
+
+- **The 1B-A400M language model is weak in Arabic and Darija.** Asked "شكون ربح كأس العالم 2018؟"
+  it answered with an incoherent Arabic sentence (the answer is marked unverified, but it
+  is still wrong). English answers were sensible. `granite-4.0-h-tiny` (recommended on
+  12 GB+ machines) and `granite-3.1-3b-a800m` were not downloaded or run here (7 GB free
+  on this disk); their `ram_mb` figures are estimates. A Darija LoRA or fine-tune is the
+  way to make the small model useful in Arabic (`docs/LANGUAGE_MODELS.md`).
+- **The speed estimate that drives `auto` is a heuristic** (tokens/s per active billion
+  per CPU class). It predicted 60 tokens/s for the 1B-A400M here; measured 86. Not checked
+  on AVX-only CPUs.
 
 - **Understanding is rules first, then a small classifier, not a language model.** The
   encoder sorts a request into one of 8 intents; it cannot answer open questions, and

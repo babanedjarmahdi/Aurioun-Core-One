@@ -1,0 +1,36 @@
+{"id": "q01", "lang": "fr", "kind": "cross", "query": "villa à vendre à Oran avec acte", "relevant": ["d01", "d02"]}
+{"id": "q02", "lang": "ar-dz", "kind": "cross", "query": "نحوس على شقة للكراء في وهران", "relevant": ["d03", "d34"]}
+{"id": "q03", "lang": "ar", "kind": "same", "query": "أريد شراء شقة F3 في حي الصباح", "relevant": ["d32"]}
+{"id": "q04", "lang": "fr", "kind": "same", "query": "appartement meublé à louer à Alger", "relevant": ["d04"]}
+{"id": "q05", "lang": "ar-dz", "kind": "same", "query": "كاين أرض للبني في غرداية؟", "relevant": ["d05"]}
+{"id": "q06", "lang": "en", "kind": "cross", "query": "farmland with a well", "relevant": ["d06", "d16"]}
+{"id": "q07", "lang": "ar-dz", "kind": "same", "query": "حانوت للكراء في البليدة", "relevant": ["d07"]}
+{"id": "q08", "lang": "fr", "kind": "cross", "query": "garage à vendre à Sétif", "relevant": ["d08"]}
+{"id": "q09", "lang": "ar-dz", "kind": "cross", "query": "دوبلكس قدام البحر في تيبازة", "relevant": ["d09"]}
+{"id": "q10", "lang": "fr", "kind": "cross", "query": "F2 à vendre à Bab Ezzouar", "relevant": ["d10"]}
+{"id": "q11", "lang": "ar-dz", "kind": "same", "query": "دار قديمة في القصبة", "relevant": ["d11", "d29"]}
+{"id": "q12", "lang": "ar", "kind": "cross", "query": "هيكل بناية غير مكتمل في قسنطينة", "relevant": ["d12"]}
+{"id": "q13", "lang": "fr", "kind": "cross", "query": "maison avec jardin à Tlemcen", "relevant": ["d13"]}
+{"id": "q14", "lang": "ar-dz", "kind": "cross", "query": "ستوديو للطلبة في بجاية", "relevant": ["d14", "d30"]}
+{"id": "q15", "lang": "fr", "kind": "cross", "query": "location de villa pour l'été avec piscine", "relevant": ["d15"]}
+{"id": "q16", "lang": "ar-dz", "kind": "cross", "query": "حانوت للبيع في عنابة", "relevant": ["d17"]}
+{"id": "q17", "lang": "ar", "kind": "same", "query": "شقة أربع غرف للبيع في عنابة", "relevant": ["d18"]}
+{"id": "q18", "lang": "fr", "kind": "cross", "query": "Que cherche Karim ?", "relevant": ["d19"]}
+{"id": "q19", "lang": "ar-dz", "kind": "cross", "query": "واش حابة مدام بن علي؟", "relevant": ["d20"]}
+{"id": "q20", "lang": "ar", "kind": "same", "query": "ما هي شروط عائلة حداد؟", "relevant": ["d21"]}
+{"id": "q21", "lang": "fr", "kind": "cross", "query": "Le propriétaire du terrain de Ghardaïa accepte-t-il une remise ?", "relevant": ["d22"]}
+{"id": "q22", "lang": "ar-dz", "kind": "cross", "query": "وقتاش الموعد عند الموثق؟", "relevant": ["d23"]}
+{"id": "q23", "lang": "fr", "kind": "cross", "query": "Comment Samir va-t-il payer ?", "relevant": ["d24"]}
+{"id": "q24", "lang": "ar-dz", "kind": "cross", "query": "مول الشقة تاع حيدرة واش يقبل الحيوانات؟", "relevant": ["d25"]}
+{"id": "q25", "lang": "fr", "kind": "cross", "query": "L'acheteur du garage de Sétif est-il venu au rendez-vous ?", "relevant": ["d26"]}
+{"id": "q26", "lang": "ar-dz", "kind": "same", "query": "الشاري البراني واش يلزمو؟", "relevant": ["d27"]}
+{"id": "q27", "lang": "ar", "kind": "cross", "query": "زبون يريد فتح صيدلية في البليدة", "relevant": ["d28"]}
+{"id": "q28", "lang": "fr", "kind": "cross", "query": "Pourquoi la propriétaire de la Casbah vend vite ?", "relevant": ["d29"]}
+{"id": "q29", "lang": "ar-dz", "kind": "cross", "query": "شكون اللي مستعجل يبيع في تيبازة؟", "relevant": ["d36"]}
+{"id": "q30", "lang": "fr", "kind": "cross", "query": "terrain à bâtir à Blida avec livret foncier", "relevant": ["d33"]}
+{"id": "q31", "lang": "en", "kind": "cross", "query": "F3 apartment for rent in Oran", "relevant": ["d03", "d34"]}
+{"id": "q32", "lang": "en", "kind": "cross", "query": "villa with a pool for sale", "relevant": ["d31"]}
+{"id": "q33", "lang": "ar-dz", "kind": "same", "query": "الكليان رضا مازال يحوس؟", "relevant": ["d35"]}
+{"id": "q34", "lang": "fr", "kind": "cross", "query": "local à louer au centre de Blida", "relevant": ["d07"]}
+{"id": "q35", "lang": "ar", "kind": "cross", "query": "زبونة تبحث عن قطعة أرض للبناء في تيبازة", "relevant": ["d20"]}
+{"id": "q36", "lang": "en", "kind": "cross", "query": "who pays in installments?", "relevant": ["d24"]}

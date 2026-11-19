@@ -1,0 +1,301 @@
+{
+  "id": "desktop",
+  "version": "1.0.0",
+  "kind": "tool",
+  "description": "Control of this PC for every component: screenshot (all monitors, PNG in data/files/screens), mouse, keyboard (any Unicode text, shortcuts), windows, starting applications without a shell, opening http(s) URLs, UI elements of the active window (Windows UI Automation via built-in PowerShell), CPU / battery. Win32 directly; no Python.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/desktop",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "desktop.screenshot",
+      "description": "Capture the screen; returns the PNG path, size and the scale from image to screen coordinates.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "max_width": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.click",
+      "description": "Click at screen coordinates (button left/right/middle, count 1-3).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "button": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.move",
+      "description": "Move the mouse.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.scroll",
+      "description": "Scroll the wheel (negative = down).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.type",
+      "description": "Type text (any language) into the focused window.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.keys",
+      "description": "Press a shortcut, e.g. [\"ctrl\",\"s\"] or \"alt+tab\".",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {}
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.windows",
+      "description": "Visible windows with title, active, minimized and position.",
+      "languages": [],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.focus",
+      "description": "Bring the window whose title contains a text to the front.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.open_app",
+      "description": "Start or focus an application (notepad, calc, chrome, edge, vscode, excel, word, or a program on PATH); no shell.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.open_url",
+      "description": "Open an http(s) URL in the default browser.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.ui_elements",
+      "description": "Named, visible UI elements of the active window with their centre coordinates (optional text filter).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "max": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "desktop.click_text",
+      "description": "Click the UI element of the active window whose name matches a text.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "system.status",
+      "description": "CPU use, battery and power, screen size.",
+      "languages": [],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 12,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 60000,
+    "idle_unload_s": 1800
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [
+    "desktop"
+  ],
+  "persistent": false
+}

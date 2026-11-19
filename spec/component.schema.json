@@ -109,15 +109,26 @@
             "type": "object",
             "description": "Optional: lets the Core route free text to this capability. The Core holds no domain vocabulary of its own.",
             "required": [
-              "keywords",
               "input_template",
               "output_path"
+            ],
+            "anyOf": [
+              {"required": ["keywords"]},
+              {"required": ["examples"]}
             ],
             "additionalProperties": false,
             "properties": {
               "keywords": {
                 "type": "array",
                 "minItems": 1,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "examples": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Example requests in any language; with a text encoder installed the Core routes by closeness in meaning to these",
                 "items": {
                   "type": "string"
                 }

@@ -30,9 +30,12 @@ pub enum Intent {
     Recall { query: String },
     Capabilities,
     Delegate { routes: Vec<Route> },
-    /// Someone is looking for a property: extract what they want, look in memory.
-    Search { query: String },
+    /// An Expert that takes the whole request (manifest routing `exclusive`), chosen by a
+    /// pattern or an intent-model label; its output is the answer.
+    Handoff { route: Route },
     Greeting,
+    /// A task for the language model ("صنف…", "summarize…", "translate…", "rédige…").
+    Instruct,
     Unknown,
 }
 
@@ -53,6 +56,11 @@ pub struct Understanding {
     pub source: &'static str,
     /// The `text.intent` prediction, when the model was consulted.
     pub model: Option<Value>,
+    /// The closest capabilities by meaning (routing examples), when scored.
+    pub meaning: Option<Value>,
+    /// The decision before routing by meaning (intent, source): used when every capability
+    /// reached by meaning declines the request.
+    pub before_meaning: Option<(Intent, &'static str)>,
 }
 
 const CALC_PREFIXES: &[&str] = &[
@@ -65,12 +73,13 @@ const RECALL_PREFIXES: &[&str] = &[
     "que sais-tu sur", "que sais tu sur", "rappelle-moi", "rappelle moi", "ماذا تعرف عن", "ماذا تتذكر عن", "ابحث في الذاكره عن", "ابحث في الذاكره",
     "ذكرني بالملاحظات على", "ذكرني بملاحظات", "ذكرني ب", "ذكرني", "واش سجلنا على", "شنو سجلنا على",
 ];
-/// Someone looking for a property (a buyer or tenant), as opposed to a listing (a seller).
-const SEARCH_PREFIXES: &[&str] = &[
-    "i am looking for", "i'm looking for", "im looking for", "looking for", "i want to buy", "i want to rent", "we are looking for",
-    "je cherche", "on cherche", "nous cherchons", "je recherche", "je veux acheter", "je veux louer",
-    "راني نحوس على", "راني نحوس", "نحوس على", "نحوس", "راني حاب نشري", "راني حاب نكري", "حاب نشري", "حاب نكري",
-    "نبحث عن", "ابحث عن", "اريد شراء", "اريد كراء", "اريد استئجار",
+/// A request that starts with one of these is a task for the language model, not a
+/// listing: "قم بتصنيف…", "لخص…", "translate…", "rédige…". ("حلل" is left out: "حلل هذا
+/// الاعلان" is a listing analysis.)
+const INSTRUCT_PREFIXES: &[&str] = &[
+    "قم", "صنف", "رتب", "لخص", "ترجم", "اكتب لي", "اكتب", "اشرح لي", "اشرح", "استخرج", "اعد صياغه", "حرر", "انشئ", "اقترح", "قارن",
+    "classify", "sort", "summarize", "summarise", "translate", "write", "draft", "explain", "extract", "rephrase", "suggest", "compare",
+    "classe", "trie", "résume", "resume", "traduis", "écris", "ecris", "rédige", "redige", "explique", "extrais", "reformule", "propose",
 ];
 const CAPABILITY_PHRASES: &[&str] = &["help", "what can you do", "capabilities", "list capabilities", "aide", "que peux-tu faire", "que peux tu faire", "ماذا تستطيع", "مساعده", "ماذا يمكنك"];
 
@@ -110,10 +119,52 @@ pub fn understand(text_: &str, entries: &[Entry]) -> Understanding {
         Intent::Unknown => "none",
         _ => "rules",
     };
-    Understanding { text: text_.to_string(), normalized, language, intent, source, model: None }
+    Understanding { text: text_.to_string(), normalized, language, intent, source, model: None, meaning: None, before_meaning: None }
 }
 
 impl Understanding {
+    /// Route by meaning: when the request is closest to some capability's examples (see
+    /// `router`), and the model did not settle it as one of the Core's own intents, it goes
+    /// to that capability. This is how a newly installed Expert gets requests without any
+    /// retraining.
+    ///
+    /// The model's own intents (calculate, remember, recall, help, greeting) are kept. Its
+    /// other decisions are kept too, unless the closest capability is one routed by meaning
+    /// only (it declares examples but no keywords): the intent model was trained before such
+    /// capabilities existed and cannot know them, while their examples can.
+    pub fn apply_semantic(&mut self, scored: &[(Route, f64)], entries: &[Entry]) {
+        self.meaning = Some(json!(scored
+            .iter()
+            .take(3)
+            .map(|(r, s)| json!({"component": r.component, "capability": r.capability, "score": (s * 1e4).round() / 1e4}))
+            .collect::<Vec<_>>()));
+        let routes = crate::router::select(scored);
+        if routes.is_empty() {
+            return;
+        }
+        let meaning_only = |r: &Route| {
+            entries.iter().filter(|e| e.id == r.component).filter_map(|e| e.manifest.as_ref()).flat_map(|m| &m.capabilities).any(|c| {
+                c.name == r.capability && c.routing.as_ref().is_some_and(|rt| rt.keywords.is_empty())
+            })
+        };
+        // What keywords decided, or nobody understood, may be routed by meaning. What the
+        // intent model decided (a listing, a property search, out of scope) is overridden only
+        // by a capability the model cannot know: one declared by examples alone. Measured on
+        // the intent test sets: without this, off-topic questions ("كم سعر الدولار في السوق
+        // السوداء؟") reached the listing Experts by meaning.
+        let overridable = match self.intent {
+            Intent::Delegate { .. } | Intent::Unknown | Intent::Handoff { .. } if self.source == "model" => meaning_only(&routes[0]),
+            Intent::Delegate { .. } | Intent::Unknown => true,
+            _ => false,
+        };
+        if !overridable {
+            return;
+        }
+        self.before_meaning = Some((self.intent.clone(), self.source));
+        self.intent = Intent::Delegate { routes };
+        self.source = "meaning";
+    }
+
     /// Intent type as named in the JSON output ("calculate", "delegate", ...).
     pub fn kind(&self) -> &'static str {
         match self.intent {
@@ -122,8 +173,9 @@ impl Understanding {
             Intent::Recall { .. } => "recall",
             Intent::Capabilities => "capabilities",
             Intent::Delegate { .. } => "delegate",
-            Intent::Search { .. } => "search",
+            Intent::Handoff { .. } => "handoff",
             Intent::Greeting => "greeting",
+            Intent::Instruct => "instruct",
             Intent::Unknown => "unknown",
         }
     }
@@ -197,14 +249,15 @@ impl Understanding {
                     (!routes.is_empty()).then_some(Intent::Delegate { routes })
                 }
             },
-            "property.search" => Some(Intent::Search { query: core }),
             "greeting" => Some(Intent::Greeting),
             "help" => Some(Intent::Capabilities),
             "memory.remember" => Some(Intent::Remember { text: core }),
             "memory.recall" => Some(Intent::Recall { query: core.trim_end_matches(['?', '؟']).trim_end().to_string() }),
             "calculate" => logic::find_expression(&core).map(|(expression, _)| Intent::Calculate { expression }),
             "out_of_scope" if !matches!(self.intent, Intent::Delegate { .. }) || confidence >= MODEL_VETO_CONFIDENCE => Some(Intent::Unknown),
-            _ => None,
+            "out_of_scope" => None,
+            // Any other label is whatever an installed Expert claims (routing `intents`).
+            label => intent_route(label, entries),
         };
         if let Some(i) = new {
             self.intent = i;
@@ -255,7 +308,9 @@ pub fn all_routes(entries: &[Entry]) -> Vec<Route> {
     let mut out = Vec::new();
     for e in entries.iter().filter(|e| e.usable()) {
         let Some(m) = &e.manifest else { continue };
-        for c in m.capabilities.iter().filter(|c| c.routing.is_some()) {
+        // only capabilities routable by keywords: one that declares examples only is reached
+        // by meaning, never by this catch-all
+        for c in m.capabilities.iter().filter(|c| c.routing.as_ref().is_some_and(|r| !r.keywords.is_empty())) {
             out.push(Route { component: e.id.clone(), capability: c.name.clone(), hits: vec![] });
         }
     }
@@ -291,8 +346,11 @@ fn classify(original: &str, normalized: &str, entries: &[Entry]) -> Intent {
             return Intent::Calculate { expression: expr };
         }
     }
-    if strip_prefix(original, normalized, SEARCH_PREFIXES).is_some_and(|rest| !rest.trim().is_empty()) {
-        return Intent::Search { query: original.to_string() };
+    if let Some(route) = exclusive_route(normalized, entries) {
+        return Intent::Handoff { route };
+    }
+    if strip_prefix(original, normalized, INSTRUCT_PREFIXES).is_some_and(|rest| !rest.trim().is_empty()) {
+        return Intent::Instruct;
     }
     let routes = route(normalized, entries);
     if routes.is_empty() {
@@ -300,6 +358,42 @@ fn classify(original: &str, normalized: &str, entries: &[Entry]) -> Intent {
     } else {
         Intent::Delegate { routes }
     }
+}
+
+fn pattern_matches(pat: &str, normalized: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<regex::Regex>>>> = OnceLock::new();
+    let mut c = CACHE.get_or_init(Default::default).lock().unwrap();
+    c.entry(pat.to_string()).or_insert_with(|| regex::Regex::new(pat).ok()).as_ref().is_some_and(|re| re.is_match(normalized))
+}
+
+/// The capability that takes this whole request: manifest routing `exclusive` with a
+/// pattern that matches. Public so the engine can keep such requests in one piece.
+pub fn exclusive_route(normalized: &str, entries: &[Entry]) -> Option<Route> {
+    for e in entries.iter().filter(|e| e.usable()) {
+        let Some(m) = &e.manifest else { continue };
+        for c in &m.capabilities {
+            let Some(r) = c.routing.as_ref().filter(|r| r.exclusive) else { continue };
+            if let Some(p) = r.patterns.iter().find(|p| pattern_matches(p, normalized)) {
+                return Some(Route { component: e.id.clone(), capability: c.name.clone(), hits: vec![format!("pattern {p}")] });
+            }
+        }
+    }
+    None
+}
+
+/// An intent-model label that a manifest claims (routing `intents`).
+fn intent_route(label: &str, entries: &[Entry]) -> Option<Intent> {
+    for e in entries.iter().filter(|e| e.usable()) {
+        let Some(m) = &e.manifest else { continue };
+        for c in &m.capabilities {
+            let Some(r) = c.routing.as_ref().filter(|r| r.intents.iter().any(|i| i == label)) else { continue };
+            let route = Route { component: e.id.clone(), capability: c.name.clone(), hits: vec![format!("intent {label}")] };
+            return Some(if r.exclusive { Intent::Handoff { route } } else { Intent::Delegate { routes: vec![route] } });
+        }
+    }
+    None
 }
 
 /// Every usable capability whose manifest routing vocabulary matches the request.
@@ -332,11 +426,12 @@ impl Understanding {
             Intent::Capabilities => json!({"type": "capabilities"}),
             Intent::Delegate { routes } => json!({"type": "delegate", "routes": routes.iter().map(|r| json!({
                 "component": r.component, "capability": r.capability, "matched": r.hits})).collect::<Vec<_>>()}),
-            Intent::Search { query } => json!({"type": "search", "query": query}),
+            Intent::Handoff { route } => json!({"type": "handoff", "component": route.component, "capability": route.capability}),
             Intent::Greeting => json!({"type": "greeting"}),
+            Intent::Instruct => json!({"type": "instruct"}),
             Intent::Unknown => json!({"type": "unknown"}),
         };
-        json!({"language": self.language, "normalized": self.normalized, "intent": intent, "source": self.source, "model": self.model})
+        json!({"language": self.language, "normalized": self.normalized, "intent": intent, "source": self.source, "model": self.model, "meaning": self.meaning})
     }
 }
 
@@ -379,8 +474,8 @@ mod tests {
         let mut u = understand("شقة صغيرة للكراء ما تفوتش 3 ملايين", &[]);
         assert!(u.needs_model());
         assert_eq!(u.source, "none");
-        u.apply_model("property.search", 0.9, &[]);
-        assert!(matches!(u.intent, Intent::Search { .. }));
+        u.apply_model("property.search", 0.9, &[search_entry()]);
+        assert!(matches!(u.intent, Intent::Handoff { .. }));
         assert_eq!(u.source, "model");
 
         let mut low = understand("bonjour", &[]);
@@ -409,12 +504,27 @@ mod tests {
         assert_eq!(listing.intent, Intent::Unknown, "no listing Expert installed: nothing to delegate to");
     }
 
+    /// A minimal Expert that claims searches by pattern and by intent label.
+    pub(crate) fn search_entry() -> Entry {
+        let m: crate::manifest::Manifest = serde_json::from_value(json!({
+            "id": "real-estate", "version": "1.0.0", "kind": "expert", "protocol": 1, "entrypoint": {"command": "x", "args": []},
+            "capabilities": [{"name": "property.search", "description": "", "input_schema": {}, "output_schema": {},
+                "routing": {"patterns": ["^(je cherche|i'm looking for|راني نحوس علي) \\S"], "intents": ["property.search"], "exclusive": true,
+                            "input_template": {"text": "$TEXT"}, "output_path": ""}}],
+            "dependencies": {"components": [], "packages": []}, "runtime": {"language": "rust", "requires": "native"},
+            "hardware": {"cpu_features": [], "gpu": "none"}, "memory": {"idle_mb": 1, "loaded_mb": 1}, "execution_modes": ["process"],
+            "compatibility": {"core": "*", "os": ["windows"]}, "health": {"startup_timeout_ms": 1, "invoke_timeout_ms": 1}, "errors": {"on_crash": "restart", "max_restarts": 1}})).unwrap();
+        Entry { id: "real-estate".into(), dir: Default::default(), versions: vec!["1.0.0".into()], active: Some("1.0.0".into()), enabled: true, manifest: Some(m), problems: vec![] }
+    }
+
     #[test]
-    fn searches_are_recognised_by_rules_in_three_languages() {
+    fn exclusive_experts_take_requests_by_pattern() {
+        let e = [search_entry()];
         for t in ["راني نحوس على شقة F3 للكراء في وهران", "Je cherche une villa à Alger", "I'm looking for land in Tlemcen"] {
-            assert_eq!(intent(t), Intent::Search { query: t.into() }, "{t}");
+            assert!(matches!(understand(t, &e).intent, Intent::Handoff { .. }), "{t}");
+            assert_eq!(understand(t, &[]).intent, Intent::Unknown, "without the Expert the Core knows nothing of searches: {t}");
         }
-        assert_eq!(intent("نحوس"), Intent::Unknown, "a bare verb is not a search");
+        assert_eq!(understand("نحوس", &e).intent, Intent::Unknown, "a bare verb is not a search");
     }
 
     #[test]
@@ -449,5 +559,21 @@ mod tests {
         assert_eq!(intent("tell me a story about dragons"), Intent::Unknown);
         assert_eq!(intent(""), Intent::Unknown);
         assert_eq!(intent("remember"), Intent::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::*;
+
+    #[test]
+    fn instructions_and_order_lists_are_not_listings() {
+        assert_eq!(understand("صنف هذه الرسائل حسب الموضوع", &[]).intent, Intent::Instruct);
+        assert_eq!(understand("Translate to French: the flat is free next week", &[]).intent, Intent::Instruct);
+        // a bare verb with nothing after it is not a task
+        assert_eq!(understand("لخص", &[]).intent, Intent::Unknown);
+        // listings and the Core's own intents are unchanged
+        assert_eq!(understand("فيلا R+1 للبيع 300م", &[]).intent, Intent::Unknown);
+        assert_eq!(understand("calculate 2 + 2", &[]).intent, Intent::Calculate { expression: "2 + 2".into() });
     }
 }

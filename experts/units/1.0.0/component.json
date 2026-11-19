@@ -1,0 +1,123 @@
+{
+  "id": "units",
+  "version": "1.0.0",
+  "kind": "expert",
+  "description": "Converts area (m², hectares, ares, km², square feet), length (m, km, cm) and Algerian money (dinar, centime, colloquial مليون / مليار in centimes) in Arabic, Darija, French and English. Deterministic, native Rust, no model.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/units",
+    "args": []
+  },
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 4,
+    "loaded_mb": 4,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows",
+      "linux",
+      "macos"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 3000,
+    "invoke_timeout_ms": 5000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "capabilities": [
+    {
+      "name": "units.convert",
+      "description": "Convert a quantity to another unit: area, length, Algerian money (one result per input text).",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "conversions"
+        ],
+        "properties": {
+          "conversions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "routing": {
+        "examples": [
+          "حول 3 هكتار الى متر مربع",
+          "كم متر مربع في 2 هكتار",
+          "شحال يجي 5000 متر بالهكتار",
+          "1.5 هكتار كم متر",
+          "شحال 2 مليار بالدينار",
+          "حول 750 مليون الى دينار",
+          "كم سنتيم في 1000 دينار",
+          "3 ملايين شحال بالدج",
+          "حول 12 كيلومتر الى متر",
+          "كم دينار في مليار سنتيم",
+          "convertir 2 hectares en mètres carrés",
+          "combien de m² dans 4 ha",
+          "1 milliard en dinars ça fait combien",
+          "convertir 500 millions de centimes en DA",
+          "3 km en mètres",
+          "combien d'hectares font 25000 m2",
+          "transformer 80 ares en m²",
+          "2000000 DA en milliards",
+          "convert 5 hectares to square meters",
+          "how many square feet is 120 m2",
+          "how many dinars is 3 billion centimes",
+          "convert 2 km to meters",
+          "what is 10000 m2 in hectares",
+          "1 square kilometer to hectares",
+          "convert 900 million centimes to dinars",
+          "how many acres... I mean hectares in 50000 square meters"
+        ],
+        "input_template": {
+          "texts": [
+            "$TEXT"
+          ]
+        },
+        "output_path": "/conversions/0"
+      }
+    }
+  ]
+}

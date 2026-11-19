@@ -22,8 +22,8 @@ pub enum StepKind {
     Ask,
     /// Save the earlier listing / search, with the fields the Experts extracted.
     RememberFrom,
-    /// Price per square metre of the earlier listing.
-    PricePerM2,
+    /// A calculation an Expert declares (`derived` in its manifest), on the earlier result.
+    Derived(usize),
     /// An expression that names fields of the earlier result ("price * 1.1").
     CalculateFrom,
 }
@@ -33,7 +33,7 @@ impl StepKind {
         match self {
             StepKind::Ask => "ask",
             StepKind::RememberFrom => "remember_from",
-            StepKind::PricePerM2 => "price_per_m2",
+            StepKind::Derived(_) => "derived",
             StepKind::CalculateFrom => "calculate_from",
         }
     }
@@ -166,37 +166,44 @@ pub fn is_remember_ref(clause: &str) -> bool {
     REMEMBER_REF.iter().any(|r| text::normalize(r) == n)
 }
 
-const PRICE_PER_M2: &[&str] = &[
-    "price per m2", "price per m²", "price per square meter", "price per square metre", "price per meter", "price per metre",
-    "prix au m2", "prix au m²", "prix du m2", "prix du m²", "prix au metre", "prix au mètre", "prix du metre", "prix du mètre",
-    "prix par m2", "prix par m²", "سعر المتر", "ثمن المتر", "سعر المتر المربع",
-];
-
-pub fn is_price_per_m2(clause: &str) -> bool {
-    let n = text::normalize(clause);
-    PRICE_PER_M2.iter().any(|p| text::contains_phrase(&n, &text::normalize(p)))
+/// What the installed Experts declare: derived calculations and the words naming their
+/// result fields. The planner holds no domain vocabulary of its own.
+#[derive(Debug, Clone, Default)]
+pub struct Vocab {
+    pub derived: Vec<crate::manifest::Derived>,
+    pub field_words: Vec<(String, String)>,
 }
 
-/// Words that name a field of a listing result, with the field they stand for.
-pub const FIELD_WORDS: &[(&str, &str)] = &[
-    ("price", "price_in_million"), ("prix", "price_in_million"), ("السعر", "price_in_million"), ("سعر", "price_in_million"),
-    ("الثمن", "price_in_million"), ("ثمن", "price_in_million"),
-    ("area", "area_m2"), ("surface", "area_m2"), ("superficie", "area_m2"), ("المساحة", "area_m2"), ("مساحة", "area_m2"),
-];
+impl Vocab {
+    pub fn from_entries(entries: &[crate::registry::Entry]) -> Vocab {
+        let mut v = Vocab::default();
+        for m in entries.iter().filter(|e| e.usable()).filter_map(|e| e.manifest.as_ref()) {
+            v.derived.extend(m.derived.iter().cloned());
+            v.field_words.extend(m.field_words.iter().map(|(w, f)| (text::normalize(w), f.clone())));
+        }
+        v
+    }
+
+    /// Which declared calculation a clause asks for.
+    pub fn derived_of(&self, clause: &str) -> Option<usize> {
+        let n = text::normalize(clause);
+        self.derived.iter().position(|d| d.phrases.iter().any(|p| text::contains_phrase(&n, &text::normalize(p))))
+    }
+}
 
 /// Replace field words by values from `lookup`. Returns None when the clause names no
 /// field; Err(field) when a named field has no value.
-pub fn substitute(clause: &str, lookup: impl Fn(&str) -> Option<String>) -> Option<Result<String, &'static str>> {
+pub fn substitute(clause: &str, vocab: &Vocab, lookup: impl Fn(&str) -> Option<String>) -> Option<Result<String, String>> {
     let mut used = false;
     let mut out = Vec::new();
     for tok in clause.split_whitespace() {
         let n = norm(tok);
-        match FIELD_WORDS.iter().find(|(w, _)| text::normalize(w) == n) {
+        match vocab.field_words.iter().find(|(w, _)| *w == n) {
             Some((_, field)) => {
                 used = true;
                 match lookup(field) {
                     Some(v) => out.push(v),
-                    None => return Some(Err(field)),
+                    None => return Some(Err(field.clone())),
                 }
             }
             None => out.push(tok.to_string()),
@@ -206,13 +213,13 @@ pub fn substitute(clause: &str, lookup: impl Fn(&str) -> Option<String>) -> Opti
 }
 
 /// A clause that computes something from fields of an earlier result.
-pub fn is_field_calculation(clause: &str) -> bool {
-    matches!(substitute(clause, |_| Some("7".into())), Some(Ok(s)) if logic::find_expression(&s).is_some())
+pub fn is_field_calculation(clause: &str, vocab: &Vocab) -> bool {
+    matches!(substitute(clause, vocab, |_| Some("7".into())), Some(Ok(s)) if logic::find_expression(&s).is_some())
 }
 
 /// Build the plan. `intents[i]` is the understood intent type of clause i ("delegate",
 /// "search", "remember", ...); listings and searches are what later clauses refer to.
-pub fn build(clauses: &[String], intents: &[&str]) -> Vec<Step> {
+pub fn build(clauses: &[String], intents: &[&str], vocab: &Vocab) -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::new();
     let mut last_source: Option<usize> = None;
     for (i, c) in clauses.iter().enumerate() {
@@ -221,9 +228,9 @@ pub fn build(clauses: &[String], intents: &[&str]) -> Vec<Step> {
         // than letting the intent model guess what "it" is).
         let kind = if is_remember_ref(c) {
             StepKind::RememberFrom
-        } else if is_price_per_m2(c) {
-            StepKind::PricePerM2
-        } else if last_source.is_some() && is_field_calculation(c) {
+        } else if let Some(d) = vocab.derived_of(c) {
+            StepKind::Derived(d)
+        } else if last_source.is_some() && is_field_calculation(c, vocab) {
             StepKind::CalculateFrom
         } else {
             StepKind::Ask
@@ -233,7 +240,7 @@ pub fn build(clauses: &[String], intents: &[&str]) -> Vec<Step> {
             (_, Some(d)) => vec![d],
         };
         let level = depends_on.iter().map(|&d| steps[d].level + 1).max().unwrap_or(0);
-        if kind == StepKind::Ask && matches!(intents.get(i), Some(&"delegate") | Some(&"search")) {
+        if kind == StepKind::Ask && matches!(intents.get(i), Some(&"delegate") | Some(&"handoff")) {
             last_source = Some(i);
         }
         steps.push(Step { index: i, text: c.clone(), kind, depends_on, level });
@@ -244,6 +251,15 @@ pub fn build(clauses: &[String], intents: &[&str]) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vocab() -> Vocab {
+        let f = |w: &str, f: &str| (text::normalize(w), f.to_string());
+        Vocab {
+            derived: vec![crate::manifest::Derived { name: "price_per_m2".into(), phrases: vec!["price per m2".into(), "سعر المتر".into(), "prix au m2".into()],
+                                                     expression: "price_in_million * 10000 / area_m2".into(), unit: "DA/m²".into() }],
+            field_words: vec![f("price", "price_in_million"), f("prix", "price_in_million"), f("السعر", "price_in_million"), f("area", "area_m2")],
+        }
+    }
 
     #[test]
     fn single_requests_and_listings_are_not_split() {
@@ -289,12 +305,12 @@ mod tests {
     fn later_clauses_depend_on_the_listing_they_refer_to() {
         let clauses: Vec<String> = ["villa 300 m2 4000 million", "save it", "calculate the price per m2", "price * 1.1", "calculate 2 + 2"]
             .iter().map(|s| s.to_string()).collect();
-        let plan = build(&clauses, &["delegate", "remember", "unknown", "unknown", "calculate"]);
+        let plan = build(&clauses, &["delegate", "remember", "unknown", "unknown", "calculate"], &vocab());
         let kinds: Vec<_> = plan.iter().map(|s| (s.kind.clone(), s.depends_on.clone(), s.level)).collect();
         assert_eq!(kinds, vec![
             (StepKind::Ask, vec![], 0),
             (StepKind::RememberFrom, vec![0], 1),
-            (StepKind::PricePerM2, vec![0], 1),
+            (StepKind::Derived(0), vec![0], 1),
             (StepKind::CalculateFrom, vec![0], 1),
             (StepKind::Ask, vec![], 0),
         ]);
@@ -303,7 +319,7 @@ mod tests {
     #[test]
     fn references_without_an_earlier_listing_have_no_dependency() {
         let clauses: Vec<String> = ["calculate 2 + 2", "save it", "price * 2"].iter().map(|s| s.to_string()).collect();
-        let plan = build(&clauses, &["calculate", "remember", "unknown"]);
+        let plan = build(&clauses, &["calculate", "remember", "unknown"], &vocab());
         assert_eq!(plan[1].kind, StepKind::RememberFrom);
         assert!(plan[1].depends_on.is_empty());
         assert_eq!(plan[2].kind, StepKind::Ask, "a field calculation with no source is an ordinary request");
@@ -312,11 +328,13 @@ mod tests {
     #[test]
     fn field_substitution() {
         let look = |f: &str| match f { "price_in_million" => Some("4000".to_string()), "area_m2" => Some("300".to_string()), _ => None };
-        assert_eq!(substitute("price / area", look), Some(Ok("4000 / 300".into())));
-        assert_eq!(substitute("السعر ضرب 2", look), Some(Ok("4000 ضرب 2".into())));
-        assert_eq!(substitute("price / area", |_| None), Some(Err("price_in_million")));
-        assert_eq!(substitute("2 + 2", look), None);
-        assert!(is_field_calculation("prix fois 1.1"));
-        assert!(!is_field_calculation("le prix est bon"));
+        let v = vocab();
+        assert_eq!(substitute("price / area", &v, look), Some(Ok("4000 / 300".into())));
+        assert_eq!(substitute("السعر ضرب 2", &v, look), Some(Ok("4000 ضرب 2".into())));
+        assert_eq!(substitute("price / area", &v, |_| None), Some(Err("price_in_million".into())));
+        assert_eq!(substitute("2 + 2", &v, look), None);
+        assert!(is_field_calculation("prix fois 1.1", &v));
+        assert!(!is_field_calculation("le prix est bon", &v));
+        assert!(!is_field_calculation("prix fois 1.1", &Vocab::default()), "without an Expert the Core knows no fields");
     }
 }

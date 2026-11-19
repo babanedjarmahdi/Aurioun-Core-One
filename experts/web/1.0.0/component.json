@@ -1,0 +1,214 @@
+{
+  "id": "web",
+  "version": "1.0.0",
+  "kind": "tool",
+  "description": "The internet for every component, through the operating system's curl (TLS by Windows): keyless web search (pluggable providers), page fetch as readable text, Wikipedia knowledge in any language, HTTP JSON APIs (writes need approval), URL watching with url.changed events. Local and private addresses refused unless listed in permissions.net.hosts.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/web",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "web.search",
+      "description": "Search the web (DuckDuckGo HTML, no key): title, url, snippet.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "region": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "web.fetch",
+      "description": "A web page as readable text (title, text; scripts and styles removed).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "max_chars": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "knowledge.lookup",
+      "description": "Encyclopedic summary from Wikipedia in a language (ar, fr, en, ...).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "lang": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "api.call",
+      "description": "HTTP request to an API on a host listed in permissions.net.hosts (json body optional). Non-GET needs approval when required.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "object"
+          },
+          "json": {},
+          "body": {
+            "type": "string"
+          },
+          "timeout_s": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "url.watch",
+      "description": "Check a URL every every_s seconds (min 30) and emit url.changed when the content changes.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "every_s": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "url.unwatch",
+      "description": "Stop watching a URL.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "url.watches",
+      "description": "Current URL watches.",
+      "languages": [],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 12,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 60000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [
+    "net"
+  ],
+  "persistent": true
+}

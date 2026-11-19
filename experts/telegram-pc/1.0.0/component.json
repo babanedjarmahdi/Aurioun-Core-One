@@ -1,0 +1,126 @@
+{
+  "id": "telegram-pc",
+  "version": "1.0.0",
+  "kind": "expert",
+  "description": "Owner-only Telegram control of Aurioun (rewrite of telegram_pc_agent): free text runs an agent whose tools are Aurioun's capabilities (desktop, files, web, reasoning, databases, Experts) through the Core, so permissions, approvals and the audit apply; approvals arrive with approve/reject buttons; notifications for event rules. Model: Groq, Gemini or Ollama (OpenAI-compatible).",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/telegram-pc",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "telegram.handle",
+      "description": "Process one Telegram update from the owner (sent by the Expert's own poller).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "update"
+        ],
+        "properties": {
+          "update": {
+            "type": "object"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "telegram.send",
+      "description": "Send a message (and optionally a photo from a file path) to the owner on Telegram.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "photo_path": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "telegram.notify_approval",
+      "description": "Send a pending approval to the owner with approve/reject buttons (used by the approval.requested rule).",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "event"
+        ],
+        "properties": {
+          "event": {
+            "type": "object"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "telegram.check",
+      "description": "Check the bot token and settings without sending anything.",
+      "languages": [],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 12,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 900000,
+    "idle_unload_s": 0
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [
+    "net"
+  ],
+  "persistent": true
+}

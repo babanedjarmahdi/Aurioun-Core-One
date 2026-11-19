@@ -1,0 +1,51 @@
+{
+  "runtimes": {
+    "python": ".venv-experts/Scripts/python.exe",
+    "node": "node",
+    "psql": "E:/New folder (3)/TRF Project/pgsql/bin/psql.exe"
+  },
+  "permissions": {
+    "fs_read": [
+      "data/files"
+    ],
+    "fs_write": [
+      "data/files"
+    ],
+    "net": {
+      "enabled": true,
+      "hosts": []
+    },
+    "db": {
+      "enabled": false,
+      "connections": {},
+      "allow_writes": false
+    },
+    "exec": {
+      "enabled": false,
+      "commands": []
+    },
+    "desktop": {
+      "enabled": true,
+      "apps": []
+    },
+    "approvers": [
+      "telegram-pc"
+    ],
+    "approval": "required"
+  },
+  "events": {
+    "rules": [
+      {
+        "on": {
+          "type": "approval.requested"
+        },
+        "do": {
+          "capability": "telegram.notify_approval",
+          "input": {
+            "event": "$event"
+          }
+        }
+      }
+    ]
+  }
+}

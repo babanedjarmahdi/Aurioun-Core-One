@@ -1,0 +1,13 @@
+[package]
+name = "acp"
+description = "Component side of the Aurioun Component Protocol: request loop, calls to the Core, events, permission grant"
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "acp"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { workspace = true }

@@ -216,6 +216,17 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
         ("POST", ["v1", "components", id, "unload"]) => engine.unload(id),
         ("DELETE", ["v1", "components", id, "versions", v]) => engine.remove(id, v),
         ("POST", ["v1", "diagnose"]) => Ok(engine.diagnose()),
+        ("GET", ["v1", "approvals"]) => Ok(engine.approvals()),
+        ("POST", ["v1", "approvals", id, "approve"]) => engine.approve(id),
+        ("POST", ["v1", "approvals", id, "reject"]) => engine.reject(id),
+        ("GET", ["v1", "events"]) => Ok(engine.events(100)),
+        ("GET", ["v1", "language-models"]) => engine.models(),
+        ("POST", ["v1", "language-models", "use"]) => body_str(req, "model").and_then(|m| engine.models_use(m)),
+        ("POST", ["v1", "language-models", "pull"]) => {
+            let id = body_str(req, "model").unwrap_or("auto");
+            engine.models_pull(id, &mut |m: &str| eprintln!("{m}"))
+        }
+        ("DELETE", ["v1", "language-models", id]) => engine.models_remove(id),
         ("POST", ["v1", "refresh"]) => engine.refresh().map(|_| engine.components()),
         ("POST", ["v1", "ask"]) => body_str(req, "text").map(|t| engine.ask(t)),
         ("POST", ["v1", "invoke"]) => body_str(req, "capability").and_then(|c| {

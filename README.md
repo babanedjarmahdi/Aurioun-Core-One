@@ -10,6 +10,9 @@ answer at all.
 - Experts are separate processes in any language, behind one small protocol
   (`spec/PROTOCOL.md`). A crashing, hanging or leaking Expert is contained and restarted.
 - GPU, Ollama and Hermes are all optional; none is needed to run.
+- An optional local language model (Mixture-of-Experts by default) answers what nothing
+  else understands, marked unverified. The Core picks the model that fits each machine
+  (`aurioun models`), or uses the one pinned in `config/aurioun.json`.
 
 Read **`STATUS.md`** for what is verified, what is not, and the known limitations.
 
@@ -21,6 +24,8 @@ experts/<id>/<version>/  installed Experts: component.json + code + model
   listing-classifier/2.1.0   native Rust classifier (active); 2.0.0 / 1.0.0 kept for rollback
   listing-rules/2.0.0        rule-based extractor, native Rust (active); 1.x JavaScript kept
   text-encoder/1.1.0         multilingual encoder + intent head, native Rust (active)
+  llm-local/1.0.0            optional local language model runner (llama.cpp); the model
+                             itself is chosen per machine, see docs/LANGUAGE_MODELS.md
 experts-src/             source of native Experts (Rust workspace members)
 spec/                    component manifest schema + protocol
 training/                exporters from training environments to Expert formats
@@ -97,5 +102,6 @@ Results and their interpretation: `docs/BENCHMARKS.md`, `docs/COMPATIBILITY.md`.
 | Dependencies | `docs/DEPENDENCIES.md` |
 | Benchmark report | `docs/BENCHMARKS.md` |
 | CPU compatibility (target laptops) | `docs/COMPATIBILITY.md` |
+| Local language models (MoE, auto choice per machine) | `docs/LANGUAGE_MODELS.md` |
 | Ollama and Hermes | `docs/INTEGRATIONS.md` |
 | Audit of the original project | `docs/AUDIT.md` |

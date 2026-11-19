@@ -1,0 +1,124 @@
+{
+  "id": "reason",
+  "version": "1.0.0",
+  "kind": "tool",
+  "description": "Deterministic decision-making and logic for every component, each answer with its explanation: weighted decision matrix, forward-chaining if/then rules over facts, field-by-field comparison of two records.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/reason",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "reason.decide",
+      "description": "Rank options by weighted criteria (goal max, min, target or match); returns best, ranking with per-criterion scores, margin and close_call.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "options",
+          "criteria"
+        ],
+        "properties": {
+          "options": {
+            "type": "array"
+          },
+          "criteria": {
+            "type": "array"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "reason.rules",
+      "description": "Apply if/then rules to facts until nothing changes (ops ==, !=, >, >=, <, <=, in, contains, exists; all/any); returns facts and the rules that fired.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "facts": {
+            "type": "object"
+          },
+          "rules": {
+            "type": "array"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "reason.compare",
+      "description": "Compare two records field by field: same, different (with numeric difference and percent), only in a, only in b.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "properties": {
+          "a": {
+            "type": "object"
+          },
+          "b": {
+            "type": "object"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 4,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 30000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [],
+  "persistent": false
+}

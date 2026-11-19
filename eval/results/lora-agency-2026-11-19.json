@@ -1,0 +1,78 @@
+{
+ "label": "lora-agency-2026-11-19",
+ "date": "2026-11-19 15:38",
+ "hardware": {
+  "arch": "x86_64",
+  "core_rss_mb": 8.5,
+  "cpu_features": [
+   "sse2",
+   "sse3",
+   "ssse3",
+   "sse4.1",
+   "sse4.2",
+   "popcnt",
+   "avx",
+   "f16c",
+   "fma",
+   "avx2"
+  ],
+  "logical_cpus": 12,
+  "os": "windows",
+  "ram_available_mb": 7179.0,
+  "ram_total_mb": 16237.0
+ },
+ "components": {
+  "commerce": "1.0.0",
+  "db": "1.0.0",
+  "desktop": "1.0.0",
+  "fs": "1.0.0",
+  "listing-classifier": "2.1.1",
+  "listing-rules": "2.1.1",
+  "llm-local": "1.0.0",
+  "real-estate": "1.0.0",
+  "reason": "1.0.0",
+  "telegram-pc": "1.0.0",
+  "text-encoder": "1.1.0",
+  "tools": "1.0.0",
+  "units": "1.0.0",
+  "web": "1.0.0"
+ },
+ "suites": {
+  "quantities": {
+   "n": 40,
+   "rules_accuracy": 1.0,
+   "by_lang": {
+    "ar": "7/7",
+    "ar-dz": "21/21",
+    "en": "4/4",
+    "fr": "6/6",
+    "mixed": "2/2"
+   },
+   "model_accuracy": 0.95,
+   "model_n": 40,
+   "errors": [],
+   "model_errors": [
+    {
+     "id": "k09",
+     "expected": 10,
+     "model": 20
+    },
+    {
+     "id": "k26",
+     "expected": 5,
+     "model": 15
+    }
+   ],
+   "seconds": 11.4
+  },
+  "orders": {
+   "lists": 8,
+   "lists_exact": 8,
+   "orders": 25,
+   "orders_correct": 25,
+   "order_accuracy": 1.0,
+   "details": [],
+   "seconds": 3.1
+  }
+ }
+}

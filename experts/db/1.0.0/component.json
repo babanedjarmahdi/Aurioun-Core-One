@@ -1,0 +1,165 @@
+{
+  "id": "db",
+  "version": "1.0.0",
+  "kind": "tool",
+  "description": "Databases for every component through named connections (permissions.db.connections; no component sees a password): schema, SQL with $1..$n parameters inside a READ ONLY transaction (writes only when allowed, and approved), and query watching with db.changed events. PostgreSQL via psql (runtimes.psql).",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/db",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "db.tables",
+      "description": "Tables and their columns.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "connection"
+        ],
+        "properties": {
+          "connection": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "db.query",
+      "description": "Run one SQL statement with parameters; read-only unless writes are allowed and approved.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "connection",
+          "sql"
+        ],
+        "properties": {
+          "connection": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "params": {
+            "type": "array"
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "db.watch",
+      "description": "Run a read query every every_s seconds (min 10); emit db.changed when its result changes.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "connection",
+          "sql"
+        ],
+        "properties": {
+          "connection": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "every_s": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "db.unwatch",
+      "description": "Stop a query watch.",
+      "languages": [],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "db.watches",
+      "description": "Current query watches.",
+      "languages": [],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 12,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 30000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [
+    "db"
+  ],
+  "persistent": true
+}

@@ -29,6 +29,16 @@ Components
   enable <id> | disable <id>
   load <id> | unload <id>          (only meaningful with a running server)
   diagnose                         start, load and health-check every component
+  approvals                        writing actions waiting for approval
+  approve <id> | reject <id>       run or drop a pending action
+  events [n]                       last events from components (needs a running server
+                                   for live sources; shows this process's otherwise)
+
+Language model (optional; see docs/LANGUAGE_MODELS.md)
+  models                           catalog, what fits this machine, chosen and active model
+  models pull [auto|<id>]          download + verify a model and its runtime (default auto)
+  models use <auto|none|<id>>      choose the model in config/aurioun.json
+  models remove <id>               delete a downloaded model (not the active one)
 
 System
   serve [--port N]                 run the management + capability API on 127.0.0.1
@@ -96,7 +106,8 @@ fn main() {
         .or_else(|| std::env::current_exe().ok().and_then(|e| config::find_root(e.parent()?)))
         .unwrap_or_else(|| PathBuf::from("."));
     let cfg = Config::load(&root, cfg_file.as_deref()).unwrap_or_else(|e| fail(e));
-    let engine = Engine::new(cfg.clone()).unwrap_or_else(|e| fail(e));
+    let engine = Arc::new(Engine::new(cfg.clone()).unwrap_or_else(|e| fail(e)));
+    engine.attach();
     let rest = &args[1..];
     let joined = rest.join(" ");
     let ok = |r: Result<Value, CoreError>| print(&r.unwrap_or_else(|e| fail(e)));
@@ -132,6 +143,27 @@ fn main() {
         }
         "unload" => ok(engine.unload(need(rest, 0, "id"))),
         "diagnose" => print(&engine.diagnose()),
+        "approvals" => print(&engine.approvals()),
+        "approve" => {
+            let r = engine.approve(need(rest, 0, "approval id"));
+            engine.shutdown();
+            ok(r);
+        }
+        "reject" => ok(engine.reject(need(rest, 0, "approval id"))),
+        "events" => print(&engine.events(rest.first().and_then(|n| n.parse().ok()).unwrap_or(20))),
+        "models" => match rest.first().map(String::as_str) {
+            None | Some("list") => ok(engine.models()),
+            Some("pull") => {
+                let id = rest.get(1).map(String::as_str).unwrap_or("auto");
+                ok(engine.models_pull(id, &mut |m: &str| eprintln!("{m}")))
+            }
+            Some("use") => ok(engine.models_use(need(rest, 1, "model id, auto or none"))),
+            Some("remove") => ok(engine.models_remove(need(rest, 1, "model id"))),
+            Some(other) => {
+                eprintln!("unknown models command '{other}'\n\n{USAGE}");
+                std::process::exit(2);
+            }
+        },
         "mcp" => {
             engine.supervisor.start_sweeper();
             aurioun::mcp::serve_stdio(&engine);
@@ -145,8 +177,11 @@ fn main() {
                 .and_then(|i| rest.get(i + 1))
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(cfg.api_port);
-            let engine = Arc::new(engine);
             engine.supervisor.start_sweeper();
+            let started = engine.start_persistent();
+            if started.as_array().is_some_and(|a| !a.is_empty()) {
+                eprintln!("persistent components: {started}");
+            }
             let r = api::serve(engine, port, |p| {
                 // One machine-readable line so scripts know the API is up.
                 println!("{}", json!({"listening": format!("http://127.0.0.1:{p}"), "pid": std::process::id()}));

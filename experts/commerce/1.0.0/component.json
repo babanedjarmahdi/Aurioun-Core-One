@@ -1,0 +1,89 @@
+{
+  "id": "commerce",
+  "version": "1.0.0",
+  "kind": "expert",
+  "description": "Commerce domain outside the Core: order lists against a limited stock — each order's quantity read by rules (digits, Darija / Arabic / French / English number words, duals, model numbers ignored), checked by the language model when installed, and the stock allocated exactly, first come first served.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/commerce",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "orders.allocate",
+      "description": "Read the numbered orders (الطلب 1…, Order 1…, Commande 1…) and the stock, and allocate it: accepted, insufficient, out_of_stock.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "patterns": [
+          "(?s)(الطلبيه|طلبيه|الطلب|طلب|order|commande|request)\\s*#?\\d+\\b.*(الطلبيه|طلبيه|الطلب|طلب|order|commande|request)\\s*#?\\d+\\b"
+        ],
+        "exclusive": true,
+        "input_template": {
+          "text": "$TEXT"
+        },
+        "output_path": ""
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 6,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 120000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [],
+  "persistent": false
+}

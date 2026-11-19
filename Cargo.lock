@@ -3,6 +3,19 @@
 version = 4
 
 [[package]]
+name = "acp"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15,6 +28,7 @@ dependencies = [
 name = "aurioun-core"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -22,6 +36,40 @@ dependencies = [
 [[package]]
 name = "aurioun-kernels"
 version = "0.1.0"
+
+[[package]]
+name = "commerce-expert"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "serde_json",
+]
+
+[[package]]
+name = "db-tool"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "serde_json",
+]
+
+[[package]]
+name = "desktop-tool"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "miniz_oxide",
+ "serde_json",
+]
+
+[[package]]
+name = "fs-tool"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "regex",
+ "serde_json",
+]
 
 [[package]]
 name = "itoa"
@@ -40,9 +88,16 @@ dependencies = [
 
 [[package]]
 name = "listing-rules-native"
-version = "2.0.0"
+version = "2.2.0"
 dependencies = [
  "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "llm-local-native"
+version = "1.0.0"
+dependencies = [
  "serde_json",
 ]
 
@@ -51,6 +106,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -68,6 +132,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "real-estate-expert"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "reason-tool"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "serde_json",
 ]
 
 [[package]]
@@ -154,6 +235,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "telegram-pc"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "serde_json",
+]
+
+[[package]]
 name = "text-encoder-native"
 version = "1.0.0"
 dependencies = [
@@ -162,10 +251,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "tools-native"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "miniz_oxide",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "units-native"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "web-tool"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "serde_json",
+]
 
 [[package]]
 name = "zmij"

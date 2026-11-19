@@ -50,10 +50,17 @@ exchanges messages.
      routing. A request phrased as a question (ending in ? or ؟) is never a listing or a
      note to save: those two intents are set aside and the next one is used, its
      probability renormalised over what is left;
+   - routing by meaning (`router.rs`, `docs/ROUTING.md`): the same encoder pass gives the
+     request's vector, scored against every capability's declared `routing.examples`.
+     The closest capability (>= 0.55) takes requests that keywords decided or nobody
+     understood; it overrides a decision of the intent model only if it is a capability
+     the model cannot know (declared by examples alone). If every capability reached by
+     meaning declines, the Core answers as decided before;
    - otherwise `Unknown`, answered with `abstained`.
 
-   The result records `source` (`rules`, `model`, `keywords`, `none`) and the model's
-   prediction, so a wrong decision can be traced to the layer that made it.
+   The result records `source` (`rules`, `model`, `keywords`, `meaning`, `none`), the
+   model's prediction and the closest capabilities by meaning, so a wrong decision can be
+   traced to the layer that made it.
 
    Memory uses the same encoder through `text.embed`: a note is stored with its vector,
    and recall ranks by 0.7 x cosine + 0.3 x keyword share (BM25 divided by the score of a
