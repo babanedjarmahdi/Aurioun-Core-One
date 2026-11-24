@@ -77,6 +77,44 @@ fn model_read(text: &str, core: &mut Core) -> Value {
 use acp::{str_field, Component, Core, Result};
 use serde_json::{json, Value};
 
+/// Fields a person may correct, and what each may hold.
+const FEEDBACK_FIELDS: [&str; 7] = ["property_type", "deed_type", "status", "area_m2", "price_in_million", "price_per_meter", "location"];
+
+/// 1.2.0 `listing.feedback`: a person's correction of what the readers found in a listing
+/// (a conflict they settled, or a field they changed before saving). Appended to
+/// `<data>/feedback/listing-corrections.jsonl`, which `training/learn_from_feedback.py`
+/// turns into evaluation and training data. Nothing else is changed: the readers learn
+/// when the data is used, not here.
+fn feedback(input: &Value) -> Result {
+    let bad = |m: &str| Err(acp::Error { code: "INVALID_INPUT", message: m.into() });
+    let text = input["text"].as_str().map(str::trim).unwrap_or("");
+    if text.is_empty() || text.chars().count() > 5000 {
+        return bad("'text' must be a listing of 1 to 5000 characters");
+    }
+    let Some(corrections) = input["corrections"].as_array().filter(|c| !c.is_empty() && c.len() <= 20) else {
+        return bad("'corrections' must be an array of 1 to 20 items");
+    };
+    for c in corrections {
+        let field = c["field"].as_str().unwrap_or("");
+        if !FEEDBACK_FIELDS.contains(&field) {
+            return bad(&format!("unknown field '{field}'; one of {}", FEEDBACK_FIELDS.join(", ")));
+        }
+        if !(c["chosen"].is_string() || c["chosen"].is_number() || c["chosen"].is_null()) {
+            return bad("'chosen' must be a string, a number or null");
+        }
+    }
+    let grant = acp::Grant::from_env();
+    let dir = grant.data_dir().ok_or(acp::Error { code: "NOT_READY", message: "no data folder granted".into() })?.join("feedback");
+    std::fs::create_dir_all(&dir).map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let line = json!({"at": stamp, "source": input["source"].as_str().unwrap_or("unknown"), "text": text, "corrections": corrections});
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("listing-corrections.jsonl"))
+        .map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
+    writeln!(f, "{line}").map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
+    Ok(json!({"recorded": corrections.len(), "file": "feedback/listing-corrections.jsonl", "side_effect": true}))
+}
+
 struct RealEstate;
 
 impl Component for RealEstate {
@@ -84,10 +122,11 @@ impl Component for RealEstate {
         "real-estate"
     }
     fn capabilities(&self) -> Vec<&'static str> {
-        vec!["listing.price", "property.search", "listing.read"]
+        vec!["listing.price", "property.search", "listing.read", "listing.feedback"]
     }
     fn invoke(&mut self, cap: &str, input: &Value, core: &mut Core) -> Result {
         match cap {
+            "listing.feedback" => feedback(input),
             "listing.price" => {
                 let texts = input["texts"].as_array().ok_or_else(|| acp::Error { code: "INVALID_INPUT", message: "'texts' must be an array".into() })?;
                 let prices: Vec<Value> = texts

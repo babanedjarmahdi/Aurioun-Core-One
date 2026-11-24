@@ -16,6 +16,14 @@
         "ar",
         "fr"
       ],
+      "accuracy": {
+        "measured_on": "RE-Gold v0: 200 real Google Earth listings labelled by hand with the owner's conventions, 2026-11-24 (training/eval_re_gold.py)",
+        "fields": {
+          "property_type": 0.77,
+          "status": 0.95,
+          "deed_type": 0.82
+        }
+      },
       "input_schema": {
         "type": "object",
         "required": [

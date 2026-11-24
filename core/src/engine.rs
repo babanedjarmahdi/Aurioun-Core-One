@@ -376,11 +376,13 @@ impl Engine {
             .filter(|r| r["ok"] == json!(true))
             .map(|r| {
                 let (comp, cap) = (r["component"].as_str().unwrap_or("?"), r["capability"].as_str().unwrap_or(""));
-                let fallback = entries.iter().find(|e| e.id == comp).and_then(|e| e.manifest.as_ref())
-                    .and_then(|m| m.capabilities.iter().find(|c| c.name == cap)).and_then(|c| c.routing.as_ref()).is_some_and(|r| r.fallback);
+                let capability = entries.iter().find(|e| e.id == comp).and_then(|e| e.manifest.as_ref())
+                    .and_then(|m| m.capabilities.iter().find(|c| c.name == cap));
+                let fallback = capability.and_then(|c| c.routing.as_ref()).is_some_and(|r| r.fallback);
                 let source = if fallback { format!("{comp} (fallback)") } else { comp.to_string() };
                 let mut a = orchestrator::flatten(&source, &r["answer"], self.cfg.min_confidence);
                 a.fallback = fallback;
+                a.accuracy = capability.and_then(|c| c.accuracy.as_ref()).map(|x| x.fields.clone()).unwrap_or_default();
                 a
             })
             .collect();
@@ -551,7 +553,12 @@ impl Engine {
         ];
         for e in self.entries().iter().filter(|e| e.usable()) {
             for c in &e.manifest.as_ref().unwrap().capabilities {
-                caps.push(json!({"capability": c.name, "provider": e.id, "version": e.active, "description": c.description}));
+                let mut cap = json!({"capability": c.name, "provider": e.id, "version": e.active, "description": c.description});
+                // measured per-field accuracy, so callers that merge readers can weigh them
+                if let Some(a) = &c.accuracy {
+                    cap["accuracy"] = json!({"measured_on": a.measured_on, "fields": a.fields});
+                }
+                caps.push(cap);
             }
         }
         json!({"capabilities": caps})

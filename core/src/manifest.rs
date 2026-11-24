@@ -90,6 +90,20 @@ pub struct Capability {
     pub output_schema: Value,
     #[serde(default)]
     pub routing: Option<Routing>,
+    /// Measured per-field accuracy of this capability's answers. When two Experts disagree
+    /// on a field and both declare its accuracy, the Core takes the value of the clearly more
+    /// accurate one (see orchestrator::RESOLVE_MARGIN) and reports the field as "resolved".
+    #[serde(default)]
+    pub accuracy: Option<Accuracy>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accuracy {
+    /// Where the numbers come from (data set, size, date); shown in reports.
+    pub measured_on: String,
+    /// Field name -> share of correct answers (0..1) on that data.
+    pub fields: BTreeMap<String, f64>,
 }
 
 /// How the Core may route free text to a capability. Lives in the manifest so the Core
