@@ -1,0 +1,85 @@
+# Assemble a dedicated edition of Aurioun Core One from editions/<name>/edition.json.
+#
+#   powershell -ExecutionPolicy Bypass -File tools/edition/build-edition.ps1 -Edition terraflow
+#   powershell -ExecutionPolicy Bypass -File tools/edition/build-edition.ps1 -Edition terraflow -Zip
+#
+# An edition is not a fork: it is the same Core and the same Experts, filtered by the
+# manifest. Run `build.ps1` first (so target\release and experts\*\*\bin are current), then
+# this script. Every ACO update reaches the edition on its next build; the manifest decides
+# which Experts (and which versions: "active" follows ACO, "x.y.z" pins) are in it.
+#
+# Output: dist\editions\<name>\ — a self-contained root (spec\PROTOCOL.md marks it), run with
+#   dist\editions\<name>\aurioun.exe serve
+param(
+  [Parameter(Mandatory = $true)][string]$Edition,
+  [switch]$Zip
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+Set-Location $root
+
+$manifestPath = "editions\$Edition\edition.json"
+if (-not (Test-Path $manifestPath)) { throw "No edition manifest at $manifestPath" }
+$manifest = Get-Content -Raw -Encoding UTF8 $manifestPath | ConvertFrom-Json
+
+$exe = 'target\release\aurioun.exe'
+if (-not (Test-Path $exe)) { throw "Missing ${exe}: run build.ps1 first" }
+
+$out = "dist\editions\$Edition"
+if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+New-Item -ItemType Directory -Force -Path "$out\experts", "$out\config", "$out\data" | Out-Null
+
+Copy-Item $exe "$out\aurioun.exe"
+Copy-Item -Recurse spec "$out\spec"
+Copy-Item config\models.json "$out\config\models.json"
+
+# Experts: copy only the selected version of each, and mark it active.
+$stampExperts = [ordered]@{}
+foreach ($p in $manifest.experts.PSObject.Properties) {
+  $id = $p.Name
+  $want = [string]$p.Value
+  $dir = "experts\$id"
+  if (-not (Test-Path $dir)) { throw "Expert '$id' is not installed in ACO" }
+  if ($want -eq 'active') {
+    $version = (Get-Content -Raw "$dir\ACTIVE").Trim()
+  } else {
+    $version = $want
+  }
+  $src = "$dir\$version"
+  if (-not (Test-Path "$src\component.json")) { throw "Expert '$id' has no version $version" }
+  $entry = (Get-Content -Raw -Encoding UTF8 "$src\component.json" | ConvertFrom-Json).entrypoint.command
+  if ($entry -like 'bin/*' -and -not (Test-Path ("$src\" + $entry.Replace('/', '\') + '.exe'))) {
+    throw "Expert '$id' $version has no built binary ($entry): run build.ps1 first"
+  }
+  New-Item -ItemType Directory -Force -Path "$out\experts\$id" | Out-Null
+  Copy-Item -Recurse $src "$out\experts\$id\$version"
+  [IO.File]::WriteAllText((Join-Path $root "$out\experts\$id\ACTIVE"), $version)
+  $stampExperts[$id] = $version
+}
+
+# Configuration: the edition's overlay is the whole config (the Core rejects unknown keys
+# and gives every missing key a default).
+$cfgJson = $manifest.config | ConvertTo-Json -Depth 20
+[IO.File]::WriteAllText((Join-Path $root "$out\config\aurioun.json"), $cfgJson, (New-Object Text.UTF8Encoding $false))
+
+# Stamp: which ACO commit and which Expert versions this build was made from.
+$commit = (git rev-parse --short HEAD 2>$null)
+$dirty = [bool](git status --porcelain 2>$null)
+$stamp = [ordered]@{
+  edition    = $manifest.edition
+  title      = $manifest.title
+  aco_commit = $commit
+  aco_dirty  = $dirty
+  built_at   = (Get-Date).ToUniversalTime().ToString('o')
+  experts    = $stampExperts
+}
+[IO.File]::WriteAllText((Join-Path $root "$out\edition.json"), ($stamp | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+
+Write-Host ("Edition '{0}' built in {1} from ACO {2}{3}: {4}" -f $Edition, $out, $commit, $(if ($dirty) { ' (uncommitted changes)' } else { '' }), (($stampExperts.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '))
+
+if ($Zip) {
+  $zipPath = "dist\aurioun-$Edition.zip"
+  if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+  Compress-Archive -Path $out -DestinationPath $zipPath
+  Write-Host ("Packaged {0} ({1:N1} MB)" -f $zipPath, ((Get-Item $zipPath).Length / 1MB))
+}

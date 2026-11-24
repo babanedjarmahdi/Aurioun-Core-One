@@ -1,0 +1,40 @@
+{
+  "edition": "terraflow",
+  "title": "Aurioun Core One — TerraFlow edition",
+  "description": "ACO profile for TerraFlow CRM. Same Core and Experts as the full product; this manifest picks the Experts TerraFlow needs. TerraFlow talks to it only over HTTP (/v1/ask, /v1/invoke); no ACO code goes into the TerraFlow repo.",
+  "upstream": "Aurioun Core One (this repository). Rebuild the edition after any ACO update to pick it up.",
+  "experts": {
+    "listing-rules": "active",
+    "listing-classifier": "active",
+    "text-encoder": "active",
+    "real-estate": "active",
+    "units": "active",
+    "reason": "active",
+    "tools": "active",
+    "llm-local": "active"
+  },
+  "excluded": {
+    "db": "TerraFlow data is reached through the TerraFlow API, never by direct database access",
+    "desktop": "not a CRM function",
+    "exec": "not a CRM function",
+    "fs": "not a CRM function",
+    "web": "no internet access in the CRM edition",
+    "telegram-pc": "personal PC agent, not a CRM function",
+    "commerce": "not a CRM function"
+  },
+  "config": {
+    "api_port": 7312,
+    "data_dir": "data",
+    "permissions": {
+      "approval": "required",
+      "approvers": [],
+      "db": { "enabled": false, "allow_writes": false, "connections": {} },
+      "desktop": { "enabled": false, "apps": [] },
+      "exec": { "enabled": false, "commands": [] },
+      "net": { "enabled": false, "hosts": [] },
+      "fs_read": ["data/files"],
+      "fs_write": ["data/files"]
+    },
+    "events": { "rules": [] }
+  }
+}
