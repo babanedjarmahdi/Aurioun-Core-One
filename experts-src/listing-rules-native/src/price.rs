@@ -1,4 +1,10 @@
-//! Algerian property prices as people write them.
+//! Algerian property prices as people write them. The one price reader: listing-rules 2.3.0
+//! (under the price-word priority of `lexicon.rs`) and the real-estate Expert both use it.
+//! Moved here from experts-src/real-estate/src/price.rs on 2026-11-24.
+//!
+//! Per m² in DA (`price_per_meter_da`): one digit = millions of centimes ("4 للمتر" =
+//! 40,000 DA, owner 2026-11-23), two digits = thousands ("25 للمتر" = 25,000), more = as
+//! written; "N الف للمتر" = N thousand.
 //!
 //! Units (centimes count): 1 مليون = 10,000 DA, 1 مليار = 1,000 مليون. Output is always
 //! `price_in_million` (total) or `price_per_meter` (DA per m²).
@@ -43,8 +49,9 @@ pub fn normalize(text: &str) -> String {
     let out = dec.replace_all(&out, "$1.$2$3").to_string();
     static THOU: OnceLock<Regex> = OnceLock::new();
     // "12 000 000" or "1,500,000": groups of 3 after a first group of 1 to 3 digits, merged
-    // in one pass. A phone written "0662 666 248" starts with 4 digits and is left alone.
-    let thou = THOU.get_or_init(|| Regex::new(r"(^|[^\d])(\d{1,3}(?:[, ]\d{3})+)(\D|$)").unwrap());
+    // in one pass. A phone written "0662 666 248" starts with 4 digits and is left alone, and
+    // so is a number glued to a letter ("F4، 800 مليون" is an F4 for 800 مليون, not 4800).
+    let thou = THOU.get_or_init(|| Regex::new(r"(^|[^\d\p{L}])(\d{1,3}(?:[, ]\d{3})+)(\D|$)").unwrap());
     thou.replace_all(&out, |c: &regex::Captures| format!("{}{}{}", &c[1], c[2].replace([',', ' '], ""), &c[3])).to_string()
 }
 
@@ -106,7 +113,7 @@ pub fn parse(text: &str, kind: Option<&str>) -> Option<Price> {
             Regex::new(r"(\d+(?:\.\d+)?)?\s*(?:مليارين|ملياران|مليار|ملاير|ميليار|milliards?|billions?|mds?\b)(?:[ \t]*(و|et|and)?[ \t]*(نص|نصف|ربع|ميه|ميا|مئه|\d+(?:\.\d+)?)(\s*(?:مليون|ملاين|millions?|م2|m2|m²|م²|متر|فصاد|m\b))?)?").unwrap(),
             // "مليون" written out, or the bare "م" right after a price word ("طالب 350 م"):
             // elsewhere "6 م" is a street width or an area.
-            Regex::new(r"(\d+(?:\.\d+)?)\s*(?:مليون|ملايين|ملاين|مليو|millions?)|(?:طالب|السعر|سعر|بسعر|الثمن)\s*[:=]?\s*(\d{2,4}(?:\.\d+)?)\s*م(?:\s|$|،|,|قابل)").unwrap(),
+            Regex::new(r"(\d+(?:\.\d+)?)\s*(?:مليون|ملبيون|ملايين|ملاين|مليو|millions?)|(?:طالب|السعر|سعر|بسعر|الثمن)\s*[:=]?\s*(\d{2,4}(?:\.\d+)?)\s*م(?:\s|$|،|,|قابل)").unwrap(),
             Regex::new(r"(\d+(?:\.\d+)?)\s*(?:دج|دينار|da|dzd|dinars?)\b").unwrap(),
             Regex::new(r"(?:طالب|طالبه|السعر المطلوب|السعر|سعر|الثمن|الثمن المطلوب|prix|price|بسعر)\s*[:=]?\s*(\d+(?:\.\d+)?)(\s*[\p{L}]+)?").unwrap(),
             Regex::new(r"(?:مليار|milliard)\s*(?:و\s*)?(?:نص|نصف|et demi)").unwrap(),
@@ -119,7 +126,7 @@ pub fn parse(text: &str, kind: Option<&str>) -> Option<Price> {
         let v: f64 = c[1].parse().ok()?;
         let thousands = c.get(2).is_some_and(|u| ["الف", "ألف", "k"].contains(&u.as_str()));
         notes.push(c[0].trim().to_string());
-        Some((v, if thousands || v < 100.0 { v * 1000.0 } else { v }))
+        Some((v, if thousands { v * 1000.0 } else if v < 10.0 { v * 10_000.0 } else if v < 100.0 { v * 1000.0 } else { v }))
     });
     // Total, written with a unit.
     let mut pim: Option<f64> = None;
@@ -230,6 +237,8 @@ mod tests {
         assert_eq!(ppm("طالب 30 ألف للمتر"), Some(30.0));
         assert_eq!(parse("طالب 30 ألف للمتر", None).unwrap().price_per_meter_da, Some(30000.0));
         assert_eq!(ppm("25 للمتر"), Some(25.0));
+        assert_eq!(parse("25 للمتر", None).unwrap().price_per_meter_da, Some(25000.0));
+        assert_eq!(parse("طالب 4 للمتر", None).unwrap().price_per_meter_da, Some(40000.0), "one digit = millions (owner 2026-11-23)");
         assert_eq!(ppm("2700 لمتر"), Some(2700.0));
         assert_eq!(pim("سعر 3 مليار و 200 مليون عطاو 2 مليار و 500"), Some(3200.0));
         assert_eq!(pim("مليار و 100 مليون"), Some(1100.0));
@@ -242,7 +251,7 @@ mod tests {
         assert_eq!(pim("3 مليار 200 متر"), Some(3000.0), "an area after the milliard is not part of the price");
         assert_eq!(pim("السعر 1.2 مليار
 2غرف + غرفة صلاة"), Some(1200.0), "the next line is not part of the price");
-        assert!(pim("3 غرف كريدي حوالي زوزو هاني 0662 666 248 السعر 150 مليون").is_some_and(|v| v == 150.0), "a phone is not a number with thousands");
+        assert!(pim("3 غرف كريدي حوالي 0550 000 000 السعر 150 مليون").is_some_and(|v| v == 150.0), "a phone is not a number with thousands");
         let p = parse("السعر 50000 للمترا كامل 360 مليون", None).unwrap();
         assert_eq!((p.price_in_million, p.price_per_meter), (Some(360.0), Some(50000.0)));
         assert_eq!(ppm("ارض 436م السعر عطاو 38300دج"), Some(38300.0));
@@ -256,7 +265,7 @@ mod tests {
     #[test]
     fn unitless_shorthand_confirmed_rules() {
         assert_eq!(pim("منزل 220م طالب 12"), Some(1200.0));
-        assert_eq!(pim("منزل 220م عقد مسجل طالب 12 مع باباز 0661234567"), Some(1200.0), "a word starting with م is not the metre unit");
+        assert_eq!(pim("منزل 220م عقد مسجل طالب 12 مع الوسيط 0550000000"), Some(1200.0), "a word starting with م is not the metre unit");
         assert_eq!(pim("منزل 165م عطاو 12 طالب 15 يقبل المبادلة"), Some(1500.0));
         assert_eq!(pim("منزل 107م طالب 1.3"), Some(1300.0));
         assert_eq!(pim("ارض 110م العقد مسجل طالب 220"), Some(220.0));

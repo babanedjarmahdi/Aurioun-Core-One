@@ -180,6 +180,22 @@ impl Engine {
             Intent::Capabilities => ("ok".to_string(), self.capabilities(), Value::Null),
             Intent::Delegate { routes } => {
                 let (s, a, x) = self.delegate(understand::strip_quotes(text), routes, entries);
+                // Reached by meaning, and every Expert declined: answer as decided before
+                // routing by meaning (a capability's examples can be close to a request it
+                // cannot serve; the Expert knows better).
+                let steps = x["steps"].as_array().cloned().unwrap_or_default();
+                let all_declined = !steps.is_empty() && steps.iter().all(|s| s["ok"] == json!(true) && s["answer"]["abstain"] == json!(true));
+                if u.source == "meaning" && all_declined {
+                    if let Some((intent, source)) = u.before_meaning.clone() {
+                        let mut back = u.clone();
+                        back.intent = intent;
+                        back.source = source;
+                        back.before_meaning = None;
+                        let mut out = self.answer(text, &back, entries, t0, t_understand);
+                        out["understanding"]["meaning_declined"] = json!(routes.iter().map(|r| format!("{}:{}", r.component, r.capability)).collect::<Vec<_>>());
+                        return out;
+                    }
+                }
                 (s, a, x)
             }
             Intent::Handoff { route } => self.handoff(understand::strip_quotes(text), route, entries),

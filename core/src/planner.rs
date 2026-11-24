@@ -74,7 +74,7 @@ const STARTERS: &[&str] = &[
     "ذكرني", "سعر المتر", "ثمن المتر", "شحال", "كم سعر المتر",
 ];
 /// "سجل عقاري" (land register) and "سجل تجاري" (trade register) are nouns, not "save".
-const NOT_A_VERB: &[(&str, &[&str])] = &[("سجل", &["عقاري", "تجاري", "العقاري", "التجاري"])];
+const NOT_A_VERB: &[(&str, &[&str])] = &[("سجل", &["عقاري", "تجاري", "العقاري", "التجاري", "مدني", "المدني"])];
 
 fn starts_request(next: &[String]) -> bool {
     let joined = next.iter().take(5).cloned().collect::<Vec<_>>().join(" ");
