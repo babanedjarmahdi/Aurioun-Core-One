@@ -26,8 +26,17 @@ $exe = 'target\release\aurioun.exe'
 if (-not (Test-Path $exe)) { throw "Missing ${exe}: run build.ps1 first" }
 
 $out = "dist\editions\$Edition"
+# The edition's data (its gateway token, memory, feedback, logs) belongs to the running
+# installation, not to the build: keep it across rebuilds, or a rebuild would issue a new
+# token and lock out every caller configured with the old one.
+$keptData = $null
+if (Test-Path "$out\data") {
+  $keptData = Join-Path ([IO.Path]::GetTempPath()) ("aurioun-$Edition-data-" + [Guid]::NewGuid().ToString('N'))
+  Move-Item "$out\data" $keptData
+}
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
-New-Item -ItemType Directory -Force -Path "$out\experts", "$out\config", "$out\data" | Out-Null
+New-Item -ItemType Directory -Force -Path "$out\experts", "$out\config" | Out-Null
+if ($keptData) { Move-Item $keptData "$out\data" } else { New-Item -ItemType Directory -Force -Path "$out\data" | Out-Null }
 
 Copy-Item $exe "$out\aurioun.exe"
 Copy-Item -Recurse spec "$out\spec"
