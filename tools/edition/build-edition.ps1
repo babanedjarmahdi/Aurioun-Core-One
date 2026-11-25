@@ -73,7 +73,14 @@ $stamp = [ordered]@{
   built_at   = (Get-Date).ToUniversalTime().ToString('o')
   experts    = $stampExperts
 }
+if ($manifest.gateway) { $stamp['gateway'] = $manifest.gateway }
 [IO.File]::WriteAllText((Join-Path $root "$out\edition.json"), ($stamp | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+
+# Network access: the token gateway and a start script (tools/edition/gateway.mjs).
+if ($manifest.gateway) {
+  Copy-Item tools\edition\gateway.mjs "$out\gateway.mjs"
+  Copy-Item tools\edition\start-edition.ps1 "$out\start.ps1"
+}
 
 Write-Host ("Edition '{0}' built in {1} from ACO {2}{3}: {4}" -f $Edition, $out, $commit, $(if ($dirty) { ' (uncommitted changes)' } else { '' }), (($stampExperts.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '))
 

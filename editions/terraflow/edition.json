@@ -28,13 +28,41 @@
     "permissions": {
       "approval": "required",
       "approvers": [],
-      "db": { "enabled": false, "allow_writes": false, "connections": {} },
-      "desktop": { "enabled": false, "apps": [] },
-      "exec": { "enabled": false, "commands": [] },
-      "net": { "enabled": false, "hosts": [] },
-      "fs_read": ["data/files"],
-      "fs_write": ["data/files"]
+      "db": {
+        "enabled": false,
+        "allow_writes": false,
+        "connections": {}
+      },
+      "desktop": {
+        "enabled": false,
+        "apps": []
+      },
+      "exec": {
+        "enabled": false,
+        "commands": []
+      },
+      "net": {
+        "enabled": false,
+        "hosts": []
+      },
+      "fs_read": [
+        "data/files"
+      ],
+      "fs_write": [
+        "data/files"
+      ]
     },
-    "events": { "rules": [] }
+    "events": {
+      "rules": []
+    }
+  },
+  "gateway": {
+    "note": "What a remote caller (the CRM API) may call through tools/edition/gateway.mjs. Everything else, management, /v1/ask and memory included, stays local.",
+    "capabilities": [
+      "listing.extract",
+      "listing.classify",
+      "listing.feedback",
+      "text.embed"
+    ]
   }
 }
