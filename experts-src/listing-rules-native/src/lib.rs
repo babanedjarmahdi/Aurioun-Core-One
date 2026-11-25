@@ -11,7 +11,9 @@
 //! Parity is checked against the JavaScript engine on the hand-written edge cases in
 //! `tests/edge_reference.jsonl` and, locally, on every listing text available.
 
+pub mod lexicon;
 pub mod places;
+pub mod price;
 
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
@@ -276,6 +278,8 @@ pub struct Rules {
     gazetteer: Gazetteer,
     /// 2.1.0 place table; without it, locations follow the 1.x JavaScript rules exactly.
     places: Option<places::Places>,
+    /// 2.3.0 agency vocabulary (types as written, price words, per-m² shorthand).
+    lexicon: Option<lexicon::Lexicon>,
 }
 
 /// One extraction, with the fields the ACP server returns.
@@ -295,6 +299,13 @@ pub struct Extraction {
     pub wilaya: Option<String>,
     pub location_level: Option<&'static str>,
     pub place_fields: bool,
+    /// With a lexicon (2.3.0): which price word the price came from ("final", "asking",
+    /// "offered") and the other stated prices.
+    pub price_kind: Option<&'static str>,
+    pub price_notes: Vec<(&'static str, f64, &'static str)>,
+    /// The price checked against the area (false: implausible, kept but not trusted).
+    pub price_plausible: Option<bool>,
+    pub lexicon_fields: bool,
 }
 
 /// JSON number as JavaScript's `JSON.stringify` writes it (integers without a fraction).
@@ -317,6 +328,11 @@ impl Extraction {
         if self.place_fields {
             v["wilaya"] = json!(self.wilaya);
             v["location_level"] = json!(self.location_level);
+        }
+        if self.lexicon_fields {
+            v["price_kind"] = json!(self.price_kind);
+            v["price_plausible"] = json!(self.price_plausible);
+            v["price_notes"] = json!(self.price_notes.iter().map(|(k, x, f)| json!({"kind": k, "value": num(Some(*x)), "field": f})).collect::<Vec<_>>());
         }
         v
     }
@@ -389,7 +405,14 @@ impl Rules {
             weak: PROPERTY_LFS.iter().map(|&(w, l, p)| (w, l, b(p))).collect(),
             gazetteer: Gazetteer::load(),
             places: None,
+            lexicon: None,
         }
+    }
+
+    /// The 2.3.0 engine: the agency vocabulary from `model/property-types.json` and `model/prices.json`.
+    pub fn with_lexicon(mut self, types_json: &str, prices_json: &str) -> Result<Rules, String> {
+        self.lexicon = Some(lexicon::Lexicon::from_json(types_json, prices_json)?);
+        Ok(self)
     }
 
     /// The 2.1.0 engine: same rules, locations from a place table (`assets/places.json`, installed as `model/places.json`).
@@ -555,16 +578,38 @@ impl Rules {
         let area_m2 = self.parse_area(description);
 
         // 5. price
-        let price_per_meter = self.per_meter.captures(&west).map(|c| parse_f(&c[1]));
+        let mut price_per_meter = self.per_meter.captures(&west).map(|c| parse_f(&c[1]));
         let decimal_text = to_west(&self.decimal_comma.replace_all(sanitized, "$1.$2"));
-        let price_in_million = self.compound_price(&decimal_text).or_else(|| self.million.captures(&decimal_text).map(|c| {
-            let v = parse_f(&c[1].replace(',', "."));
-            if self.milliard.is_match(&c[0]) {
-                v * 1000.0
-            } else {
-                v
+        let total_of = |t: &str| {
+            self.compound_price(t).or_else(|| self.million.captures(t).map(|c| {
+                let v = parse_f(&c[1].replace(',', "."));
+                if self.milliard.is_match(&c[0]) {
+                    v * 1000.0
+                } else {
+                    v
+                }
+            }))
+        };
+        let mut price_in_million = total_of(&decimal_text);
+        let (mut price_kind, mut price_notes, mut price_plausible) = (None, Vec::new(), None);
+        let lx_type = self.lexicon.as_ref().and_then(|lx| lx.property_type(sanitized));
+        if let Some(lx) = &self.lexicon {
+            // 2.3.0: one price reader (price.rs, shared with the real-estate Expert) under the
+            // price-word priority; price_per_meter in DA per m².
+            let class = lx_type.or(property_type).and_then(|t| lx.group(t)).map(|g| if g == "land" { "ارض" } else { "منزل" });
+            // line by line: a price word belongs to its own line (the normaliser joins lines)
+            let lines = decimal_text.split('\n').map(normalize_arabic_letters).collect::<Vec<_>>().join("\n");
+            match lx.prices(&lines, class) {
+                Some(p) => {
+                    price_in_million = p.total;
+                    price_per_meter = p.per_meter;
+                    price_kind = p.kind;
+                    price_notes = p.notes;
+                    price_plausible = p.plausible;
+                }
+                None => (price_in_million, price_per_meter, price_plausible) = lx.read_text(&lines, class),
             }
-        }));
+        }
 
         // 6. phone
         let phone = self.parse_phone(raw);
@@ -575,6 +620,15 @@ impl Rules {
         // 9. weak supervision (only when no rule fired) and confidence
         if property_type.is_none() {
             property_type = self.weak_property(js_trim(description));
+        }
+        if self.lexicon.is_some() {
+            // The word the record uses; otherwise the old reading, without inferred kinds:
+            // farm clues (trees, an agricultural deed) are land, house clues are a house.
+            property_type = lx_type.or(match property_type {
+                Some("مزرعة") => Some("أرض"),
+                Some("فيلا") => Some("منزل"),
+                other => other,
+            });
         }
         // JavaScript: `weakSup.property_type ? 0.88 : 0.60`; every voted label maps to a type
         let agreement = if property_type.is_some() { 0.88 } else { 0.60 };
@@ -590,6 +644,7 @@ impl Rules {
         Extraction {
             property_type, status, deed_type, location, area_m2, price_in_million, price_per_meter, phone, confidence,
             wilaya, location_level, place_fields: self.places.is_some(),
+            price_kind, price_notes, price_plausible, lexicon_fields: self.lexicon.is_some(),
         }
     }
 }

@@ -113,8 +113,16 @@
               "output_path"
             ],
             "anyOf": [
-              {"required": ["keywords"]},
-              {"required": ["examples"]}
+              {
+                "required": [
+                  "keywords"
+                ]
+              },
+              {
+                "required": [
+                  "examples"
+                ]
+              }
             ],
             "additionalProperties": false,
             "properties": {
@@ -143,6 +151,28 @@
               "output_path": {
                 "type": "string",
                 "description": "JSON pointer to the single-text answer, e.g. /predictions/0"
+              }
+            }
+          },
+          "accuracy": {
+            "type": "object",
+            "description": "Optional: measured per-field accuracy of the answers. When Experts disagree on a field and all declare its accuracy, the Core keeps the value of the clearly more accurate one (gap of at least 0.05) and reports the field as resolved.",
+            "required": [
+              "measured_on",
+              "fields"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "measured_on": {
+                "type": "string"
+              },
+              "fields": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
               }
             }
           }

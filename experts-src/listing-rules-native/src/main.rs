@@ -80,9 +80,15 @@ impl Server {
         // A version with a place table (model/places.json, 2.1.0+) recognises every Algerian
         // wilaya and commune; without one the engine is the exact 1.x JavaScript port.
         let places = self.model_dir.join("places.json");
-        self.rules = Some(match std::fs::read_to_string(&places) {
+        let rules = match std::fs::read_to_string(&places) {
             Ok(text) => Rules::with_places(&text).map_err(|e| fail("NOT_READY", e))?,
             Err(_) => Rules::new(),
+        };
+        // 2.3.0+: the agency vocabulary (model/property-types.json + model/prices.json).
+        let lexicon = (std::fs::read_to_string(self.model_dir.join("property-types.json")), std::fs::read_to_string(self.model_dir.join("prices.json")));
+        self.rules = Some(match lexicon {
+            (Ok(types), Ok(prices)) => rules.with_lexicon(&types, &prices).map_err(|e| fail("NOT_READY", e))?,
+            _ => rules,
         });
         Ok((t0.elapsed().as_secs_f64() * 1e4).round() / 10.0)
     }

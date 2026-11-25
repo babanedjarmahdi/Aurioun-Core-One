@@ -11,7 +11,26 @@
 //!                    status, location and area go under "detail" (different label sets in
 //!                    the training data; area is weak, 0.37 on validation).
 
-mod price;
+// One price reader for the whole system: listing-rules' price.rs, under the agency's price
+// words (lexicon, model/prices.json). 1.1.0: listing.price no longer votes next to
+// listing-rules (it would be the same code agreeing with itself); its reading, plausibility
+// and the other stated prices go under "detail".
+use listing_rules::price;
+use listing_rules::Rules;
+use std::sync::OnceLock;
+
+/// The rule engine with the agency vocabulary from this version's model folder, if installed.
+fn rules() -> &'static Rules {
+    static R: OnceLock<Rules> = OnceLock::new();
+    R.get_or_init(|| {
+        let dir = std::env::var_os("AURIOUN_MODEL_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| "model".into());
+        let read = |f: &str| std::fs::read_to_string(dir.join(f));
+        match (read("property-types.json"), read("prices.json")) {
+            (Ok(t), Ok(p)) => Rules::new().with_lexicon(&t, &p).unwrap_or_default(),
+            _ => Rules::new(),
+        }
+    })
+}
 
 /// Exactly the prompt the adapter was trained with (training/build_lora_data.py).
 const FIELDS: [&str; 8] = ["property_type", "status", "deed_type", "location", "area_m2", "price_in_million", "price_per_meter", "phone"];
@@ -58,6 +77,44 @@ fn model_read(text: &str, core: &mut Core) -> Value {
 use acp::{str_field, Component, Core, Result};
 use serde_json::{json, Value};
 
+/// Fields a person may correct, and what each may hold.
+const FEEDBACK_FIELDS: [&str; 7] = ["property_type", "deed_type", "status", "area_m2", "price_in_million", "price_per_meter", "location"];
+
+/// 1.2.0 `listing.feedback`: a person's correction of what the readers found in a listing
+/// (a conflict they settled, or a field they changed before saving). Appended to
+/// `<data>/feedback/listing-corrections.jsonl`, which `training/learn_from_feedback.py`
+/// turns into evaluation and training data. Nothing else is changed: the readers learn
+/// when the data is used, not here.
+fn feedback(input: &Value) -> Result {
+    let bad = |m: &str| Err(acp::Error { code: "INVALID_INPUT", message: m.into() });
+    let text = input["text"].as_str().map(str::trim).unwrap_or("");
+    if text.is_empty() || text.chars().count() > 5000 {
+        return bad("'text' must be a listing of 1 to 5000 characters");
+    }
+    let Some(corrections) = input["corrections"].as_array().filter(|c| !c.is_empty() && c.len() <= 20) else {
+        return bad("'corrections' must be an array of 1 to 20 items");
+    };
+    for c in corrections {
+        let field = c["field"].as_str().unwrap_or("");
+        if !FEEDBACK_FIELDS.contains(&field) {
+            return bad(&format!("unknown field '{field}'; one of {}", FEEDBACK_FIELDS.join(", ")));
+        }
+        if !(c["chosen"].is_string() || c["chosen"].is_number() || c["chosen"].is_null()) {
+            return bad("'chosen' must be a string, a number or null");
+        }
+    }
+    let grant = acp::Grant::from_env();
+    let dir = grant.data_dir().ok_or(acp::Error { code: "NOT_READY", message: "no data folder granted".into() })?.join("feedback");
+    std::fs::create_dir_all(&dir).map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let line = json!({"at": stamp, "source": input["source"].as_str().unwrap_or("unknown"), "text": text, "corrections": corrections});
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("listing-corrections.jsonl"))
+        .map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
+    writeln!(f, "{line}").map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
+    Ok(json!({"recorded": corrections.len(), "file": "feedback/listing-corrections.jsonl", "side_effect": true}))
+}
+
 struct RealEstate;
 
 impl Component for RealEstate {
@@ -65,22 +122,25 @@ impl Component for RealEstate {
         "real-estate"
     }
     fn capabilities(&self) -> Vec<&'static str> {
-        vec!["listing.price", "property.search", "listing.read"]
+        vec!["listing.price", "property.search", "listing.read", "listing.feedback"]
     }
     fn invoke(&mut self, cap: &str, input: &Value, core: &mut Core) -> Result {
         match cap {
+            "listing.feedback" => feedback(input),
             "listing.price" => {
-                let kind = input["property_type"].as_str();
                 let texts = input["texts"].as_array().ok_or_else(|| acp::Error { code: "INVALID_INPUT", message: "'texts' must be an array".into() })?;
                 let prices: Vec<Value> = texts
                     .iter()
-                    .map(|t| match price::parse(t.as_str().unwrap_or(""), kind) {
-                        // Top level: only the price fields and a confidence (reconciled by the
-                        // Core with the other listing Experts); the rest under "detail", which
-                        // reconciliation ignores. No price written: no fields, no abstention.
-                        Some(p) => json!({"price_in_million": p.price_in_million, "price_per_meter": p.price_per_meter, "confidence": p.confidence,
-                                          "detail": {"label": null, "note": p.note, "reading": p.reading, "plausible": p.plausible, "price_per_meter_da": p.price_per_meter_da}}),
-                        None => json!({"price_in_million": null, "price_per_meter": null, "detail": {"label": null, "note": "no price found"}}),
+                    .map(|t| {
+                        // Everything under "detail" (ignored by reconciliation): listing-rules
+                        // gives the same price fields from the same code.
+                        let x = rules().extract(t.as_str().unwrap_or(""));
+                        let found = x.price_in_million.is_some() || x.price_per_meter.is_some();
+                        let j = x.to_json();
+                        json!({"detail": {"label": null, "note": if found { "same price reader as listing-rules" } else { "no price found" },
+                                          "price_in_million": j["price_in_million"], "price_per_meter_da": j["price_per_meter"],
+                                          "price_kind": j["price_kind"], "price_notes": j["price_notes"], "plausible": j["price_plausible"],
+                                          "property_type": j["property_type"]}})
                     })
                     .collect();
                 Ok(json!({"prices": prices}))

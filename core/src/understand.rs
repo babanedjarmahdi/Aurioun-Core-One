@@ -45,6 +45,9 @@ const STATEMENT_ONLY: &[&str] = &["listing.analyze", "memory.remember"];
 pub const MODEL_MIN_CONFIDENCE: f64 = 0.5;
 /// A confident "out of scope" overrides a keyword match only at or above this.
 const MODEL_VETO_CONFIDENCE: f64 = 0.8;
+/// At or above this, the model's decision that a non-question is one of its statements (a
+/// listing, a note to save) is not overridden by routing by meaning.
+const MODEL_KEEP_STATEMENT: f64 = 0.9;
 
 #[derive(Debug, Clone)]
 pub struct Understanding {
@@ -152,6 +155,22 @@ impl Understanding {
         // by a capability the model cannot know: one declared by examples alone. Measured on
         // the intent test sets: without this, off-topic questions ("كم سعر الدولار في السوق
         // السوداء؟") reached the listing Experts by meaning.
+        // A capability declared by examples alone (unit conversion, a tool) is asked for in
+        // one sentence. When the model is sure that a record (three lines or more, or with a
+        // phone number) is a statement it knows (a listing, a note to save), meaning does not
+        // override it. Measured on RE-Gold (2026-11-24): real listings without routing
+        // keywords ("طالب 24000 للمترا / عقد بوتكي") went to units.convert at 0.62–0.71 while
+        // the model said listing at 0.91–1.0; one-line conversions ("8 كيلومتر كم متر") are
+        // also called listings by the model, so they stay with routing by meaning.
+        let sure_statement = self.source == "model"
+            && !self.is_question()
+            && self.is_record()
+            && self.model.as_ref().is_some_and(|m| {
+                m["confidence"].as_f64().unwrap_or(0.0) >= MODEL_KEEP_STATEMENT && STATEMENT_ONLY.contains(&m["intent"].as_str().unwrap_or(""))
+            });
+        if sure_statement {
+            return;
+        }
         let overridable = match self.intent {
             Intent::Delegate { .. } | Intent::Unknown | Intent::Handoff { .. } if self.source == "model" => meaning_only(&routes[0]),
             Intent::Delegate { .. } | Intent::Unknown => true,
@@ -163,6 +182,14 @@ impl Understanding {
         self.before_meaning = Some((self.intent.clone(), self.source));
         self.intent = Intent::Delegate { routes };
         self.source = "meaning";
+    }
+
+    /// A record rather than a sentence: three non-empty lines or more, or a phone number
+    /// (listings and contact notes look like this; requests to a tool do not).
+    pub fn is_record(&self) -> bool {
+        static PHONE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let phone = PHONE.get_or_init(|| regex::Regex::new(r"(?:\+?213|0)[\s.-]*[5-7](?:[\s.-]*\d){8}").unwrap());
+        self.text.lines().filter(|l| !l.trim().is_empty()).count() >= 3 || phone.is_match(&self.text)
     }
 
     /// Intent type as named in the JSON output ("calculate", "delegate", ...).
