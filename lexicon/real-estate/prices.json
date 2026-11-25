@@ -1,7 +1,7 @@
 {
   "name": "algerian-listing-prices",
-  "version": "0.1.1",
-  "updated": "2026-11-23",
+  "version": "0.1.2",
+  "updated": "2026-11-25",
   "description": "How agency listings state prices, confirmed by the owner. Data only; the price readers should follow it.",
   "units": {
     "مليون": "1 مليون = 1,000,000 centimes = 10,000 DZD",
@@ -52,7 +52,7 @@
       "priority": 3
     },
     {
-      "word": "تقوام / تقومت / مقوم / قومت",
+      "word": "تقوام / تقومت / تقومة / مقوم / قومت / التقويم / تقويم",
       "kind": "valuation",
       "priority": null,
       "note": "kept as a note"

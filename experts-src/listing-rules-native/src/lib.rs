@@ -11,6 +11,7 @@
 //! Parity is checked against the JavaScript engine on the hand-written edge cases in
 //! `tests/edge_reference.jsonl` and, locally, on every listing text available.
 
+pub mod details;
 pub mod lexicon;
 pub mod places;
 pub mod price;
@@ -305,6 +306,8 @@ pub struct Extraction {
     pub price_notes: Vec<(&'static str, f64, &'static str)>,
     /// The price checked against the area (false: implausible, kept but not trusted).
     pub price_plausible: Option<bool>,
+    /// 2.4.0 (with a lexicon): rooms, floors, basement, built area, currency, ambiguous fields.
+    pub details: Option<details::Details>,
     pub lexicon_fields: bool,
 }
 
@@ -332,6 +335,14 @@ impl Extraction {
         if self.lexicon_fields {
             v["price_kind"] = json!(self.price_kind);
             v["price_plausible"] = json!(self.price_plausible);
+            if let Some(d) = &self.details {
+                v["rooms"] = json!(d.rooms);
+                v["floors"] = json!(d.floors);
+                v["basement"] = json!(d.basement);
+                v["built_area_m2"] = num(d.built_area_m2);
+                v["currency"] = json!(d.currency);
+                v["ambiguous"] = json!(d.ambiguous);
+            }
             v["price_notes"] = json!(self.price_notes.iter().map(|(k, x, f)| json!({"kind": k, "value": num(Some(*x)), "field": f})).collect::<Vec<_>>());
         }
         v
@@ -575,7 +586,7 @@ impl Rules {
         };
 
         // 4. area (an empty name, then the description as given)
-        let area_m2 = self.parse_area(description);
+        let mut area_m2 = self.parse_area(description);
 
         // 5. price
         let mut price_per_meter = self.per_meter.captures(&west).map(|c| parse_f(&c[1]));
@@ -611,6 +622,26 @@ impl Rules {
             }
         }
 
+        // 5b. 2.4.0: rooms, floors, built area, currency, ambiguity
+        let mut details = None;
+        if self.lexicon.is_some() {
+            let mut d = details::read(description);
+            // the area read first may be the built part ("المبني 117م"); the land is the other one
+            area_m2 = details::land_area(description, area_m2, d.built_area_m2);
+            if d.currency != "DZD" {
+                // a price in euros or dollars is not millions of centimes: nothing guessed
+                price_in_million = None;
+                price_per_meter = None;
+                price_kind = None;
+            }
+            // two different prices under the same price word ("سعر 580 ... سعر 650")
+            let chosen = price_in_million;
+            if chosen.is_some() && price_notes.iter().any(|n| n.2 == "total" && Some(n.0) == price_kind && Some(n.1) != chosen) && !d.ambiguous.contains(&"price") {
+                d.ambiguous.push("price");
+            }
+            details = Some(d);
+        }
+
         // 6. phone
         let phone = self.parse_phone(raw);
 
@@ -644,7 +675,7 @@ impl Rules {
         Extraction {
             property_type, status, deed_type, location, area_m2, price_in_million, price_per_meter, phone, confidence,
             wilaya, location_level, place_fields: self.places.is_some(),
-            price_kind, price_notes, price_plausible, lexicon_fields: self.lexicon.is_some(),
+            price_kind, price_notes, price_plausible, details, lexicon_fields: self.lexicon.is_some(),
         }
     }
 }

@@ -5,6 +5,7 @@
 Data (local only, git-ignored, contains names and phone numbers):
   training/data/re-gold/candidates.jsonl   texts, placemark names, which training sets saw them
   training/data/re-gold/labels_*.txt       id|type|tx|deed|area|area_src|price_M|ppm|ambiguous
+  training/data/re-gold/holdout_*           --set holdout: 100 more, labelled blind on 2026-11-25
 Each metric is reported for all records and for the records no training set has seen.
 Ambiguous fields (last column) and unclear types ("?", "-") are left out of that field's score.
 """
@@ -20,9 +21,10 @@ import sys
 TX = {"0": "متوفر", "1": "مبادلة", "r": "للإيجار"}
 
 
-def load(root):
-    rows = {r["id"]: r for r in (json.loads(l) for l in open(os.path.join(root, "candidates.jsonl"), encoding="utf-8"))}
-    for p in sorted(glob.glob(os.path.join(root, "labels_*.txt"))):
+def load(root, prefix=""):
+    """prefix "" = RE-Gold v0 (candidates.jsonl, labels_*.txt); "holdout_" = the 100 unseen records."""
+    rows = {r["id"]: r for r in (json.loads(l) for l in open(os.path.join(root, f"{prefix}candidates.jsonl"), encoding="utf-8"))}
+    for p in sorted(glob.glob(os.path.join(root, f"{prefix}labels_*.txt"))):
         for line in open(p, encoding="utf-8"):
             if not line.strip() or line.startswith("#"):
                 continue
@@ -86,8 +88,9 @@ def main():
     ap.add_argument("--bin-dir", default="target/release")
     ap.add_argument("--data", default="training/data/re-gold")
     ap.add_argument("--rules", default="2.3.0")
+    ap.add_argument("--set", default="gold", choices=["gold", "holdout"], help="holdout: 100 records never seen while writing the lexicon (2026-11-25)")
     a = ap.parse_args()
-    rows = load(a.data)
+    rows = load(a.data, "holdout_" if a.set == "holdout" else "")
     groups = type_groups()
     texts = [r["text"] for r in rows]
     readers = {}
@@ -97,7 +100,7 @@ def main():
         readers[f"classifier {ver}"] = [{k: x[k]["label"] for k in ("property_type", "status", "deed_type")} for x in p]
     d = os.path.abspath(f"experts/listing-rules/{a.rules}")
     readers[f"rules {a.rules}"] = acp(os.path.abspath(f"{a.bin_dir}/listing-rules.exe"), d, "listing.extract", texts, "extractions")
-    subsets = {"all": [True] * len(rows), "never in training": [not r["in_training"] for r in rows]}
+    subsets = {"all": [True] * len(rows), "never in training": [not r.get("in_training", False) for r in rows]}
     print(f"RE-Gold: {len(rows)} records ({sum(subsets['never in training'])} never in any training set)")
     for sname, mask in subsets.items():
         sel = [i for i, m in enumerate(mask) if m]
