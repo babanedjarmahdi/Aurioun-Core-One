@@ -342,6 +342,14 @@ impl Extraction {
                 v["built_area_m2"] = num(d.built_area_m2);
                 v["currency"] = json!(d.currency);
                 v["ambiguous"] = json!(d.ambiguous);
+                v["area_source"] = json!(d.area_source);
+                v["deal"] = match &d.deal {
+                    Some(x) => json!({"intent": x.text.intent, "wants_text": x.text.wants_text, "wants_type": x.wants_type,
+                                      "wants_area_m2": num(x.wants_area_m2), "wants_place": x.wants_place, "wants_vehicle": x.text.wants_vehicle,
+                                      "top_up_million": num(x.text.top_up_million), "top_up_mentioned": x.text.top_up_mentioned,
+                                      "top_up_none": x.text.top_up_none}),
+                    None => Value::Null,
+                };
             }
             v["price_notes"] = json!(self.price_notes.iter().map(|(k, x, f)| json!({"kind": k, "value": num(Some(*x)), "field": f})).collect::<Vec<_>>());
         }
@@ -549,6 +557,12 @@ impl Rules {
 
     /// `MlmRuntime.extract({ name: '', description: text })`, the fields the server returns.
     pub fn extract(&self, description: &str) -> Extraction {
+        self.extract_titled(description, None)
+    }
+
+    /// 2.5.0: the listing with its title (a placemark name such as "180م"). The area in the
+    /// description comes first; the title's area only when the description has none.
+    pub fn extract_titled(&self, description: &str, title: Option<&str>) -> Extraction {
         let raw = js_trim(description); // `${name}\n${description}`.trim() with an empty name
         let sanitized_owned = self.injection.replace_all(raw, " ");
         let sanitized = js_trim(&sanitized_owned);
@@ -587,6 +601,28 @@ impl Rules {
 
         // 4. area (an empty name, then the description as given)
         let mut area_m2 = self.parse_area(description);
+        let mut area_source = area_m2.map(|_| "text");
+        let mut title_ambiguous = false;
+        if let (Some(lx), Some(a), Some(t)) = (&self.lexicon, area_m2, title) {
+            // 2.5.0: when the title gives another area and the description's number reads as a
+            // part of the property (a deed's share, a frontage, a building on land, a price),
+            // the title's area is the property's. Without a title nothing changes.
+            if let (Some(ta), _) = details::title_area(t) {
+                let land = lx.property_type(sanitized).and_then(|t| lx.group(t)).is_some_and(|g| g == "land");
+                if (ta - a).abs() > 1e-9 && details::is_part_area(description, a, land) {
+                    area_m2 = None;
+                    area_source = None;
+                }
+            }
+        }
+        if let (true, None, Some(t)) = (self.lexicon.is_some(), area_m2, title) {
+            let (a, ambiguous) = details::title_area(t);
+            if a.is_some() {
+                area_m2 = a;
+                area_source = Some("title");
+            }
+            title_ambiguous = ambiguous;
+        }
 
         // 5. price
         let mut price_per_meter = self.per_meter.captures(&west).map(|c| parse_f(&c[1]));
@@ -627,7 +663,30 @@ impl Rules {
         if self.lexicon.is_some() {
             let mut d = details::read(description);
             // the area read first may be the built part ("المبني 117م"); the land is the other one
-            area_m2 = details::land_area(description, area_m2, d.built_area_m2);
+            if area_source == Some("text") {
+                area_m2 = details::land_area(description, area_m2, d.built_area_m2);
+                if area_m2.is_none() {
+                    // the description named only the built part: the title may name the land
+                    if let Some((Some(a), _)) = title.map(details::title_area) {
+                        area_m2 = Some(a);
+                        area_source = Some("title");
+                    }
+                }
+            }
+            d.area_source = area_m2.and(area_source);
+            // 2.6.0: sells to buy, or accepts an exchange, and what the owner wants
+            if let (Some(lx), Some(dt)) = (&self.lexicon, details::deal(description)) {
+                let wants = dt.wants_text.clone().unwrap_or_default();
+                let (wants_type, wants_area_m2, wants_place) = if wants.is_empty() {
+                    (None, None, None)
+                } else {
+                    (lx.property_type(&wants), self.parse_area(&wants), self.places.as_ref().and_then(|p| p.find(&wants)).map(|f| f.location))
+                };
+                d.deal = Some(details::Deal { text: dt, wants_type, wants_area_m2, wants_place });
+            }
+            if title_ambiguous && !d.ambiguous.contains(&"area") {
+                d.ambiguous.push("area");
+            }
             if d.currency != "DZD" {
                 // a price in euros or dollars is not millions of centimes: nothing guessed
                 price_in_million = None;

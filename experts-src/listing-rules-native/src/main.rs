@@ -104,7 +104,13 @@ impl Server {
         }
         self.load()?;
         let rules = self.rules.as_ref().unwrap();
-        let extractions: Vec<Value> = texts.iter().map(|t| rules.extract(t.as_str().unwrap()).to_json()).collect();
+        // 2.5.0: optional `titles`, one per text (null or missing: no title)
+        let titles = input.get("titles").and_then(Value::as_array);
+        let extractions: Vec<Value> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| rules.extract_titled(t.as_str().unwrap(), titles.and_then(|ts| ts.get(i)).and_then(Value::as_str)).to_json())
+            .collect();
         Ok(json!({"extractions": extractions}))
     }
 

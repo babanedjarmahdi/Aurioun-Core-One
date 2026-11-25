@@ -36,18 +36,22 @@ def load(root, prefix=""):
     return [r for r in rows.values() if "gold" in r]
 
 
-def acp(exe, cwd, cap, texts, key):
+def acp(exe, cwd, cap, texts, key, titles=None):
     env = dict(os.environ, AURIOUN_MODEL_DIR=os.path.join(cwd, "model"))
-    req = json.dumps({"id": 1, "op": "invoke", "capability": cap, "input": {"texts": texts}}, ensure_ascii=False)
+    inp = {"texts": texts, **({"titles": titles} if titles is not None else {})}
+    req = json.dumps({"id": 1, "op": "invoke", "capability": cap, "input": inp}, ensure_ascii=False)
     r = subprocess.run([exe], input=(req + "\n").encode("utf-8"), capture_output=True, env=env, cwd=cwd, check=True)
     return json.loads(r.stdout.decode("utf-8").splitlines()[0])["result"][key]
+
+
+AREA_SOURCES = ("t",)  # with --titles: ("t", "n"), the areas found only in the title count too
 
 
 def score(rows, preds, field, amb_key, tol=0.0):
     pairs = [(r["gold"][field], p) for r, p in zip(rows, preds) if amb_key not in r["gold"]["ambiguous"] and not r["gold"]["not_listing"]]
     if field in ("area_m2",):
         pairs = [(g, p) for (g, p), r in zip(pairs, [r for r in rows if amb_key not in r["gold"]["ambiguous"] and not r["gold"]["not_listing"]])
-                 if r["gold"]["area_src"] == "t"]
+                 if r["gold"]["area_src"] in AREA_SOURCES]
     if field in ("area_m2", "price_in_million", "price_per_meter"):
         present = [(g, p) for g, p in pairs if g is not None]
         ok = sum(1 for g, p in present if p is not None and abs(g - float(p)) <= tol + 1e-9)
@@ -88,6 +92,7 @@ def main():
     ap.add_argument("--bin-dir", default="target/release")
     ap.add_argument("--data", default="training/data/re-gold")
     ap.add_argument("--rules", default="2.3.0")
+    ap.add_argument("--titles", action="store_true", help="send the placemark names as titles (2.5.0+) and score areas found only in the title too")
     ap.add_argument("--set", default="gold", choices=["gold", "holdout"], help="holdout: 100 records never seen while writing the lexicon (2026-11-25)")
     a = ap.parse_args()
     rows = load(a.data, "holdout_" if a.set == "holdout" else "")
@@ -99,7 +104,11 @@ def main():
         p = acp(os.path.abspath(f"{a.bin_dir}/listing-classifier.exe"), d, "listing.classify", texts, "predictions")
         readers[f"classifier {ver}"] = [{k: x[k]["label"] for k in ("property_type", "status", "deed_type")} for x in p]
     d = os.path.abspath(f"experts/listing-rules/{a.rules}")
-    readers[f"rules {a.rules}"] = acp(os.path.abspath(f"{a.bin_dir}/listing-rules.exe"), d, "listing.extract", texts, "extractions")
+    if a.titles:
+        global AREA_SOURCES
+        AREA_SOURCES = ("t", "n")
+    titles = [r.get("name") or None for r in rows] if a.titles else None
+    readers[f"rules {a.rules}"] = acp(os.path.abspath(f"{a.bin_dir}/listing-rules.exe"), d, "listing.extract", texts, "extractions", titles)
     subsets = {"all": [True] * len(rows), "never in training": [not r.get("in_training", False) for r in rows]}
     print(f"RE-Gold: {len(rows)} records ({sum(subsets['never in training'])} never in any training set)")
     for sname, mask in subsets.items():
