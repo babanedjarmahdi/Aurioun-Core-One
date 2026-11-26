@@ -754,6 +754,14 @@ impl Engine {
         let understanding = json!({"language": language, "source": "rules", "normalized": crate::text::normalize(text),
                                    "intent": {"type": "act", "action": action.to_json()}});
         let mut out = json!({"request": {"text": text}, "understanding": understanding});
+        // Understood, but not something the Core can do yet: say so plainly, ask nothing.
+        if let Some(reason) = action.unsupported(language) {
+            out["status"] = json!("abstained");
+            out["answer"] = json!({"action": purpose});
+            out["reason"] = json!(reason);
+            out["timing_ms"] = json!({"total": ms(t0)});
+            return out;
+        }
         match self.invoke("shell.script", &json!({"script": action.script(), "purpose": purpose}), None) {
             Ok(r) if r.pointer("/output/needs_approval") == Some(&json!(true)) => {
                 out["status"] = json!("needs_approval");

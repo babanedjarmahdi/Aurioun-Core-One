@@ -108,7 +108,15 @@ A request that starts with a creation verb and names something to create is an
     extension, or a folder;
   - its name, from "named", "under name", "باسم", "سميه", "nommé" and the like;
   - where: the Desktop, Documents, Downloads, or any path the user gives. With no place
-    named, the Desktop is used, and the answer says so.
+    named, the Desktop is used, and the answer says so;
+  - what to write in it: "… and write on it hello world", "containing …", "واكتب فيه …",
+    "et écris dedans …". A text or CSV file gets the text. In an Excel file each line goes
+    in column A, from A1 down. In a Word document each line is a paragraph.
+
+  Writing into an existing file is understood too: "write hello in test.txt", "اكتب مرحبا
+  في الملف test.txt", "ajoute … dans le fichier notes.txt". The text is added at the end
+  of a text-like file, and the file must already exist. Existing Excel and Word files are
+  not edited yet; the Core says so and asks nothing.
 
   No language model decides; the model stays an Expert for general answers.
 - **Running it.** The Core writes a PowerShell script for the action and asks the `exec`

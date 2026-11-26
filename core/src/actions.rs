@@ -44,13 +44,39 @@ pub enum Place {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Mode {
+    /// Make a new file or folder (never overwrites).
+    Create,
+    /// Add text at the end of an existing text file.
+    Append,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Action {
+    pub mode: Mode,
     pub target: Target,
     /// The final file or folder name, extension included.
     pub name: String,
     pub place: Place,
     /// False when the request named no place (the Desktop is used).
     pub place_named: bool,
+    /// Text to put in the file ("… and write on it hello world", "واكتب فيه …").
+    pub content: Option<String>,
+}
+
+impl Action {
+    /// Why the Core cannot do this action yet, or None when it can.
+    pub fn unsupported(&self, language: &str) -> Option<String> {
+        let office = matches!(self.target, Target::File(FileKind::Excel) | Target::File(FileKind::Word));
+        if self.mode == Mode::Append && office {
+            return Some(match language {
+                "ar" => "لا أستطيع بعد الكتابة داخل ملف Excel أو Word موجود؛ أستطيع إنشاء ملف جديد بالنص الذي تريده.".into(),
+                "fr" => "Je ne sais pas encore écrire dans un fichier Excel ou Word existant ; je peux en créer un nouveau avec ce texte.".into(),
+                _ => "I can't write into an existing Excel or Word file yet; I can create a new one with that text.".into(),
+            });
+        }
+        None
+    }
 }
 
 /// Polite openings that may come before the verb.
@@ -162,12 +188,109 @@ pub fn language(original: &str) -> &'static str {
     }
 }
 
+/// The text to put in the file, and the request without it. The clause starts at
+/// "and write on it …", "containing …", "that says …", "et écris dedans …", "contenant …",
+/// "واكتب فيه …", "يحتوي على …"; everything after it is the text.
+fn split_content(original: &str) -> (String, Option<String>) {
+    static R: OnceLock<Vec<Regex>> = OnceLock::new();
+    let res = R.get_or_init(|| {
+        [
+            r"(?i)[,،]?\s*(?:and|then|than|&)?\s*(?:write|type|put|add)\s+(?:on|in|into|inside)\s+(?:it|the\s+file)\s*[:\-]?\s*",
+            r"(?i)[,،]?\s*(?:and|then|than|&)\s+(?:write|type|put)\s+",
+            r"(?i)\s+(?:containing|that\s+says|which\s+says|saying|with\s+(?:the\s+)?(?:text|content|contents|words?))\s*[:\-]?\s*",
+            r"(?i)[,،]?\s*(?:et\s+)?(?:[ée]cris|[ée]crire|mets|tape)\s+(?:dedans|dessus|dans\s+le\s+fichier)\s*[:\-]?\s*",
+            r"(?i)[,،]?\s*et\s+(?:[ée]cris|[ée]crire|mets|tape)\s+",
+            r"(?i)\s+(?:contenant|avec\s+le\s+texte|qui\s+dit)\s*[:\-]?\s*",
+            r"[,،]?\s*و?\s*(?:اكتب|أكتب|إكتب|كتب|ادخل|أدخل|حط)\s+(?:فيه|فيها|عليه|عليها|داخله|داخلها)\s*[:\-]?\s*",
+            r"[,،]?\s*و\s*(?:اكتب|أكتب|إكتب|كتب)\s+",
+            r"\s+(?:يحتوي\s+على|تحتوي\s+على|فيه\s+النص|مكتوب\s+فيه|بالنص|بالمحتوى)\s*[:\-]?\s*",
+        ]
+        .iter()
+        .map(|p| Regex::new(p).unwrap())
+        .collect()
+    });
+    let first = res.iter().filter_map(|r| r.find(original)).min_by_key(|m| m.start());
+    match first {
+        Some(m) => {
+            let content = clean_content(&original[m.end()..]);
+            (original[..m.start()].to_string(), content)
+        }
+        None => (original.to_string(), None),
+    }
+}
+
+/// The text without wrapping quotes; None when nothing is left.
+fn clean_content(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    for (a, b) in [('"', '"'), ('\'', '\''), ('«', '»'), ('“', '”')] {
+        if s.len() >= 2 && s.starts_with(a) && s.ends_with(b) {
+            s = s[a.len_utf8()..s.len() - b.len_utf8()].trim();
+            break;
+        }
+    }
+    let s: String = s.chars().take(10_000).collect();
+    (!s.is_empty()).then_some(s)
+}
+
+fn place_of(original: &str, normalized: &str) -> (Place, bool) {
+    let path = path_re().captures(original).and_then(|c| (1..=4).find_map(|i| c.get(i)).map(|m| m.as_str().trim().trim_end_matches(['.', ',']).to_string()));
+    if let Some(p) = path {
+        (Place::Path(p), true)
+    } else if has(normalized, DOCUMENTS) {
+        (Place::Documents, true)
+    } else if has(normalized, DOWNLOADS) {
+        (Place::Downloads, true)
+    } else if has(normalized, DESKTOP) {
+        (Place::Desktop, true)
+    } else {
+        (Place::Desktop, false)
+    }
+}
+
+fn kind_of_extension(ext: &str) -> FileKind {
+    match ext {
+        "xlsx" => FileKind::Excel,
+        "docx" => FileKind::Word,
+        "csv" => FileKind::Csv,
+        "txt" => FileKind::Text,
+        _ => FileKind::Named,
+    }
+}
+
+/// "write hello world in test.txt", "add a line to the file notes.txt on the desktop",
+/// "اكتب مرحبا في الملف test.txt", "écris bonjour dans le fichier test.txt".
+fn parse_append(original: &str) -> Option<Action> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let re = R.get_or_init(|| {
+        Regex::new(concat!(
+            r#"(?i)^\s*(?:(?:please|pls|من\s+فضلك|svp|stp)\s+)?(?:write|add|append|type|put|[ée]cris|ajoute|mets|اكتب|أكتب|إكتب|كتب|ضيف|اضف|أضف|زيد|حط)\s+"#,
+            r#"(.+?)\s+(?:in|into|to|on|inside|at\s+the\s+end\s+of|dans|sur|à|a|في|داخل|على|ل)\s*"#,
+            r#"(?:the\s+|le\s+|la\s+|l')?(?:file\s+|fichier\s+|ملف\s+|الملف\s+)?["'«“]?([^"'«»“”\\/:*?<>|\s]+\.[A-Za-z0-9]{1,5})["'»”]?"#,
+            r#"(\s+.*)?$"#
+        ))
+        .unwrap()
+    });
+    let c = re.captures(original.trim())?;
+    let content = clean_content(c.get(1)?.as_str())?;
+    let name = clean_name(c.get(2)?.as_str());
+    let ext = extension(&name)?;
+    let rest = c.get(3).map_or("", |m| m.as_str());
+    let (place, place_named) = place_of(rest, &text::normalize(&path_re().replace_all(rest, " ")));
+    Some(Action { mode: Mode::Append, target: Target::File(kind_of_extension(&ext)), name, place, place_named, content: Some(content) })
+}
+
 /// Understand a PC action, or None when the request is not one.
 pub fn parse(original: &str) -> Option<Action> {
+    if let Some(a) = parse_append(original) {
+        return Some(a);
+    }
     let normalized = text::normalize(original);
     if !starts_with_create(&normalized) {
         return None;
     }
+    // What to write goes into the file; it says nothing about the name, kind or place.
+    let (head, content) = split_content(original);
+    let original = head.as_str();
     // Words inside a path ("E:\New folder\Docs") say nothing about what to create.
     let normalized = text::normalize(&path_re().replace_all(original, " "));
 
@@ -195,18 +318,9 @@ pub fn parse(original: &str) -> Option<Action> {
         return None;
     };
 
-    let path = path_re().captures(original).and_then(|c| (1..=4).find_map(|i| c.get(i)).map(|m| m.as_str().trim().trim_end_matches(['.', ',']).to_string()));
-    let (place, place_named) = if let Some(p) = path {
-        (Place::Path(p), true)
-    } else if has(&normalized, DOCUMENTS) {
-        (Place::Documents, true)
-    } else if has(&normalized, DOWNLOADS) {
-        (Place::Downloads, true)
-    } else if has(&normalized, DESKTOP) {
-        (Place::Desktop, true)
-    } else {
-        (Place::Desktop, false)
-    };
+    let (place, place_named) = place_of(original, &normalized);
+    // A folder holds no text.
+    let content = if target == Target::Folder { None } else { content };
 
     let default = match &target {
         Target::Folder => "New Folder",
@@ -227,7 +341,7 @@ pub fn parse(original: &str) -> Option<Action> {
             name = format!("{name}.{e}");
         }
     }
-    Some(Action { target, name, place, place_named })
+    Some(Action { mode: Mode::Create, target, name, place, place_named, content })
 }
 
 /// A PowerShell single-quoted string.
@@ -289,10 +403,17 @@ impl Action {
     pub fn describe(&self, language: &str) -> String {
         let kind = self.kind_label(language);
         let place = self.place_label(language);
-        match language {
-            "ar" => format!("إنشاء {kind} باسم «{}» {place}", self.name),
-            "fr" => format!("Créer {kind} nommé « {} » {place}", self.name),
-            _ => format!("Create {kind} named \"{}\" {place}", self.name),
+        let text = self.content.as_deref().map(|c| {
+            let short: String = c.chars().take(60).collect();
+            if c.chars().count() > 60 { format!("{short}…") } else { short }
+        });
+        match (&self.mode, language) {
+            (Mode::Append, "ar") => format!("إضافة «{}» إلى آخر الملف «{}» {place}", text.unwrap_or_default(), self.name),
+            (Mode::Append, "fr") => format!("Ajouter « {} » à la fin du fichier « {} » {place}", text.unwrap_or_default(), self.name),
+            (Mode::Append, _) => format!("Add \"{}\" to the end of the file \"{}\" {place}", text.unwrap_or_default(), self.name),
+            (Mode::Create, "ar") => format!("إنشاء {kind} باسم «{}» {place}{}", self.name, text.map(|t| format!("، فيه: «{t}»")).unwrap_or_default()),
+            (Mode::Create, "fr") => format!("Créer {kind} nommé « {} » {place}{}", self.name, text.map(|t| format!(", contenant « {t} »")).unwrap_or_default()),
+            (Mode::Create, _) => format!("Create {kind} named \"{}\" {place}{}", self.name, text.map(|t| format!(", containing \"{t}\"")).unwrap_or_default()),
         }
     }
 
@@ -311,11 +432,16 @@ impl Action {
             Place::Downloads => json!("downloads"),
             Place::Path(p) => json!({"path": p}),
         };
-        json!({"action": "create", "target": target, "name": self.name, "place": place, "place_named": self.place_named})
+        let action = match self.mode {
+            Mode::Create => "create",
+            Mode::Append => "append",
+        };
+        json!({"action": action, "target": target, "name": self.name, "place": place, "place_named": self.place_named, "content": self.content})
     }
 
-    /// The PowerShell script that does it. It refuses to overwrite anything, creates a
-    /// missing target folder only for an explicit path, and prints the created path.
+    /// The PowerShell script that does it. Creating refuses to overwrite anything and
+    /// creates a missing target folder only for an explicit path; appending needs the file
+    /// to exist. It prints the path it changed.
     pub fn script(&self) -> String {
         let mut s = String::from("$ErrorActionPreference = 'Stop'\n");
         let dir = match &self.place {
@@ -325,24 +451,70 @@ impl Action {
             Place::Path(p) => ps(p),
         };
         s.push_str(&format!("$dir = {dir}\n"));
-        if matches!(self.place, Place::Path(_)) {
+        if self.mode == Mode::Create && matches!(self.place, Place::Path(_)) {
             s.push_str("if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }\n");
         }
         s.push_str(&format!("$path = Join-Path $dir {}\n", ps(&self.name)));
-        s.push_str("if (Test-Path -LiteralPath $path) { throw \"Already exists, nothing changed: $path\" }\n");
-        match &self.target {
-            Target::Folder => s.push_str("New-Item -ItemType Directory -Path $path | Out-Null\n"),
-            Target::File(FileKind::Excel) => push_package(&mut s, XLSX_PARTS),
-            Target::File(FileKind::Word) => push_package(&mut s, DOCX_PARTS),
-            Target::File(_) => s.push_str("New-Item -ItemType File -Path $path | Out-Null\n"),
+        if let Some(c) = &self.content {
+            s.push_str(&format!("$text = {}\n", ps(c)));
+        }
+        match (&self.mode, &self.target) {
+            (Mode::Append, _) => {
+                s.push_str("if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw \"Not found, nothing changed: $path\" }\n");
+                s.push_str("Add-Content -LiteralPath $path -Value $text -Encoding UTF8\n");
+            }
+            (Mode::Create, target) => {
+                s.push_str("if (Test-Path -LiteralPath $path) { throw \"Already exists, nothing changed: $path\" }\n");
+                match target {
+                    Target::Folder => s.push_str("New-Item -ItemType Directory -Path $path | Out-Null\n"),
+                    Target::File(FileKind::Excel) => push_package(&mut s, &xlsx_parts(self.content.as_deref())),
+                    Target::File(FileKind::Word) => push_package(&mut s, &docx_parts(self.content.as_deref())),
+                    Target::File(_) if self.content.is_some() => s.push_str("Set-Content -LiteralPath $path -Value $text -Encoding UTF8\n"),
+                    Target::File(_) => s.push_str("New-Item -ItemType File -Path $path | Out-Null\n"),
+                }
+            }
         }
         s.push_str("Write-Output $path\n");
         s
     }
 }
 
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The workbook's parts; each line of the text goes in column A, from A1 down.
+fn xlsx_parts(content: Option<&str>) -> Vec<(String, String)> {
+    let mut parts: Vec<(String, String)> = XLSX_PARTS.iter().map(|(n, x)| (n.to_string(), x.to_string())).collect();
+    if let Some(c) = content {
+        let rows: String = c
+            .lines()
+            .enumerate()
+            .map(|(i, l)| format!(r#"<row r="{n}"><c r="A{n}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c></row>"#, xml_escape(l), n = i + 1))
+            .collect();
+        let sheet = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#);
+        if let Some(p) = parts.iter_mut().find(|(n, _)| n == "xl/worksheets/sheet1.xml") {
+            p.1 = sheet;
+        }
+    }
+    parts
+}
+
+/// The document's parts; each line of the text is a paragraph.
+fn docx_parts(content: Option<&str>) -> Vec<(String, String)> {
+    let mut parts: Vec<(String, String)> = DOCX_PARTS.iter().map(|(n, x)| (n.to_string(), x.to_string())).collect();
+    if let Some(c) = content {
+        let paras: String = c.lines().map(|l| format!(r#"<w:p><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#, xml_escape(l))).collect();
+        let doc = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{paras}</w:body></w:document>"#);
+        if let Some(p) = parts.iter_mut().find(|(n, _)| n == "word/document.xml") {
+            p.1 = doc;
+        }
+    }
+    parts
+}
+
 /// An Office Open XML package (a zip of XML parts), written without Office installed.
-fn push_package(s: &mut String, parts: &[(&str, &str)]) {
+fn push_package(s: &mut String, parts: &[(String, String)]) {
     s.push_str("Add-Type -AssemblyName System.IO.Compression\nAdd-Type -AssemblyName System.IO.Compression.FileSystem\n");
     s.push_str("$zip = [System.IO.Compression.ZipFile]::Open($path, 'Create')\n");
     s.push_str("try {\n");
@@ -439,5 +611,47 @@ mod tests {
         assert_eq!(a.describe("en"), "Create an Excel workbook named \"test.xlsx\" on the Desktop");
         assert_eq!(p("أنشئ مجلد باسم تجربة").describe("ar"), "إنشاء مجلد باسم «تجربة» على سطح المكتب");
         assert_eq!(p("crée un dossier nommé Projets dans mes documents").describe("fr"), "Créer un dossier nommé « Projets » dans Documents");
+    }
+
+    #[test]
+    fn content_when_creating() {
+        // The owner's second request, typo included.
+        let a = p("create a text file than write on it hallo world");
+        assert_eq!((a.mode.clone(), a.target.clone(), a.name.as_str(), a.content.as_deref()), (Mode::Create, Target::File(FileKind::Text), "New Text Document.txt", Some("hallo world")));
+        assert!(a.script().contains("$text = 'hallo world'") && a.script().contains("Set-Content -LiteralPath $path -Value $text"));
+        assert_eq!(a.describe("en"), "Create a file named \"New Text Document.txt\" on the Desktop, containing \"hallo world\"");
+
+        let a = p("create an excel file named test in the desktop and write on it hello world");
+        assert_eq!((a.name.as_str(), a.place.clone(), a.content.as_deref()), ("test.xlsx", Place::Desktop, Some("hello world")));
+        let s = a.script();
+        assert!(s.contains(r#"<c r="A1" t="inlineStr"><is><t xml:space="preserve">hello world</t></is></c>"#), "{s}");
+
+        let a = p("أنشئ ملف وورد باسم عقد على سطح المكتب واكتب فيه بسم الله");
+        assert_eq!((a.name.as_str(), a.content.as_deref()), ("عقد.docx", Some("بسم الله")));
+        assert!(a.script().contains("<w:t xml:space=\"preserve\">بسم الله</w:t>"));
+
+        let a = p("crée un fichier texte nommé note.txt et écris dedans « bonjour »");
+        assert_eq!((a.name.as_str(), a.content.as_deref()), ("note.txt", Some("bonjour")));
+
+        let a = p("create a file named a.txt containing 1 < 2 & 3");
+        assert!(p("create an excel file named x containing 1 < 2 & 3").script().contains("1 &lt; 2 &amp; 3"));
+        assert_eq!(a.content.as_deref(), Some("1 < 2 & 3"));
+        // A folder holds no text.
+        assert_eq!(p("create a folder named x and write on it y").content, None);
+    }
+
+    #[test]
+    fn append_to_existing_files() {
+        let a = p("write hello world in test.txt");
+        assert_eq!((a.mode.clone(), a.name.as_str(), a.place.clone(), a.place_named, a.content.as_deref()), (Mode::Append, "test.txt", Place::Desktop, false, Some("hello world")));
+        assert!(a.script().contains("Add-Content -LiteralPath $path -Value $text") && a.script().contains("Not found, nothing changed"));
+        let a = p("add \"second line\" to the file notes.txt in documents");
+        assert_eq!((a.name.as_str(), a.place.clone(), a.content.as_deref()), ("notes.txt", Place::Documents, Some("second line")));
+        let a = p("اكتب مرحبا في الملف test.txt على سطح المكتب");
+        assert_eq!((a.name.as_str(), a.content.as_deref(), a.place_named), ("test.txt", Some("مرحبا"), true));
+        let a = p("write hello in test.xlsx");
+        assert!(a.unsupported("en").is_some());
+        assert!(p("write hello in test.txt").unsupported("en").is_none());
+        assert_eq!(a.describe("en"), "Add \"hello\" to the end of the file \"test.xlsx\" on the Desktop");
     }
 }
