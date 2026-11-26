@@ -1,7 +1,7 @@
 {
   "id": "desktop",
   "version": "1.0.0",
-  "kind": "tool",
+  "kind": "expert",
   "description": "Control of this PC for every component: screenshot (all monitors, PNG in data/files/screens), mouse, keyboard (any Unicode text, shortcuts), windows, starting applications without a shell, opening http(s) URLs, UI elements of the active window (Windows UI Automation via built-in PowerShell), CPU / battery. Win32 directly; no Python.",
   "protocol": 1,
   "entrypoint": {
@@ -12,7 +12,11 @@
     {
       "name": "desktop.screenshot",
       "description": "Capture the screen; returns the PNG path, size and the scale from image to screen coordinates.",
-      "languages": [],
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
       "input_schema": {
         "type": "object",
         "properties": {
@@ -23,6 +27,54 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(take\\s+a\\s+|take\\s+|capture\\s+(the\\s+)?|grab\\s+)?screen\\s*shot",
+          "(?i)^screenshot$",
+          "(?i)^screen\\s*shot$",
+          "(?i)^capture\\s+(the\\s+)?screen",
+          "(?i)^(prends?|faire?|effectue|capture)(\\s+(une|la))?\\s+capture\\s+d['’]?[eé]cran",
+          "(?i)^capture\\s+d['’]?[eé]cran",
+          "(?i)^capture\\s+ecran",
+          "(?i)^(التقط|خذ|صور|اعمل|دير|جيب)?\\s*(لقطه\\s+شاشه|لقطة\\s+شاشة|صورة\\s+شاشة|صوره\\s+شاشه|كابتور|سكرين\\s*شوت|سكرينشوت)",
+          "(?i)^(صور|التقط|اعمل)\\s+(الشاشه|الشاشة)",
+          "(?i)^(كابتور|سكرين\\s*شوت|سكرينشوت)$",
+          "(?i)^لقطه\\s+شاشه$",
+          "(?i)^لقطة\\s+شاشة$"
+        ],
+        "keywords": [
+          "screenshot",
+          "screen shot",
+          "capture screen",
+          "capture d'ecran",
+          "capture ecran",
+          "لقطة شاشة",
+          "لقطه شاشه",
+          "صور الشاشة",
+          "صور الشاشه",
+          "دير كابتور",
+          "سكرين شوت",
+          "سكرينشوت"
+        ],
+        "min_hits": 1,
+        "input_template": {},
+        "output_path": "",
+        "examples": [
+          "take a screen shot",
+          "take a screenshot",
+          "capture the screen",
+          "capture screen",
+          "screenshot",
+          "screen shot",
+          "prends une capture d'écran",
+          "capture d'écran",
+          "التقط لقطة شاشة",
+          "صور الشاشة",
+          "دير كابتور",
+          "سكرين شوت"
+        ]
       }
     },
     {
@@ -132,12 +184,41 @@
     {
       "name": "desktop.windows",
       "description": "Visible windows with title, active, minimized and position.",
-      "languages": [],
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
       "input_schema": {
         "type": "object"
       },
       "output_schema": {
         "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(list|show|get|open)\\s+(the\\s+)?windows",
+          "(?i)^windows$",
+          "(?i)^(affiche|liste|montre)\\s+(les\\s+)?fen[eê]tres",
+          "(?i)^(ما\\s+هي\\s+|اعرض\\s+|ماهي\\s+|قائمة\\s+)?النوافذ(\\s+المفتوحة|\\s+المفتوحه)?"
+        ],
+        "keywords": [
+          "windows",
+          "fenetres",
+          "النوافذ",
+          "النوافذ المفتوحة"
+        ],
+        "min_hits": 1,
+        "input_template": {},
+        "output_path": "",
+        "examples": [
+          "list windows",
+          "show open windows",
+          "liste des fenêtres",
+          "النوافذ المفتوحة",
+          "اعرض النوافذ"
+        ]
       }
     },
     {
@@ -162,7 +243,11 @@
     {
       "name": "desktop.open_app",
       "description": "Start or focus an application (notepad, calc, chrome, edge, vscode, excel, word, or a program on PATH); no shell.",
-      "languages": [],
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
       "input_schema": {
         "type": "object",
         "required": [
@@ -182,12 +267,54 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(open|launch|start|run)\\s+(chrome|google\\s+chrome|notepad|calculator|calc|edge|vscode|code|excel|word|terminal|powershell|cmd|paint|taskmgr|browser)",
+          "(?i)^(ouvre|lance|demarre|démarrer)\\s+(chrome|le\\s+bloc-notes|la\\s+calculatrice|edge|le\\s+navigateur|le\\s+terminal)",
+          "(?i)^(افتح|شغل|حل)\\s+(كروم|المفكرة|مفكرة|الحاسبة|حاسبة|المتصفح|متصفح|المفتاح|الرسام)"
+        ],
+        "keywords": [
+          "open chrome",
+          "launch chrome",
+          "start chrome",
+          "open notepad",
+          "open calc",
+          "open calculator",
+          "open edge",
+          "ouvre chrome",
+          "lance chrome",
+          "افتح كروم",
+          "شغل كروم",
+          "افتح الحاسبة",
+          "افتح المفكرة",
+          "حل كروم"
+        ],
+        "min_hits": 1,
+        "input_template": {
+          "name": "$TEXT"
+        },
+        "output_path": "",
+        "examples": [
+          "open chrome",
+          "launch notepad",
+          "open calculator",
+          "ouvre chrome",
+          "افتح كروم",
+          "شغل الحاسبة",
+          "حل كروم"
+        ]
       }
     },
     {
       "name": "desktop.open_url",
       "description": "Open an http(s) URL in the default browser.",
-      "languages": [],
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
       "input_schema": {
         "type": "object",
         "required": [
@@ -201,6 +328,28 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(open|browse|go\\s+to|navigate\\s+to|visit)\\s+(https?://\\S+)",
+          "(?i)^(افتح|تصفح|ادخل)\\s+(الموقع|الرابط)?\\s*(https?://\\S+)",
+          "(?i)^(ouvre|visite|consulte)\\s+(le\\s+site|le\\s+lien)?\\s*(https?://\\S+)"
+        ],
+        "keywords": [
+          "http://",
+          "https://"
+        ],
+        "min_hits": 1,
+        "input_template": {
+          "url": "$TEXT"
+        },
+        "output_path": "",
+        "examples": [
+          "open https://google.com",
+          "افتح الموقع https://github.com",
+          "ouvre le lien https://wikipedia.org"
+        ]
       }
     },
     {
@@ -244,12 +393,123 @@
     {
       "name": "system.status",
       "description": "CPU use, battery and power, screen size.",
-      "languages": [],
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
       "input_schema": {
         "type": "object"
       },
       "output_schema": {
         "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(system\\s+status|cpu\\s+status|cpu\\s+usage|pc\\s+status)",
+          "(?i)^(حالة\\s+النظام|حاله\\s+النظام|استهلاك\\s+المعالج|حالة\\s+الجهاز|حاله\\s+الجهاز)",
+          "(?i)^(état|etat)\\s+du\\s+syst[eè]me"
+        ],
+        "keywords": [
+          "system status",
+          "cpu usage",
+          "حالة النظام",
+          "استهلاك المعالج",
+          "حالة الجهاز"
+        ],
+        "min_hits": 1,
+        "input_template": {},
+        "output_path": "",
+        "examples": [
+          "system status",
+          "cpu usage",
+          "حالة النظام",
+          "استهلاك المعالج",
+          "état du système"
+        ]
+      }
+    },
+    {
+      "name": "system.power",
+      "description": "Control PC power state: shutdown, restart, lock screen, sleep mode, or cancel a scheduled shutdown.",
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(shut\\s*down|shutdown|power\\s*off|turn\\s*off)(\\s+(the|this)?)?\\s+(pc|computer|machine|system)",
+          "(?i)^(re-?start|reboot)(\\s+(the|this)?)?\\s+(pc|computer|machine|system)",
+          "(?i)^(lock)(\\s+(the|this)?)?\\s+(pc|computer|screen|workstation)",
+          "(?i)^(sleep|hibernate)(\\s+(the|this)?)?\\s+(pc|computer)",
+          "(?i)^(cancel|abort)\\s+(the\\s+)?(shutdown|restart)",
+          "(?i)^(اطفئ|طفي|ايقاف\\s+تشغيل|اطفاء)\\s+(الكمبيوتر|الجهاز|البيسي|الميكرو|النظام)",
+          "(?i)^(اعد\\s+تشغيل|اعادة\\s+تشغيل|اعاده\\s+تشغيل|ريديماري)\\s+(الكمبيوتر|الجهاز|البيسي|الميكرو)",
+          "(?i)^(اقفل|قفل)\\s+(الشاشة|الشاشه|الكمبيوتر|الجهاز|البيسي)",
+          "(?i)^(ضع\\s+الكمبيوتر\\s+في\\s+وضع\\s+السكون|سكون\\s+الجهاز)",
+          "(?i)^(الغاء|الغ|الغي)\\s+(ايقاف\\s+التشغيل|اطفاء\\s+الجهاز|اعادة\\s+التشغيل)",
+          "(?i)^(éteins|eteins|arrete|arrête)\\s+(le\\s+)?(pc|ordinateur|syst[eè]me)",
+          "(?i)^(redémarre|redemarre|reboot)\\s+(le\\s+)?(pc|ordinateur)",
+          "(?i)^(verrouille)\\s+(le\\s+)?(pc|l['’][eé]cran|l['’]ordinateur)",
+          "(?i)^(mets?\\s+en\\s+veille)\\s+(le\\s+)?(pc|l['’]ordinateur)"
+        ],
+        "keywords": [
+          "shut down",
+          "shutdown",
+          "power off",
+          "restart",
+          "reboot",
+          "lock screen",
+          "lock pc",
+          "طفي الميكرو",
+          "اطفئ الكمبيوتر",
+          "اطفاء الجهاز",
+          "اعد تشغيل",
+          "اعادة تشغيل",
+          "اقفل الشاشة",
+          "قفل الكمبيوتر",
+          "eteins le pc",
+          "arrete le pc",
+          "redemarre le pc",
+          "verrouille le pc"
+        ],
+        "min_hits": 1,
+        "input_template": {
+          "action": "$TEXT"
+        },
+        "output_path": "",
+        "examples": [
+          "shut down the pc",
+          "restart the pc",
+          "lock the screen",
+          "sleep the pc",
+          "cancel shutdown",
+          "طفي الميكرو",
+          "اطفئ الكمبيوتر",
+          "اعد تشغيل الكمبيوتر",
+          "اقفل الشاشة",
+          "الغاء ايقاف التشغيل",
+          "éteins le pc",
+          "redémarre le pc",
+          "verrouille l'écran"
+        ]
       }
     }
   ],

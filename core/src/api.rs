@@ -21,6 +21,10 @@
 //! | POST   | /v1/invoke                             | {"capability", "input", "component"?} |
 //! | POST   | /v1/memory                             | {"text": s}                   |
 //! | GET    | /v1/memory?q=...&k=5                   |                               |
+//! | GET    | /v1/eval/sets                          |                               |
+//! | GET    | /v1/eval/results                       |                               |
+//! | POST   | /v1/eval/results                       | {"label": s, "report": {...}} |
+//! | GET    | /v1/audit?limit=200                    |                               |
 //! | POST   | /v1/shutdown                           |                               |
 //!
 //! There is no authentication; the socket is bound to loopback only.
@@ -228,7 +232,23 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
         }
         ("DELETE", ["v1", "language-models", id]) => engine.models_remove(id),
         ("POST", ["v1", "refresh"]) => engine.refresh().map(|_| engine.components()),
-        ("POST", ["v1", "ask"]) => body_str(req, "text").map(|t| engine.ask(t)),
+        ("POST", ["v1", "ask"]) => {
+            let req_text = req.body.get("request").and_then(Value::as_str)
+                .or_else(|| req.body.get("text").and_then(Value::as_str))
+                .unwrap_or("");
+            let data_text = req.body.get("data").map(|d| match d {
+                Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            }).unwrap_or_default();
+
+            let combined = match (req_text.trim(), data_text.trim()) {
+                ("", "") => return (Err(CoreError::new(ErrorCode::BadRequest, "body needs 'request', 'text', or 'data'")), false),
+                ("", d) => d.to_string(),
+                (r, "") => r.to_string(),
+                (r, d) => format!("{r}\n\n{d}"),
+            };
+            Ok(engine.ask(&combined))
+        }
         ("POST", ["v1", "invoke"]) => body_str(req, "capability").and_then(|c| {
             engine.invoke(c, req.body.get("input").unwrap_or(&Value::Null), req.body.get("component").and_then(Value::as_str))
         }),
@@ -237,6 +257,16 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
             let q = req.query.iter().find(|(k, _)| k == "q").map(|(_, v)| v.as_str()).unwrap_or("");
             let k = req.query.iter().find(|(k, _)| k == "k").and_then(|(_, v)| v.parse().ok()).unwrap_or(5);
             engine.recall(q, k)
+        }
+        ("GET", ["v1", "eval", "sets"]) => engine.eval_sets(),
+        ("GET", ["v1", "eval", "results"]) => engine.eval_results(),
+        ("POST", ["v1", "eval", "results"]) => body_str(req, "label").and_then(|label| {
+            let report = req.body.get("report").unwrap_or(&req.body);
+            engine.save_eval_result(label, report)
+        }),
+        ("GET", ["v1", "audit"]) => {
+            let limit = req.query.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok()).unwrap_or(200);
+            engine.audit_log(limit)
         }
         ("POST", ["v1", "shutdown"]) => return (Ok(json!({"shutting_down": true})), true),
         _ => Err(CoreError::new(ErrorCode::NotFound, format!("no route {m} {}", req.path))),
@@ -271,6 +301,28 @@ pub fn serve(engine: Arc<Engine>, port: u16, ready: impl FnOnce(u16)) -> Result<
                 Ok(req) if let Err(why) = check_caller(&req, bound) => (403, json!({"error": {"code": "FORBIDDEN", "message": why}}), false),
                 Ok(req) if req.method == "GET" && matches!(req.path.as_str(), "/" | "/index.html") => {
                     respond_raw(&mut stream, 200, "text/html; charset=utf-8", WEB_CONSOLE.as_bytes());
+                    active2.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                }
+                Ok(req) if req.method == "GET" && req.path.starts_with("/files/") => {
+                    let rel = req.path.trim_start_matches("/files/");
+                    let rel_decoded = pct_decode(rel);
+                    let target_path = engine.cfg.data_dir.join("files").join(rel_decoded);
+                    if let Ok(canon) = target_path.canonicalize() {
+                        let base_canon = engine.cfg.data_dir.join("files").canonicalize().unwrap_or_default();
+                        if canon.starts_with(&base_canon) && canon.is_file() {
+                            if let Ok(bytes) = std::fs::read(&canon) {
+                                let ctype = if req.path.ends_with(".png") { "image/png" }
+                                    else if req.path.ends_with(".jpg") || req.path.ends_with(".jpeg") { "image/jpeg" }
+                                    else if req.path.ends_with(".json") { "application/json" }
+                                    else { "application/octet-stream" };
+                                respond_raw(&mut stream, 200, ctype, &bytes);
+                                active2.fetch_sub(1, Ordering::Relaxed);
+                                return;
+                            }
+                        }
+                    }
+                    respond(&mut stream, 404, &json!({"error": {"code": "NOT_FOUND", "message": "file not found"}}));
                     active2.fetch_sub(1, Ordering::Relaxed);
                     return;
                 }
@@ -343,5 +395,99 @@ mod tests {
         assert_eq!(pct_decode("a+b%20c"), "a b c");
         assert_eq!(pct_decode("%D9%81"), "ف");
         assert_eq!(pct_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn eval_sets_results_and_audit_routes() {
+        let tmp = std::env::temp_dir().join(format!("aurioun-api-test-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = tmp.join("data");
+        cfg.source = tmp.join("config").join("aurioun.json");
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        std::fs::create_dir_all(tmp.join("eval").join("sets")).unwrap();
+        std::fs::create_dir_all(tmp.join("eval").join("results")).unwrap();
+        std::fs::create_dir_all(tmp.join("training")).unwrap();
+
+        std::fs::write(tmp.join("eval").join("sets").join("dummy.jsonl"), "{\"id\":1}\n{\"id\":2}\n").unwrap();
+        std::fs::write(tmp.join("training").join("dummy_test.jsonl"), "{\"text\":\"hi\"}\n").unwrap();
+        crate::permissions::audit(&cfg, serde_json::json!({"event": "test_event", "val": 42}));
+
+        let engine = crate::engine::Engine::new(cfg).unwrap();
+
+        // 1. GET /v1/eval/sets
+        let (res_sets, _) = handle(&engine, &Request {
+            method: "GET".into(),
+            path: "/v1/eval/sets".into(),
+            query: vec![],
+            body: Value::Null,
+            host: None,
+            origin: None,
+            content_type: None,
+        });
+        assert!(res_sets.is_ok());
+        let sets_val = res_sets.unwrap();
+        let sets_arr = sets_val["sets"].as_array().unwrap();
+        assert!(sets_arr.iter().any(|s| s["name"] == "dummy.jsonl" && s["count"] == 2));
+        assert!(sets_arr.iter().any(|s| s["name"] == "dummy_test.jsonl" && s["count"] == 1));
+
+        // 2. POST /v1/eval/results (valid label)
+        let (res_save, _) = handle(&engine, &Request {
+            method: "POST".into(),
+            path: "/v1/eval/results".into(),
+            query: vec![],
+            body: serde_json::json!({
+                "label": "test-label-1",
+                "report": {"score": 0.99}
+            }),
+            host: None,
+            origin: None,
+            content_type: Some("application/json".into()),
+        });
+        assert!(res_save.is_ok());
+
+        // 3. POST /v1/eval/results (invalid label)
+        let (res_save_bad, _) = handle(&engine, &Request {
+            method: "POST".into(),
+            path: "/v1/eval/results".into(),
+            query: vec![],
+            body: serde_json::json!({
+                "label": "bad/label!",
+                "report": {"score": 0.99}
+            }),
+            host: None,
+            origin: None,
+            content_type: Some("application/json".into()),
+        });
+        assert!(res_save_bad.is_err());
+
+        // 4. GET /v1/eval/results
+        let (res_results, _) = handle(&engine, &Request {
+            method: "GET".into(),
+            path: "/v1/eval/results".into(),
+            query: vec![],
+            body: Value::Null,
+            host: None,
+            origin: None,
+            content_type: None,
+        });
+        assert!(res_results.is_ok());
+        let results_val = res_results.unwrap();
+        assert!(results_val["results"].as_array().unwrap().iter().any(|r| r["label"] == "test-label-1"));
+
+        // 5. GET /v1/audit
+        let (res_audit, _) = handle(&engine, &Request {
+            method: "GET".into(),
+            path: "/v1/audit".into(),
+            query: vec![("limit".into(), "10".into())],
+            body: Value::Null,
+            host: None,
+            origin: None,
+            content_type: None,
+        });
+        assert!(res_audit.is_ok());
+        let audit_val = res_audit.unwrap();
+        assert!(audit_val["entries"].as_array().unwrap().iter().any(|e| e["event"] == "test_event"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

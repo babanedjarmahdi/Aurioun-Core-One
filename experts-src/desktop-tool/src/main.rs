@@ -11,7 +11,7 @@
 mod png;
 mod win;
 
-use acp::{invalid, str_field, Component, Core, Grant, Result};
+use acp::{approved, invalid, needs_approval, str_field, Component, Core, Grant, Result};
 use serde_json::{json, Value};
 use std::process::Command;
 use std::time::Duration;
@@ -197,20 +197,57 @@ fn focus(query: &str) -> Result {
 
 // ---- applications ----------------------------------------------------------------------------
 
+fn clean_app_name(raw: &str) -> String {
+    let mut s = raw.trim().to_lowercase();
+    let prefixes = &[
+        "open ", "launch ", "start ", "run ",
+        "ouvre ", "lance ", "demarre ", "démarre ",
+        "افتح ", "شغل ", "حل ", "شغل لي ", "افتح لي "
+    ];
+    for p in prefixes {
+        if s.starts_with(p) {
+            s = s[p.len()..].trim().to_string();
+            break;
+        }
+    }
+    let articles = &["the ", "le ", "la ", "l'", "un ", "une ", "ال"];
+    for a in articles {
+        if s.starts_with(a) {
+            s = s[a.len()..].trim().to_string();
+            break;
+        }
+    }
+    s
+}
+
 fn find_app(name: &str) -> Option<std::path::PathBuf> {
-    let n = name.trim().to_lowercase();
+    let cleaned = clean_app_name(name);
+    let n = cleaned.as_str();
     let aliases: &[(&str, &[&str])] = &[
         ("notepad", &["notepad.exe"]),
+        ("bloc-notes", &["notepad.exe"]),
+        ("المفكرة", &["notepad.exe"]),
+        ("مفكرة", &["notepad.exe"]),
         ("calculator", &["calc.exe"]),
         ("calc", &["calc.exe"]),
+        ("calculatrice", &["calc.exe"]),
+        ("الحاسبة", &["calc.exe"]),
+        ("حاسبة", &["calc.exe"]),
         ("explorer", &["explorer.exe"]),
         ("paint", &["mspaint.exe"]),
         ("cmd", &["cmd.exe"]),
+        ("terminal", &["wt.exe", "powershell.exe", "cmd.exe"]),
         ("powershell", &["powershell.exe"]),
         ("taskmgr", &["taskmgr.exe"]),
         ("chrome", &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]),
+        ("google chrome", &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]),
+        ("كروم", &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]),
         ("edge", &[r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]),
+        ("browser", &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]),
+        ("المتصفح", &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]),
+        ("متصفح", &[r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]),
         ("vscode", &["code.cmd"]),
+        ("code", &["code.cmd"]),
         ("excel", &[r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"]),
         ("word", &[r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"]),
     ];
@@ -314,7 +351,7 @@ impl Component for Desktop {
     }
     fn capabilities(&self) -> Vec<&'static str> {
         vec!["desktop.screenshot", "desktop.click", "desktop.move", "desktop.scroll", "desktop.type", "desktop.keys", "desktop.windows",
-             "desktop.focus", "desktop.open_app", "desktop.open_url", "desktop.ui_elements", "desktop.click_text", "system.status"]
+             "desktop.focus", "desktop.open_app", "desktop.open_url", "desktop.ui_elements", "desktop.click_text", "system.status", "system.power"]
     }
     fn load(&mut self, _out: &acp::Out) -> Result<()> {
         unsafe { SetProcessDPIAware() };
@@ -331,9 +368,26 @@ impl Component for Desktop {
                 let (small, sw, sh) = png::downscale(&rgb, w, h, input["max_width"].as_u64().unwrap_or(1600) as u32);
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
                 let path = self.shots_dir()?.join(format!("screen-{stamp}.png"));
-                std::fs::write(&path, png::encode(&small, sw, sh)).map_err(|e| err("INTERNAL", e.to_string()))?;
-                json!({"path": path, "width": sw, "height": sh, "screen_width": w, "screen_height": h, "origin": [ox, oy],
-                       "scale": w as f64 / sw as f64, "note": "screen coordinate = image coordinate x scale + origin"})
+                let encoded = png::encode(&small, sw, sh);
+                std::fs::write(&path, &encoded).map_err(|e| err("INTERNAL", e.to_string()))?;
+
+                let mut gallery_saved: Option<std::path::PathBuf> = None;
+                if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+                    let pictures = std::path::PathBuf::from(user_profile).join("Pictures").join("Screenshots");
+                    if std::fs::create_dir_all(&pictures).is_ok() {
+                        let gpath = pictures.join(format!("screenshot-{stamp}.png"));
+                        if std::fs::write(&gpath, &encoded).is_ok() {
+                            gallery_saved = Some(gpath);
+                        }
+                    }
+                }
+
+                let mut out = json!({"path": path, "width": sw, "height": sh, "screen_width": w, "screen_height": h, "origin": [ox, oy],
+                       "scale": w as f64 / sw as f64, "note": "screen coordinate = image coordinate x scale + origin"});
+                if let Some(gp) = gallery_saved {
+                    out["gallery_path"] = json!(gp);
+                }
+                out
             }
             "desktop.click" => {
                 let (x, y) = (num("x")?, num("y")?);
@@ -375,24 +429,35 @@ impl Component for Desktop {
                     json!({"title": t, "active": h == fg, "minimized": unsafe { IsIconic(h) } != 0, "rect": [r.left, r.top, r.right, r.bottom]})
                 }).collect::<Vec<_>>()})
             }
-            "desktop.focus" => focus(str_field(input, "title")?)?,
+            "desktop.focus" => {
+                let raw_title = str_field(input, "title")?;
+                let cleaned = clean_app_name(raw_title);
+                focus(if cleaned.is_empty() { raw_title } else { &cleaned })?
+            }
             "desktop.open_app" => {
-                let name = str_field(input, "name")?;
-                if !self.app_allowed(name) {
-                    return invalid(format!("'{name}' is not in permissions.desktop.apps"));
+                let raw_name = str_field(input, "name")?;
+                let app_name = clean_app_name(raw_name);
+                let target = if app_name.is_empty() { raw_name } else { &app_name };
+                if !self.app_allowed(target) && !self.app_allowed(raw_name) {
+                    return invalid(format!("'{target}' is not in permissions.desktop.apps"));
                 }
                 // Already open? focus it instead of starting another copy.
-                if let Ok(v) = focus(name) {
-                    return Ok(json!({"focused_existing": v["focused"]}));
+                if let Ok(v) = focus(target) {
+                    return Ok(json!({"focused_existing": v["focused"], "app": target}));
                 }
-                let exe = find_app(name).ok_or_else(|| err("INVALID_INPUT", format!("no program found for '{name}'")))?;
+                let exe = find_app(target).ok_or_else(|| err("INVALID_INPUT", format!("no program found for '{target}'")))?;
                 let args: Vec<String> = input["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
                 Command::new(&exe).args(&args).spawn().map_err(|e| err("INTERNAL", format!("{}: {e}", exe.display())))?;
-                std::thread::sleep(Duration::from_millis(1500));
-                json!({"started": exe, "side_effect": true})
+                std::thread::sleep(Duration::from_millis(500));
+                json!({"started": exe, "app": target, "side_effect": true})
             }
             "desktop.open_url" => {
-                let url = str_field(input, "url")?;
+                let raw_url = str_field(input, "url")?;
+                let url = if let Some(idx) = raw_url.find("http://").or_else(|| raw_url.find("https://")) {
+                    raw_url[idx..].split_whitespace().next().unwrap_or(raw_url)
+                } else {
+                    raw_url
+                };
                 if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(|c| c.is_control() || c == '"') {
                     return invalid("only http(s) URLs");
                 }
@@ -418,6 +483,71 @@ impl Component for Desktop {
                 json!({"cpu_percent": cpu_percent(), "battery_percent": if ps.battery_percent == 255 { Value::Null } else { json!(ps.battery_percent) },
                        "on_ac_power": ps.ac_line == 1,
                        "screen": [unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe { GetSystemMetrics(SM_CYSCREEN) }]})
+            }
+            "system.power" => {
+                let raw = input["action"].as_str().or_else(|| input["text"].as_str()).unwrap_or("").to_lowercase();
+                let action = if raw.contains("cancel") || raw.contains("abort") || raw.contains("الغ") {
+                    "cancel"
+                } else if raw.contains("shut") || raw.contains("turn off") || raw.contains("power off")
+                    || raw.contains("طفي") || raw.contains("اطفئ") || raw.contains("إطفاء") || raw.contains("ايقاف") || raw.contains("étein") || raw.contains("arrete") {
+                    "shutdown"
+                } else if raw.contains("restart") || raw.contains("reboot")
+                    || raw.contains("اعد") || raw.contains("اعادة") || raw.contains("ريديماري") || raw.contains("redémar") || raw.contains("redemar") {
+                    "restart"
+                } else if raw.contains("lock") || raw.contains("قفل") || raw.contains("اقفل") || raw.contains("verrouil") {
+                    "lock"
+                } else if raw.contains("sleep") || raw.contains("سكون") || raw.contains("veille") {
+                    "sleep"
+                } else {
+                    raw.as_str()
+                };
+                // Shutdown, restart and sleep wait for the owner's approval; lock and cancel do not.
+                if matches!(action, "shutdown" | "restart" | "sleep") && !approved(input) {
+                    return needs_approval(json!({"action": "system.power", "power": action, "timeout": input["timeout"]}));
+                }
+                match action {
+                    "lock" => {
+                        unsafe { LockWorkStation() };
+                        json!({"status": "ok", "action": "lock", "message": "Workstation locked successfully.", "message_ar": "تم قفل الشاشة بنجاح."})
+                    }
+                    "shutdown" => {
+                        let timeout = input["timeout"].as_u64().unwrap_or(20);
+                        let _ = Command::new("shutdown.exe")
+                            .args(["/s", "/t", &timeout.to_string(), "/c", "Shutdown requested via Aurioun Core One. Type 'cancel shutdown' to abort."])
+                            .spawn();
+                        json!({
+                            "status": "ok",
+                            "action": "shutdown",
+                            "timeout_seconds": timeout,
+                            "cancel_hint": "Type 'cancel shutdown' or run 'shutdown /a' to abort.",
+                            "message": format!("PC shutdown scheduled in {timeout} seconds."),
+                            "message_ar": format!("جاري إيقاف تشغيل الكمبيوتر خلال {timeout} ثانية. لإلغاء الأمر اكتب 'الغاء ايقاف التشغيل'.")
+                        })
+                    }
+                    "restart" => {
+                        let timeout = input["timeout"].as_u64().unwrap_or(20);
+                        let _ = Command::new("shutdown.exe")
+                            .args(["/r", "/t", &timeout.to_string(), "/c", "Restart requested via Aurioun Core One. Type 'cancel restart' to abort."])
+                            .spawn();
+                        json!({
+                            "status": "ok",
+                            "action": "restart",
+                            "timeout_seconds": timeout,
+                            "cancel_hint": "Type 'cancel restart' or run 'shutdown /a' to abort.",
+                            "message": format!("PC restart scheduled in {timeout} seconds."),
+                            "message_ar": format!("جاري إعادة تشغيل الكمبيوتر خلال {timeout} ثانية.")
+                        })
+                    }
+                    "cancel" => {
+                        let _ = Command::new("shutdown.exe").args(["/a"]).spawn();
+                        json!({"status": "ok", "action": "cancel", "message": "Scheduled shutdown or restart canceled.", "message_ar": "تم إلغاء إيقاف التشغيل المجدول."})
+                    }
+                    "sleep" => {
+                        let _ = Command::new("rundll32.exe").args(["powrprof.dll,SetSuspendState", "0,1,0"]).spawn();
+                        json!({"status": "ok", "action": "sleep", "message": "Entering sleep mode.", "message_ar": "تم تفعيل وضع السكون."})
+                    }
+                    other => return Err(err("INVALID_INPUT", format!("unknown power action '{other}'; supported: shutdown, restart, lock, sleep, cancel"))),
+                }
             }
             _ => unreachable!(),
         };

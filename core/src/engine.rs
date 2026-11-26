@@ -298,13 +298,13 @@ impl Engine {
         };
         let Some(&dep) = st.depends_on.first() else {
             return finish(out, json!({"type": st.kind.name()}), "abstained", Value::Null,
-                          Some("this refers to an earlier listing, but the request contains none".into()));
+                          Some("this refers to an earlier result, but the request contains none".into()));
         };
         let src = &done[dep];
         if matches!(src["status"].as_str(), Some("error" | "skipped") | None) {
             return finish(out, json!({"type": st.kind.name()}), "skipped", Value::Null, Some(format!("step s{} did not produce a result", dep + 1)));
         }
-        // Fields the earlier step found: a listing's merged answer, or what a search wants.
+        // Fields the earlier step found: an extraction's merged answer, or what a search wants.
         let fields = if src["answer"]["looking_for"].is_object() { src["answer"]["looking_for"].clone() } else { src["answer"].clone() };
         let field = |name: &str| fields.get(name).filter(|v| v.is_number()).map(|v| v.to_string());
         match st.kind {
@@ -763,7 +763,8 @@ impl Engine {
             _ => "the user's language",
         };
         let system = format!(
-            "You are the language model inside Aurioun Core One, a local assistant. \
+            "You are the language model inside Aurioun Core One, a local assistant with installed native tools \
+             (desktop screenshot and control, unit conversions, real estate extraction, memory notes, and calculation). \
              Answer briefly and plainly in {lang}. If you do not know, say so; never invent facts, figures or laws."
         );
         let input = json!({"messages": [{"role": "system", "content": system}, {"role": "user", "content": understand::strip_quotes(text)}],
@@ -819,5 +820,142 @@ impl Engine {
 
     pub fn shutdown(&self) {
         self.supervisor.stop_all();
+    }
+
+    fn project_root(&self) -> std::path::PathBuf {
+        crate::config::find_root(&self.cfg.data_dir)
+            .or_else(|| self.cfg.source.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()))
+            .or_else(|| std::env::current_dir().ok().and_then(|d| crate::config::find_root(&d)))
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
+
+    /// List evaluation and training test sets with their parsed rows.
+    pub fn eval_sets(&self) -> Result<Value> {
+        let root = self.project_root();
+        let mut sets = Vec::new();
+
+        let sets_dir = root.join("eval").join("sets");
+        if sets_dir.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&sets_dir) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "jsonl") {
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            let rows: Vec<Value> = content
+                                .lines()
+                                .filter(|l| !l.trim().is_empty())
+                                .filter_map(|l| serde_json::from_str(l).ok())
+                                .collect();
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            let rel = format!("eval/sets/{name}");
+                            sets.push(json!({
+                                "id": name,
+                                "name": name,
+                                "path": rel,
+                                "count": rows.len(),
+                                "rows": rows,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        let training_dir = root.join("training");
+        if training_dir.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&training_dir) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.contains("_test") && path.extension().is_some_and(|ext| ext == "jsonl") {
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            let rows: Vec<Value> = content
+                                .lines()
+                                .filter(|l| !l.trim().is_empty())
+                                .filter_map(|l| serde_json::from_str(l).ok())
+                                .collect();
+                            let rel = format!("training/{name}");
+                            sets.push(json!({
+                                "id": name,
+                                "name": name,
+                                "path": rel,
+                                "count": rows.len(),
+                                "rows": rows,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(json!({"sets": sets}))
+    }
+
+    /// List stored evaluation results with their contents.
+    pub fn eval_results(&self) -> Result<Value> {
+        let root = self.project_root();
+        let results_dir = root.join("eval").join("results");
+        let mut results = Vec::new();
+        if results_dir.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&results_dir) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "json") {
+                        let file_name = entry.file_name().to_string_lossy().to_string();
+                        let label = file_name.strip_suffix(".json").unwrap_or(&file_name).to_string();
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            if let Ok(val) = serde_json::from_str::<Value>(&content) {
+                                results.push(json!({
+                                    "file": file_name,
+                                    "label": label,
+                                    "content": val,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(json!({"results": results}))
+    }
+
+    /// Save an evaluation run report to eval/results/<label>.json.
+    pub fn save_eval_result(&self, label: &str, report: &Value) -> Result<Value> {
+        let is_valid = !label.is_empty()
+            && label.len() <= 64
+            && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-');
+        if !is_valid {
+            return err(ErrorCode::BadRequest, "label must match [a-z0-9._-]{1,64}");
+        }
+
+        let root = self.project_root();
+        let results_dir = root.join("eval").join("results");
+        std::fs::create_dir_all(&results_dir)?;
+        let out_path = results_dir.join(format!("{label}.json"));
+        let text = serde_json::to_string_pretty(report)?;
+        std::fs::write(&out_path, text + "\n")?;
+        Ok(json!({"saved": format!("eval/results/{label}.json"), "label": label}))
+    }
+
+    /// Read the last lines from data/audit.jsonl.
+    pub fn audit_log(&self, limit: usize) -> Result<Value> {
+        let path = self.cfg.data_dir.join("audit.jsonl");
+        if !path.exists() {
+            return Ok(json!({"entries": []}));
+        }
+        let content = std::fs::read_to_string(&path)?;
+        let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+        let start = lines.len().saturating_sub(limit);
+        let entries: Vec<Value> = lines[start..]
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap_or_else(|_| json!({"raw": s})))
+            .collect();
+        Ok(json!({"entries": entries}))
     }
 }

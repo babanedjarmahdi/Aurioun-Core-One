@@ -40,7 +40,7 @@ pub enum Intent {
 }
 
 /// Intents that are statements; a question is never one of them.
-const STATEMENT_ONLY: &[&str] = &["listing.analyze", "memory.remember"];
+const STATEMENT_ONLY: &[&str] = &["memory.remember", "listing.analyze", "data.analyze"];
 /// The model's answer is used only at or above this probability.
 pub const MODEL_MIN_CONFIDENCE: f64 = 0.5;
 /// A confident "out of scope" overrides a keyword match only at or above this.
@@ -209,18 +209,12 @@ impl Understanding {
 
     /// The exact rules decided nothing definite, so a learned model may help.
     pub fn needs_model(&self) -> bool {
-        !self.normalized.is_empty() && matches!(self.intent, Intent::Delegate { .. } | Intent::Unknown) && !self.is_clear_listing()
+        !self.normalized.is_empty() && matches!(self.intent, Intent::Delegate { .. } | Intent::Unknown) && !self.is_confident_statement()
     }
 
-    /// A keyword-routed statement with clear listing evidence: at least 3 distinct routing
-    /// keywords, or a quantity with a unit ("300م", "80 m²", "4 مليار"). The intent model is
-    /// not consulted for these. Measured on 2,550 keyword-routed texts (3,300 real listings
-    /// plus the three intent test sets): on such statements the model changed 25 decisions,
-    /// all wrong; skipping it raised the overall score from 3,373 to 3,404 of 3,429, left the
-    /// test sets unchanged, and spares the encoder call (~20 ms) on 97% of listings.
-    /// Questions and two-keyword statements without a quantity still go to the model (it
-    /// fixed 4 of 5 questions and 3 searches such as "نبغي نكري شقة F3").
-    pub fn is_clear_listing(&self) -> bool {
+    /// A keyword-routed statement with strong evidence: at least 3 distinct routing
+    /// keywords, or a quantity with a unit. The intent model is not consulted for these.
+    pub fn is_confident_statement(&self) -> bool {
         let Intent::Delegate { routes } = &self.intent else { return false };
         if self.is_question() {
             return false;
@@ -229,6 +223,11 @@ impl Understanding {
         hits.sort_unstable();
         hits.dedup();
         hits.len() >= 3 || has_quantity(&self.normalized)
+    }
+
+    #[inline]
+    pub fn is_clear_listing(&self) -> bool {
+        self.is_confident_statement()
     }
 
     /// Refine the understanding with a `text.intent` prediction.
@@ -269,22 +268,30 @@ impl Understanding {
         }
         let core = strip_quotes(&self.text).to_string();
         let new = match label {
-            "listing.analyze" => match &self.intent {
-                Intent::Delegate { routes } => Some(Intent::Delegate { routes: routes.clone() }),
-                _ => {
-                    let routes = all_routes(entries);
-                    (!routes.is_empty()).then_some(Intent::Delegate { routes })
-                }
-            },
             "greeting" => Some(Intent::Greeting),
             "help" => Some(Intent::Capabilities),
             "memory.remember" => Some(Intent::Remember { text: core }),
             "memory.recall" => Some(Intent::Recall { query: core.trim_end_matches(['?', '؟']).trim_end().to_string() }),
             "calculate" => logic::find_expression(&core).map(|(expression, _)| Intent::Calculate { expression }),
+            "out_of_scope" if matches!(self.intent, Intent::Handoff { .. }) => None,
             "out_of_scope" if !matches!(self.intent, Intent::Delegate { .. }) || confidence >= MODEL_VETO_CONFIDENCE => Some(Intent::Unknown),
             "out_of_scope" => None,
-            // Any other label is whatever an installed Expert claims (routing `intents`).
-            label => intent_route(label, entries),
+            // Any domain label is whatever an installed Expert claims (routing `intents`):
+            label => {
+                if let Some(intent) = intent_route(label, entries) {
+                    Some(intent)
+                } else if label == "listing.analyze" || label == "data.analyze" {
+                    match &self.intent {
+                        Intent::Delegate { routes } => Some(Intent::Delegate { routes: routes.clone() }),
+                        _ => {
+                            let routes = all_routes(entries);
+                            (!routes.is_empty()).then_some(Intent::Delegate { routes })
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
         };
         if let Some(i) = new {
             self.intent = i;
@@ -293,8 +300,10 @@ impl Understanding {
     }
 }
 
-/// Units that make a number a listing quantity (area, price), on normalised text. Exact
+/// Units that make a number a domain quantity (area, price, weight, measure, currency), on normalised text. Exact
 /// words, then prefixes (they also cover plurals and duals such as "مترين", "ملايين").
+// Listing units only: a unit here makes a statement skip the intent model (measured on real
+// listings); weights, volumes and other currencies are not listing evidence.
 const QUANTITY_UNITS: &[&str] = &["م", "م2", "م²", "m", "m2", "m²", "ha", "da", "dzd", "sqm", "دج"];
 const QUANTITY_UNIT_PREFIXES: &[&str] = &["متر", "امتار", "هكتار", "مليون", "ملايين", "مليار", "ملايير", "ملاير", "hectare", "million", "milliard", "billion", "دينار"];
 
@@ -412,15 +421,23 @@ pub fn exclusive_route(normalized: &str, entries: &[Entry]) -> Option<Route> {
 
 /// An intent-model label that a manifest claims (routing `intents`).
 fn intent_route(label: &str, entries: &[Entry]) -> Option<Intent> {
+    let mut routes = Vec::new();
     for e in entries.iter().filter(|e| e.usable()) {
         let Some(m) = &e.manifest else { continue };
         for c in &m.capabilities {
             let Some(r) = c.routing.as_ref().filter(|r| r.intents.iter().any(|i| i == label)) else { continue };
             let route = Route { component: e.id.clone(), capability: c.name.clone(), hits: vec![format!("intent {label}")] };
-            return Some(if r.exclusive { Intent::Handoff { route } } else { Intent::Delegate { routes: vec![route] } });
+            if r.exclusive {
+                return Some(Intent::Handoff { route });
+            }
+            routes.push(route);
         }
     }
-    None
+    if !routes.is_empty() {
+        Some(Intent::Delegate { routes })
+    } else {
+        None
+    }
 }
 
 /// Every usable capability whose manifest routing vocabulary matches the request.
