@@ -322,7 +322,8 @@ const T = {
     raw: 'الاستجابة الكاملة (JSON)', conflict_note: 'الخبراء مختلفون في الحقول المظللة؛ لم يتم اختيار أي قيمة.',
     uncertain_note: 'ثقة منخفضة: تعامل مع هذه الإجابة بحذر.', partial_note: 'أجاب بعض الخبراء فقط.',
     abstain_note: 'لم تستطع النواة الإجابة: لا يوجد خبير أو أداة مثبتة لهذا الطلب. اكتب help.',
-    st_ok: 'تم', st_partial: 'جزئي', st_conflict: 'تعارض', st_uncertain: 'غير مؤكد', st_abstained: 'امتناع', st_skipped: 'تُخطّي', st_error: 'خطأ',
+    st_ok: 'تم', st_partial: 'جزئي', st_conflict: 'تعارض', st_uncertain: 'غير مؤكد', st_abstained: 'امتناع', st_skipped: 'تُخطّي', st_error: 'خطأ', st_needs_approval: 'بانتظار موافقتك', st_rejected: 'مرفوض',
+    act_approve: 'موافقة وتنفيذ', act_reject: 'رفض', act_script: 'السكربت الذي سيُنفَّذ', act_done: 'تم:', act_rejected: 'لم يُنفَّذ شيء.', act_default_place: 'لم تحدد مكانًا، فاخترت سطح المكتب.',
     f_property_type: 'نوع العقار', f_status: 'الحالة', f_deed_type: 'نوع العقد', f_area_m2: 'المساحة (م²)', f_price_in_million: 'السعر (مليون)',
     f_price_per_meter: 'سعر المتر', f_phone: 'الهاتف', f_location: 'الموقع',
     calc_result: 'النتيجة', from_memory: 'من الذاكرة', looking_for: 'المطلوب', related_notes: 'ملاحظات ذات صلة', no_related: 'لا توجد ملاحظات ذات صلة.',
@@ -443,7 +444,8 @@ const T = {
     raw: 'Full response (JSON)', conflict_note: 'The Experts disagree on the highlighted fields; no value was chosen.',
     uncertain_note: 'Low confidence: treat this answer with care.', partial_note: 'Only some Experts answered.',
     abstain_note: 'The Core could not answer: no installed Expert or tool handles this request. Type help.',
-    st_ok: 'ok', st_partial: 'partial', st_conflict: 'conflict', st_uncertain: 'uncertain', st_abstained: 'abstained', st_skipped: 'skipped', st_error: 'error',
+    st_ok: 'ok', st_partial: 'partial', st_conflict: 'conflict', st_uncertain: 'uncertain', st_abstained: 'abstained', st_skipped: 'skipped', st_error: 'error', st_needs_approval: 'waiting for your approval', st_rejected: 'rejected',
+    act_approve: 'Approve and run', act_reject: 'Reject', act_script: 'Script that will run', act_done: 'Done:', act_rejected: 'Nothing was done.', act_default_place: 'No place was named, so the Desktop is used.',
     f_property_type: 'Property type', f_status: 'Status', f_deed_type: 'Deed type', f_area_m2: 'Area (m²)', f_price_in_million: 'Price (million)',
     f_price_per_meter: 'Price per m²', f_phone: 'Phone', f_location: 'Location',
     calc_result: 'Result', from_memory: 'From memory', looking_for: 'Looking for', related_notes: 'Related notes', no_related: 'No related notes in memory.',
@@ -721,7 +723,7 @@ function head(titleKey, subKey, ...extra) {
   return h('div', { class: 'page-head' }, h('h1', {}, t(titleKey)), h('span', { class: 'sub' }, t(subKey)), h('div', { class: 'spacer' }), ...extra);
 }
 
-const STATUS_CLASS = { ok: 'ok', partial: 'warn', conflict: 'warn', uncertain: 'warn', abstained: 'info', skipped: 'info', error: 'bad' };
+const STATUS_CLASS = { ok: 'ok', partial: 'warn', conflict: 'warn', uncertain: 'warn', abstained: 'info', skipped: 'info', error: 'bad', needs_approval: 'warn', rejected: 'info' };
 const statusPill = s => h('span', { class: `pill ${STATUS_CLASS[s] || ''}` }, t(`st_${s}`) || s);
 const fmt = v => v == null ? '—' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
 const fieldName = k => (T[lang] && T[lang][`f_${k}`]) || k;
@@ -2828,7 +2830,30 @@ function resultCard({ text, prompt, file, r, err }) {
   if (note) card.append(h('div', { class: `notice ${note[0]}` }, t(note[1]) + (r.reason ? ` (${r.reason})` : '')));
   if (r.status === 'error' && r.error) card.append(h('div', { class: 'notice bad' }, r.error.message || r.error.code));
 
-  if (intent === 'plan') {
+  if (intent === 'act' && r.answer) {
+    // A PC action the Core understood: what it will do, the script, and the owner's decision.
+    card.append(h('div', { class: 'notice info', dir: 'auto' }, r.answer.action));
+    if (r.answer.place_named === false) card.append(h('div', { class: 'sub muted' }, t('act_default_place')));
+    if (r.answer.script) card.append(h('details', {}, h('summary', {}, t('act_script')), h('pre', { class: 'mono ltr', dir: 'ltr' }, r.answer.script)));
+    if (r.status === 'needs_approval' && r.answer.approval_id) {
+      const outcome = h('div', {});
+      const decide = async (verb) => {
+        yes.disabled = no.disabled = true;
+        try {
+          const d = await api('POST', `/v1/approvals/${encodeURIComponent(r.answer.approval_id)}/${verb}`, {});
+          if (verb === 'reject') { r.status = 'rejected'; outcome.replaceChildren(h('div', { class: 'notice info' }, t('act_rejected'))); return; }
+          const o = (d.result && d.result.output) || {};
+          r.status = o.ok ? 'ok' : 'error';
+          outcome.replaceChildren(o.ok
+            ? h('div', { class: 'notice ok', dir: 'auto' }, `${t('act_done')} ${o.stdout || ''}`)
+            : h('div', { class: 'notice bad', dir: 'auto', style: 'white-space:pre-wrap' }, o.stderr || o.stdout || t('st_error')));
+        } catch (e) { outcome.replaceChildren(h('div', { class: 'notice bad' }, e.message)); yes.disabled = no.disabled = false; }
+      };
+      const yes = h('button', { class: 'btn primary', type: 'button', onclick: () => decide('approve') }, t('act_approve'));
+      const no = h('button', { class: 'btn', type: 'button', onclick: () => decide('reject') }, t('act_reject'));
+      card.append(h('div', { class: 'row', style: 'margin-top:10px' }, yes, no), outcome);
+    }
+  } else if (intent === 'plan') {
     card.append(h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, t('step')), h('th', {}, t('request')), h('th', {}, t('uses')), h('th', {}, t('result')))),
       h('tbody', {}, (r.results || []).map(s => h('tr', {}, h('td', { class: 'mono' }, s.id), h('td', { dir: 'auto' }, s.request.text),

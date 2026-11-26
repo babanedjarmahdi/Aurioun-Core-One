@@ -4,6 +4,7 @@
 //! Aurioun Component Protocol (ACP v1, JSON lines over stdio), verifies what comes back
 //! and reports agreement, conflict or abstention. It never implements an Expert itself.
 
+pub mod actions;
 pub mod api;
 pub mod config;
 pub mod engine;
