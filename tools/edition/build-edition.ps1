@@ -26,8 +26,17 @@ $exe = 'target\release\aurioun.exe'
 if (-not (Test-Path $exe)) { throw "Missing ${exe}: run build.ps1 first" }
 
 $out = "dist\editions\$Edition"
+# The edition's data (its gateway token, memory, feedback, logs) belongs to the running
+# installation, not to the build: keep it across rebuilds, or a rebuild would issue a new
+# token and lock out every caller configured with the old one.
+$keptData = $null
+if (Test-Path "$out\data") {
+  $keptData = Join-Path ([IO.Path]::GetTempPath()) ("aurioun-$Edition-data-" + [Guid]::NewGuid().ToString('N'))
+  Move-Item "$out\data" $keptData
+}
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
-New-Item -ItemType Directory -Force -Path "$out\experts", "$out\config", "$out\data" | Out-Null
+New-Item -ItemType Directory -Force -Path "$out\experts", "$out\config" | Out-Null
+if ($keptData) { Move-Item $keptData "$out\data" } else { New-Item -ItemType Directory -Force -Path "$out\data" | Out-Null }
 
 Copy-Item $exe "$out\aurioun.exe"
 Copy-Item -Recurse spec "$out\spec"
@@ -73,7 +82,14 @@ $stamp = [ordered]@{
   built_at   = (Get-Date).ToUniversalTime().ToString('o')
   experts    = $stampExperts
 }
+if ($manifest.gateway) { $stamp['gateway'] = $manifest.gateway }
 [IO.File]::WriteAllText((Join-Path $root "$out\edition.json"), ($stamp | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+
+# Network access: the token gateway and a start script (tools/edition/gateway.mjs).
+if ($manifest.gateway) {
+  Copy-Item tools\edition\gateway.mjs "$out\gateway.mjs"
+  Copy-Item tools\edition\start-edition.ps1 "$out\start.ps1"
+}
 
 Write-Host ("Edition '{0}' built in {1} from ACO {2}{3}: {4}" -f $Edition, $out, $commit, $(if ($dirty) { ' (uncommitted changes)' } else { '' }), (($stampExperts.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '))
 
