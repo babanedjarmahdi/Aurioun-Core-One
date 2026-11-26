@@ -95,6 +95,39 @@ Configuration (`config/aurioun.json`, key `permissions`):
   `aurioun approve <id>` (or the API, or the Telegram Expert). Every changed file is backed
   up to `data/backups/` first; every action is logged in `data/audit.jsonl`.
 
+### PC actions the Core decides itself (`core/src/actions.rs`)
+
+A request that starts with a creation verb and names something to create is an
+**action**. Examples: "create an excel file under name test in the desktop", "أنشئ ملف
+اكسل باسم test على سطح المكتب", "crée un dossier Projets dans Documents", "ديرلي ملف وورد
+سميه عقد". Polite openings like "please", "من فضلك" and "svp" are allowed.
+
+- **Understanding.** The Core reads the action deterministically, in English, French,
+  Arabic and Darija:
+  - what to create: an Excel, Word, text or CSV file, a file whose name carries its
+    extension, or a folder;
+  - its name, from "named", "under name", "باسم", "سميه", "nommé" and the like;
+  - where: the Desktop, Documents, Downloads, or any path the user gives. With no place
+    named, the Desktop is used, and the answer says so.
+
+  No language model decides; the model stays an Expert for general answers.
+- **Running it.** The Core writes a PowerShell script for the action and asks the `exec`
+  tool's `shell.script` capability to run it.
+  - `shell.script` always returns a plan first. The approval shows the purpose (for
+    example "Create an Excel workbook named "test.xlsx" on the Desktop") and the whole
+    script.
+  - In the web console the answer has **Approve and run** and **Reject** buttons; the CLI
+    uses `aurioun approve <id>`.
+- **Safety rules in the script.**
+  - It never overwrites: an existing name stops it, and nothing changes.
+  - Excel and Word files are real, empty Office Open XML packages, written without Office
+    installed.
+  - Names are cleaned of the characters Windows forbids.
+  - The run is in the audit log.
+- **Configuration.** `permissions.exec.enabled` must be true. `permissions.exec.commands`
+  is the allow-list for free `shell.run` commands only; scripts written by the Core do not
+  use it, because each one waits for approval.
+
 ## 5. Domains
 
 | Domain | Experts | Moved out of the Core |

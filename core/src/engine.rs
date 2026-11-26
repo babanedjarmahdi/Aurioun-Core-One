@@ -96,6 +96,12 @@ impl Engine {
     /// that asks for several things is split into dependent steps (see `planner.rs`).
     pub fn ask(&self, text: &str) -> Value {
         let t0 = Instant::now();
+        // A PC action the Core understands itself ("create an excel file named test on the
+        // desktop"): it is planned here and carried out by a tool after approval, never
+        // handed to the language model (see actions.rs).
+        if let Some(action) = crate::actions::parse(understand::strip_quotes(text)) {
+            return self.act(text, &action, t0);
+        }
         // A request an Expert takes whole (exclusive routing) is never split by the planner.
         let whole = understand::exclusive_route(&crate::text::normalize(understand::strip_quotes(text)), &self.entries()).is_some();
         let clauses = if whole { vec![text.to_string()] } else { planner::split(understand::strip_quotes(text)) };
@@ -737,6 +743,36 @@ impl Engine {
 
     pub fn config_json(&self) -> Value {
         serde_json::to_value(&self.cfg).unwrap_or(Value::Null)
+    }
+
+    /// Carry out an understood PC action: the Core writes the script, the `shell.script`
+    /// tool holds it for the owner's approval (purpose and whole script shown), and runs
+    /// it only once approved.
+    fn act(&self, text: &str, action: &crate::actions::Action, t0: Instant) -> Value {
+        let language = crate::actions::language(text);
+        let purpose = action.describe(language);
+        let understanding = json!({"language": language, "source": "rules", "normalized": crate::text::normalize(text),
+                                   "intent": {"type": "act", "action": action.to_json()}});
+        let mut out = json!({"request": {"text": text}, "understanding": understanding});
+        match self.invoke("shell.script", &json!({"script": action.script(), "purpose": purpose}), None) {
+            Ok(r) if r.pointer("/output/needs_approval") == Some(&json!(true)) => {
+                out["status"] = json!("needs_approval");
+                out["answer"] = json!({"action": purpose, "approval_id": r["output"]["approval_id"],
+                                       "place_named": action.place_named, "script": action.script()});
+            }
+            Ok(r) => {
+                let ok = r.pointer("/output/ok") == Some(&json!(true));
+                out["status"] = json!(if ok { "ok" } else { "error" });
+                out["answer"] = json!({"action": purpose, "result": r["output"]});
+            }
+            Err(e) => {
+                out["status"] = json!("error");
+                out["answer"] = json!({"action": purpose});
+                out["error"] = e.to_json();
+            }
+        }
+        out["timing_ms"] = json!({"total": ms(t0)});
+        out
     }
 
     /// Nothing understood the request: ask the local language model, if one is installed

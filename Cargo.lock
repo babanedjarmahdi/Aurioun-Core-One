@@ -63,6 +63,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exec-tool"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "serde_json",
+]
+
+[[package]]
 name = "fs-tool"
 version = "1.0.0"
 dependencies = [
