@@ -52,15 +52,74 @@ pub fn render(r: &Value) -> String {
     format!("{}\n\n_Aurioun Core One · {ms:.1} ms_", body(r))
 }
 
+fn render_handoff_answer(ans: &Value, r: &Value, status: &str, out: &mut String) {
+    let Some(obj) = ans.as_object() else {
+        out.push_str(&scalar(ans));
+        return;
+    };
+    if let Some(sm) = obj.get("summary").and_then(Value::as_object) {
+        let parts: Vec<String> = sm.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| format!("{k}: {}", scalar(v))).collect();
+        if !parts.is_empty() {
+            out.push_str(&format!("**Summary ({status}):** {}\n\n", parts.join(" · ")));
+        }
+    }
+    let scalars: Vec<(&String, &Value)> = obj
+        .iter()
+        .filter(|(k, v)| k.as_str() != "summary" && !v.is_object() && !v.is_array() && !v.is_null())
+        .collect();
+    if !scalars.is_empty() {
+        for (k, v) in scalars {
+            out.push_str(&format!("- {k}: {}\n", scalar(v)));
+        }
+        out.push('\n');
+    }
+    for (k, v) in obj {
+        if k == "summary" || !v.is_object() {
+            continue;
+        }
+        out.push_str(&format!("**{k}**\n"));
+        for (fk, fv) in v.as_object().into_iter().flatten() {
+            out.push_str(&format!("- {fk}: {}\n", scalar(fv)));
+        }
+        out.push('\n');
+    }
+    for (k, v) in obj {
+        let Some(arr) = v.as_array() else { continue };
+        if arr.is_empty() {
+            continue;
+        }
+        if let Some(first_row) = arr.iter().find_map(|v| v.as_object().filter(|o| o.len() > 1)) {
+            let cols: Vec<&String> = first_row.keys().collect();
+            out.push_str(&format!("**{k}**\n\n| {} |\n|{}|\n", cols.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(" | "), vec!["---"; cols.len()].join("|")));
+            for item in arr {
+                let row = item.as_object();
+                let cells: Vec<String> = cols
+                    .iter()
+                    .map(|c| row.and_then(|m| m.get(*c)).map(scalar).unwrap_or_else(|| "—".into()))
+                    .collect();
+                out.push_str(&format!("| {} |\n", cells.join(" | ")));
+            }
+            out.push('\n');
+        } else {
+            out.push_str(&format!("**{k}:**\n"));
+            for item in arr {
+                let line = item.get("text").map(scalar).unwrap_or_else(|| scalar(item));
+                out.push_str(&format!("- {line}\n"));
+            }
+            out.push('\n');
+        }
+    }
+    if let Some(why) = r["reason"].as_str() {
+        out.push_str(&format!("{why}.\n"));
+    }
+    for n in r["notes"].as_array().into_iter().flatten() {
+        out.push_str(&format!("- {}\n", scalar(n)));
+    }
+}
+
 fn body(r: &Value) -> String {
     let status = r["status"].as_str().unwrap_or("error");
-    // What to show follows the shape of the answer, not a domain: an Expert that returns
-    // "orders" or "looking_for" gets the matching layout.
-    let intent = match r["understanding"]["intent"]["type"].as_str().unwrap_or("") {
-        "handoff" if r["answer"]["orders"].is_array() => "orders",
-        "handoff" if r["answer"].get("looking_for").is_some() => "search",
-        other => other,
-    };
+    let intent = r["understanding"]["intent"]["type"].as_str().unwrap_or("");
     let mut out = String::new();
     match intent {
         "plan" => {
@@ -79,11 +138,15 @@ fn body(r: &Value) -> String {
         }
         "calculate" if status == "ok" => {
             out.push_str(&format!("`{}` = **{}**", scalar(&r["answer"]["expression"]), scalar(&r["answer"]["result"])));
-            if let Some(u) = r["answer"]["unit"].as_str() {
+            if let Some(u) = r["answer"]["unit"].as_str().filter(|u| !u.is_empty()) {
                 out.push_str(&format!(" {u}"));
             }
-            if r["answer"]["dzd_per_m2"].is_number() {
-                out.push_str(&format!(" (= {} DA per m²)", scalar(&r["answer"]["dzd_per_m2"])));
+            if let Some(obj) = r["answer"].as_object() {
+                for (k, v) in obj {
+                    if !matches!(k.as_str(), "expression" | "result" | "unit" | "inputs") && !v.is_object() && !v.is_array() && !v.is_null() {
+                        out.push_str(&format!(" ({k}: {})", scalar(v)));
+                    }
+                }
             }
         }
         "remember" if status == "ok" => out.push_str("Saved to memory."),
@@ -94,23 +157,6 @@ fn body(r: &Value) -> String {
             }
         }
         "greeting" => out.push_str(r["answer"]["greeting"].as_str().unwrap_or("Hello!")),
-        "search" if status != "abstained" && status != "error" => {
-            out.push_str("**Property search**\n");
-            if let Some(o) = r["answer"]["looking_for"].as_object() {
-                for (k, v) in o {
-                    out.push_str(&format!("- {k}: {}\n", scalar(v)));
-                }
-            }
-            let notes = r["answer"]["matching_notes"].as_array().cloned().unwrap_or_default();
-            if notes.is_empty() {
-                out.push_str("\nNo related notes in memory.");
-            } else {
-                out.push_str("\nRelated notes:\n");
-                for m in &notes {
-                    out.push_str(&format!("- {}\n", scalar(&m["text"])));
-                }
-            }
-        }
         "capabilities" => {
             out.push_str("Aurioun Core One can currently do:\n");
             for c in r["answer"]["capabilities"].as_array().into_iter().flatten() {
@@ -135,23 +181,8 @@ fn body(r: &Value) -> String {
                 _ => {}
             }
         }
-        "orders" if r["answer"]["orders"].is_array() => {
-            let sm = &r["answer"]["summary"];
-            if !sm["stock"].is_null() {
-                out.push_str(&format!("**Stock: {} allocated of {}, {} left** (status {status})\n\n", scalar(&sm["allocated"]), scalar(&sm["stock"]), scalar(&sm["remaining"])));
-            }
-            out.push_str("| Order | Customer | Quantity | Read from | Model reading | Status |\n|---|---|---|---|---|---|\n");
-            for o in r["answer"]["orders"].as_array().into_iter().flatten() {
-                let model = if o.get("model_quantity").is_some() { format!("{} ({})", scalar(&o["model_quantity"]), scalar(&o["agreement"])) } else { "—".into() };
-                out.push_str(&format!("| {} | {} | {} | {} | {model} | {} |\n", scalar(&o["label"]), scalar(&o["customer"]), scalar(&o["quantity"]),
-                    scalar(&o["quantity_read_from"]), scalar(&o["status"]).replace('_', " ")));
-            }
-            if let Some(why) = r["reason"].as_str() {
-                out.push_str(&format!("\n{why}."));
-            }
-            for n in r["notes"].as_array().into_iter().flatten() {
-                out.push_str(&format!("\n- {}", scalar(n)));
-            }
+        "handoff" if status != "abstained" && status != "error" && r["answer"].is_object() => {
+            render_handoff_answer(&r["answer"], r, status, &mut out);
         }
         _ if r["answer"]["generated"].is_string() => {
             out.push_str(r["answer"]["generated"].as_str().unwrap_or(""));
@@ -288,5 +319,27 @@ mod tests {
         let t = render(&r);
         assert!(t.contains("| status | conflict | a: x; b: y |"), "{t}");
         assert!(t.contains("| area_m2 | 80 | b: 80 |"));
+    }
+
+    #[test]
+    fn renders_generic_handoff_tables_and_records() {
+        let tbl = json!({
+            "status": "ok",
+            "understanding": {"intent": {"type": "handoff"}},
+            "answer": {"summary": {"stock": 10, "remaining": 5}, "rows": [{"item": "A", "qty": 5}]},
+            "reason": "allocated cleanly",
+            "timing_ms": {"total": 1.5}
+        });
+        let s = render(&tbl);
+        assert!(s.contains("**Summary (ok):**") && s.contains("stock: 10") && s.contains("| item | qty |") && s.contains("allocated cleanly."), "{s}");
+
+        let rec = json!({
+            "status": "ok",
+            "understanding": {"intent": {"type": "handoff"}},
+            "answer": {"criteria": {"city": "Oran"}, "matches": [{"text": "note 1"}]},
+            "timing_ms": {"total": 1.0}
+        });
+        let s2 = render(&rec);
+        assert!(s2.contains("**criteria**") && s2.contains("- city: Oran") && s2.contains("- note 1"), "{s2}");
     }
 }

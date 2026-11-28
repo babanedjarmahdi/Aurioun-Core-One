@@ -113,8 +113,26 @@
               "output_path"
             ],
             "anyOf": [
-              {"required": ["keywords"]},
-              {"required": ["examples"]}
+              {
+                "required": [
+                  "keywords"
+                ]
+              },
+              {
+                "required": [
+                  "examples"
+                ]
+              },
+              {
+                "required": [
+                  "patterns"
+                ]
+              },
+              {
+                "required": [
+                  "intents"
+                ]
+              }
             ],
             "additionalProperties": false,
             "properties": {
@@ -143,6 +161,77 @@
               "output_path": {
                 "type": "string",
                 "description": "JSON pointer to the single-text answer, e.g. /predictions/0"
+              },
+              "patterns": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Regular expressions on the normalised request (lower case, Arabic letters folded): any match routes the request here",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "intents": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Labels of the intent model that mean this capability",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "exclusive": {
+                "type": "boolean",
+                "description": "The capability takes the whole request and its output is the answer, returned as it is (no field reconciliation)"
+              },
+              "fallback": {
+                "type": "boolean",
+                "description": "A fallback reader: its fields are used only where no other Expert gives that field, so it fills gaps and never causes a conflict"
+              },
+              "statement_only": {
+                "type": "boolean",
+                "description": "When true, the intents declared here represent statements, never questions"
+              },
+              "quantity_units": {
+                "type": "array",
+                "description": "Exact unit tokens following numbers that signal strong domain evidence",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "quantity_prefixes": {
+                "type": "array",
+                "description": "Unit prefixes following numbers that signal strong domain evidence",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "record_patterns": {
+                "type": "array",
+                "description": "Regex patterns identifying structured multi-line/contact records for this capability",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "accuracy": {
+            "type": "object",
+            "description": "Optional: measured per-field accuracy of the answers. When Experts disagree on a field and all declare its accuracy, the Core keeps the value of the clearly more accurate one (gap of at least 0.05) and reports the field as resolved.",
+            "required": [
+              "measured_on",
+              "fields"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "measured_on": {
+                "type": "string"
+              },
+              "fields": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
               }
             }
           }
@@ -310,6 +399,90 @@
           "type": "integer",
           "minimum": 0
         }
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "description": "Side effects the component needs: fs.read, fs.write, net, db, exec, desktop",
+      "items": {
+        "enum": [
+          "fs.read",
+          "fs.write",
+          "net",
+          "db",
+          "exec",
+          "desktop"
+        ]
+      }
+    },
+    "persistent": {
+      "type": "boolean",
+      "description": "Started with serve and never stopped for being idle (event sources: watchers, the Telegram agent)"
+    },
+    "derived": {
+      "type": "array",
+      "description": "Calculations on a result of this component that a later request may ask for (\"price per m²\"): the planner learns them from here, not from the Core",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "phrases",
+          "expression"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "phrases": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "expression": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "field_words": {
+      "type": "object",
+      "description": "Words that name a field of this component's results, in any language (\"السعر\" -> \"price_in_million\")",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "follow_phrases": {
+      "type": "array",
+      "description": "Phrases referring to an earlier result or follow-up item from this component",
+      "items": {
+        "type": "string"
+      }
+    },
+    "non_starter_compounds": {
+      "type": "object",
+      "description": "Head word -> following words that form compound phrases rather than split verbs",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "fields_pointer": {
+      "type": "string",
+      "description": "Optional JSON pointer extracting the primary fields map when chaining steps, e.g. /looking_for"
+    },
+    "empty_markers": {
+      "type": "array",
+      "description": "Placeholder text values denoting an unspecified field when forwarding step facts",
+      "items": {
+        "type": "string"
       }
     }
   }

@@ -30,6 +30,7 @@ fn component_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
+#[derive(Debug)]
 struct AcpError {
     code: &'static str,
     message: String,
@@ -175,6 +176,102 @@ fn start(state: &Value) -> Result<Loaded, AcpError> {
     }
 }
 
+#[cfg(windows)]
+fn handle_rss_mb(h: isize) -> Option<f64> {
+    #[repr(C)]
+    struct MemCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        rest: [usize; 6],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32GetProcessMemoryInfo(h: isize, c: *mut MemCounters, cb: u32) -> i32;
+    }
+    // SAFETY: zeroed POD struct with cb set; caller supplies a valid process handle.
+    unsafe {
+        let mut c: MemCounters = std::mem::zeroed();
+        c.cb = std::mem::size_of::<MemCounters>() as u32;
+        (K32GetProcessMemoryInfo(h, &mut c, c.cb) != 0).then(|| c.working_set as f64 / 1048576.0)
+    }
+}
+
+#[cfg(windows)]
+fn pid_rss_mb(pid: u32) -> Option<f64> {
+    const QUERY_LIMITED: u32 = 0x1000;
+    const VM_READ: u32 = 0x0010;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn CloseHandle(h: isize) -> i32;
+    }
+    // SAFETY: handle opened and closed here.
+    unsafe {
+        let h = OpenProcess(QUERY_LIMITED | VM_READ, 0, pid);
+        if h == 0 {
+            return None;
+        }
+        let rss = handle_rss_mb(h);
+        CloseHandle(h);
+        rss
+    }
+}
+
+#[cfg(windows)]
+fn self_rss_mb() -> Option<f64> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+    }
+    // SAFETY: pseudo-handle of the current process requires no CloseHandle.
+    handle_rss_mb(unsafe { GetCurrentProcess() })
+}
+
+#[cfg(not(windows))]
+fn pid_rss_mb(pid: u32) -> Option<f64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    text.lines()
+        .find(|l| l.starts_with("VmRSS:"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|kb| kb / 1024.0)
+}
+
+#[cfg(not(windows))]
+fn self_rss_mb() -> Option<f64> {
+    pid_rss_mb(std::process::id())
+}
+
+fn round_tenth(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn parse_completion_response(v: &Value, model: &str, elapsed: f64) -> Result<Value, AcpError> {
+    if !v.is_object() {
+        return Err(fail("INTERNAL", "non-object JSON from the model server"));
+    }
+    let choice = v
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first())
+        .filter(|c| c.is_object())
+        .ok_or_else(|| fail("INTERNAL", "model server response missing choices"))?;
+    let text = choice["message"]["content"].as_str().unwrap_or("").trim().to_string();
+    let completion = v["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+    let tps = v["timings"]["predicted_per_second"]
+        .as_f64()
+        .unwrap_or(if elapsed > 0.0 { completion as f64 / elapsed } else { 0.0 });
+    Ok(json!({
+        "text": text,
+        "model": model,
+        "finish_reason": choice["finish_reason"],
+        "tokens": {"prompt": v["usage"]["prompt_tokens"], "completion": completion},
+        "tokens_per_s": round_tenth(tps),
+    }))
+}
+
 struct Server {
     loaded: Option<Loaded>,
 }
@@ -192,20 +289,28 @@ impl Server {
         let text = std::fs::read_to_string(&path)
             .map_err(|_| fail("NOT_READY", format!("no language model chosen yet ({} missing); run: aurioun models pull", path.display())))?;
         let state: Value = serde_json::from_str(&text).map_err(|e| fail("NOT_READY", format!("{}: {e}", path.display())))?;
+        if !state.is_object() {
+            return Err(fail("NOT_READY", format!("{}: active model state must be a JSON object", path.display())));
+        }
         self.loaded = Some(start(&state)?);
         Ok((t0.elapsed().as_secs_f64() * 1000.0).round())
     }
 
     fn generate(&mut self, input: &Value, deadline: Duration) -> Result<Value, AcpError> {
+        if !input.is_object() {
+            return Err(fail("INVALID_INPUT", "input must be a JSON object"));
+        }
         let mut messages: Vec<Value> = Vec::new();
-        if let Some(sys) = input.get("system").and_then(Value::as_str) {
-            messages.push(json!({"role": "system", "content": sys}));
+        match input.get("system") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(sys)) => messages.push(json!({"role": "system", "content": sys})),
+            _ => return Err(fail("INVALID_INPUT", "'system' must be a string")),
         }
         match (input.get("messages").and_then(Value::as_array), input.get("prompt").and_then(Value::as_str)) {
             (Some(ms), _) if !ms.is_empty() => {
                 for m in ms {
                     let role = m.get("role").and_then(Value::as_str).unwrap_or("");
-                    if !["system", "user", "assistant"].contains(&role) || !m.get("content").is_some_and(Value::is_string) {
+                    if !m.is_object() || !["system", "user", "assistant"].contains(&role) || !m.get("content").is_some_and(Value::is_string) {
                         return Err(fail("INVALID_INPUT", "each message needs role system/user/assistant and string content"));
                     }
                     messages.push(json!({"role": role, "content": m["content"]}));
@@ -214,22 +319,26 @@ impl Server {
             (_, Some(p)) if !p.trim().is_empty() => messages.push(json!({"role": "user", "content": p})),
             _ => return Err(fail("INVALID_INPUT", "give a non-empty 'prompt' or 'messages'")),
         }
+        let want_adapter = match input.get("adapter") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(w)) => Some(w.as_str()),
+            _ => return Err(fail("INVALID_INPUT", "'adapter' must be a string")),
+        };
         let max_tokens = input.get("max_tokens").and_then(Value::as_u64).unwrap_or(256).clamp(1, 4096);
         let temperature = input.get("temperature").and_then(Value::as_f64).unwrap_or(0.3).clamp(0.0, 2.0);
         self.load()?;
         let l = self.loaded.as_ref().expect("loaded");
         let mut body = json!({"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": false});
         if !l.adapters.is_empty() {
-            let want = input.get("adapter").and_then(Value::as_str);
-            if let Some(w) = want {
+            if let Some(w) = want_adapter {
                 if !l.adapters.iter().any(|a| a == w) {
                     return Err(fail("INVALID_INPUT", format!("unknown adapter '{w}'; available: {}", l.adapters.join(", "))));
                 }
             }
             body["lora"] = Value::Array(
-                l.adapters.iter().enumerate().map(|(i, a)| json!({"id": i, "scale": if Some(a.as_str()) == want { 1.0 } else { 0.0 }})).collect(),
+                l.adapters.iter().enumerate().map(|(i, a)| json!({"id": i, "scale": if Some(a.as_str()) == want_adapter { 1.0 } else { 0.0 }})).collect(),
             );
-        } else if let Some(w) = input.get("adapter").and_then(Value::as_str) {
+        } else if let Some(w) = want_adapter {
             return Err(fail("INVALID_INPUT", format!("adapter '{w}' requested but the active model has none")));
         }
         let t0 = Instant::now();
@@ -240,27 +349,33 @@ impl Server {
             return Err(fail("INTERNAL", format!("language model answered HTTP {}: {}", r.status, r.body.chars().take(300).collect::<String>())));
         }
         let v: Value = serde_json::from_str(&r.body).map_err(|e| fail("INTERNAL", format!("bad JSON from the model server: {e}")))?;
-        let choice = &v["choices"][0];
-        let text = choice["message"]["content"].as_str().unwrap_or("").trim().to_string();
-        let completion = v["usage"]["completion_tokens"].as_u64().unwrap_or(0);
-        let tps = v["timings"]["predicted_per_second"].as_f64().unwrap_or(if elapsed > 0.0 { completion as f64 / elapsed } else { 0.0 });
-        Ok(json!({
-            "text": text,
-            "model": l.model,
-            "finish_reason": choice["finish_reason"],
-            "tokens": {"prompt": v["usage"]["prompt_tokens"], "completion": completion},
-            "tokens_per_s": (tps * 10.0).round() / 10.0,
-        }))
+        parse_completion_response(&v, &l.model, elapsed)
     }
 }
 
 fn handle(srv: &mut Server, req: &Value) -> Result<Value, AcpError> {
+    if !req.is_object() {
+        return Err(fail("BAD_REQUEST", "request must be a JSON object"));
+    }
     match req.get("op").and_then(Value::as_str).unwrap_or("") {
         "hello" => Ok(json!({"component": COMPONENT, "version": component_version(), "protocol": 1, "capabilities": [CAPABILITY]})),
         "health" => {
             let alive = srv.loaded.as_mut().is_some_and(|l| l.child.try_wait().ok().flatten().is_none());
-            Ok(json!({"status": if alive { "ready" } else { "idle" }, "loaded": alive, "rss_mb": Value::Null,
-                      "model": srv.loaded.as_ref().map(|l| l.model.clone())}))
+            if !alive {
+                srv.loaded = None;
+            }
+            let rss_mb = srv
+                .loaded
+                .as_ref()
+                .and_then(|l| pid_rss_mb(l.child.id()))
+                .or_else(self_rss_mb)
+                .map(round_tenth);
+            Ok(json!({
+                "status": if alive { "ready" } else { "idle" },
+                "loaded": alive,
+                "rss_mb": rss_mb,
+                "model": srv.loaded.as_ref().map(|l| l.model.clone()),
+            }))
         }
         "load" => srv.load().map(|ms| json!({"loaded": true, "load_ms": ms})),
         "unload" => {
@@ -296,6 +411,11 @@ fn main() {
                 continue;
             }
         };
+        if !req.is_object() {
+            let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": {"code": "BAD_REQUEST", "message": "request must be a JSON object", "retryable": false}}));
+            let _ = out.flush();
+            continue;
+        }
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         if req.get("op").and_then(Value::as_str) == Some("shutdown") {
             srv.loaded = None;
@@ -309,5 +429,79 @@ fn main() {
         };
         let _ = writeln!(out, "{resp}");
         let _ = out.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dechunk_decodes_chunks_extensions_and_handles_malformed_inputs() {
+        assert_eq!(dechunk(b"5\r\nhello\r\n0\r\n\r\n"), b"hello");
+        assert_eq!(dechunk(b"5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), b"hello world");
+        assert_eq!(dechunk(b"0\r\n\r\n"), b"");
+        assert_eq!(dechunk(b"a\r\ntruncated"), b"");
+        assert_eq!(dechunk(b"zz\r\nhi\r\n0\r\n\r\n"), b"");
+    }
+
+    #[test]
+    fn health_reports_expected_json_shape_and_live_rss() {
+        let mut srv = Server { loaded: None };
+        let h = handle(&mut srv, &json!({"id": 1, "op": "health"})).unwrap();
+        assert_eq!(h["status"], "idle");
+        assert_eq!(h["loaded"], false);
+        assert!(h["model"].is_null());
+        assert!(h["rss_mb"].as_f64().is_some_and(|mb| mb > 0.0));
+        assert!(pid_rss_mb(std::process::id()).is_some_and(|mb| mb > 0.0));
+    }
+
+    #[test]
+    fn invalid_request_and_non_object_guards_reject_cleanly() {
+        let mut srv = Server { loaded: None };
+
+        for bad in [json!([1, 2, 3]), json!("text"), json!(42), Value::Null] {
+            let e = handle(&mut srv, &bad).unwrap_err();
+            assert_eq!(e.code, "BAD_REQUEST");
+        }
+
+        let unknown_op = handle(&mut srv, &json!({"id": 2, "op": "bogus"})).unwrap_err();
+        assert_eq!(unknown_op.code, "BAD_REQUEST");
+
+        let unknown_cap = handle(&mut srv, &json!({"id": 3, "op": "invoke", "capability": "other.cap", "input": {}})).unwrap_err();
+        assert_eq!(unknown_cap.code, "UNKNOWN_CAPABILITY");
+
+        let non_obj_input = handle(&mut srv, &json!({"id": 4, "op": "invoke", "capability": "text.generate", "input": ["bad"]})).unwrap_err();
+        assert_eq!(non_obj_input.code, "INVALID_INPUT");
+
+        let empty_prompt = handle(&mut srv, &json!({"id": 5, "op": "invoke", "capability": "text.generate", "input": {"prompt": "  "}})).unwrap_err();
+        assert_eq!(empty_prompt.code, "INVALID_INPUT");
+
+        let bad_role = handle(&mut srv, &json!({"id": 6, "op": "invoke", "capability": "text.generate", "input": {"messages": [{"role": "tool", "content": "x"}]}})).unwrap_err();
+        assert_eq!(bad_role.code, "INVALID_INPUT");
+
+        let bad_sys = handle(&mut srv, &json!({"id": 7, "op": "invoke", "capability": "text.generate", "input": {"prompt": "hi", "system": 99}})).unwrap_err();
+        assert_eq!(bad_sys.code, "INVALID_INPUT");
+    }
+
+    #[test]
+    fn parse_completion_response_rejects_non_object_and_extracts_valid() {
+        assert_eq!(parse_completion_response(&json!([]), "m", 1.0).unwrap_err().code, "INTERNAL");
+        assert_eq!(parse_completion_response(&json!({"choices": []}), "m", 1.0).unwrap_err().code, "INTERNAL");
+
+        let ok = parse_completion_response(
+            &json!({
+                "choices": [{"message": {"content": "  bonjour  "}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+                "timings": {"predicted_per_second": 40.26}
+            }),
+            "granite",
+            0.05,
+        )
+        .unwrap();
+        assert_eq!(ok["text"], "bonjour");
+        assert_eq!(ok["model"], "granite");
+        assert_eq!(ok["finish_reason"], "stop");
+        assert_eq!(ok["tokens_per_s"], 40.3);
     }
 }

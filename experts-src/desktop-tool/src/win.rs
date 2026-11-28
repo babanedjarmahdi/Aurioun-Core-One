@@ -107,6 +107,7 @@ extern "system" {
     pub fn GetDC(h: HWND) -> HDC;
     pub fn ReleaseDC(h: HWND, dc: HDC) -> i32;
     pub fn VkKeyScanW(c: u16) -> i16;
+    pub fn LockWorkStation() -> i32;
 }
 
 #[link(name = "gdi32")]

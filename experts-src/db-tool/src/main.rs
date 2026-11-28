@@ -45,18 +45,354 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpanKind {
+    Code,
+    Literal,
+    Ident,
+    Comment,
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
+}
+
+fn is_ident_prev(b: &[u8], i: usize) -> bool {
+    i > 0 && is_ident_byte(b[i - 1])
+}
+
+fn match_dollar_tag(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'$') {
+        return None;
+    }
+    if b.get(1) == Some(&b'$') {
+        return Some(&s[..2]);
+    }
+    let mut it = s[1..].char_indices();
+    let (_, first) = it.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_' || !first.is_ascii()) {
+        return None;
+    }
+    for (rel, c) in it {
+        if c == '$' {
+            return Some(&s[..1 + rel + 1]);
+        }
+        if !(c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Split PostgreSQL SQL into lexical spans (code, string/dollar literals, quoted identifiers, comments).
+fn scan_spans(sql: &str) -> std::result::Result<Vec<(SpanKind, &str)>, &'static str> {
+    let b = sql.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'-' && b.get(i + 1) == Some(&b'-') {
+            let mut j = i + 2;
+            while j < b.len() && b[j] != b'\n' && b[j] != b'\r' {
+                j += 1;
+            }
+            spans.push((SpanKind::Comment, &sql[i..j]));
+            i = j;
+        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            let mut depth = 1usize;
+            let mut j = i + 2;
+            while j < b.len() && depth > 0 {
+                if b[j] == b'/' && b.get(j + 1) == Some(&b'*') {
+                    depth += 1;
+                    j += 2;
+                } else if b[j] == b'*' && b.get(j + 1) == Some(&b'/') {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            if depth != 0 {
+                return Err("unclosed block comment");
+            }
+            spans.push((SpanKind::Comment, &sql[i..j]));
+            i = j;
+        } else if b[i] == b'\'' || ((b[i] == b'e' || b[i] == b'E') && b.get(i + 1) == Some(&b'\'') && !is_ident_prev(b, i)) {
+            let is_escape = b[i] != b'\'';
+            let mut j = if is_escape { i + 2 } else { i + 1 };
+            let mut closed = false;
+            while j < b.len() {
+                if is_escape && b[j] == b'\\' {
+                    j += 1;
+                    if j >= b.len() {
+                        return Err("unclosed string literal");
+                    }
+                    j += sql[j..].chars().next().map_or(1, char::len_utf8);
+                } else if b[j] == b'\'' {
+                    if b.get(j + 1) == Some(&b'\'') {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                return Err("unclosed string literal");
+            }
+            spans.push((SpanKind::Literal, &sql[i..j]));
+            i = j;
+        } else if b[i] == b'"' {
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < b.len() {
+                if b[j] == b'"' {
+                    if b.get(j + 1) == Some(&b'"') {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                return Err("unclosed quoted identifier");
+            }
+            spans.push((SpanKind::Ident, &sql[i..j]));
+            i = j;
+        } else if b[i] == b'$' && !is_ident_prev(b, i) {
+            if let Some(tag) = match_dollar_tag(&sql[i..]) {
+                let start = i + tag.len();
+                let Some(rel) = sql[start..].find(tag) else {
+                    return Err("unclosed dollar-quoted string");
+                };
+                let end = start + rel + tag.len();
+                spans.push((SpanKind::Literal, &sql[i..end]));
+                i = end;
+            } else {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != b'-' && b[j] != b'/' && b[j] != b'\'' && b[j] != b'"' && b[j] != b'$' && !((b[j] == b'e' || b[j] == b'E') && b.get(j + 1) == Some(&b'\'') && !is_ident_prev(b, j)) {
+                    j += 1;
+                }
+                spans.push((SpanKind::Code, &sql[i..j]));
+                i = j;
+            }
+        } else {
+            let mut j = i + 1;
+            while j < b.len() {
+                if (b[j] == b'-' && b.get(j + 1) == Some(&b'-'))
+                    || (b[j] == b'/' && b.get(j + 1) == Some(&b'*'))
+                    || b[j] == b'\''
+                    || b[j] == b'"'
+                    || ((b[j] == b'e' || b[j] == b'E') && b.get(j + 1) == Some(&b'\'') && !is_ident_prev(b, j))
+                    || (b[j] == b'$' && !is_ident_prev(b, j) && match_dollar_tag(&sql[j..]).is_some())
+                {
+                    break;
+                }
+                j += 1;
+            }
+            spans.push((SpanKind::Code, &sql[i..j]));
+            i = j;
+        }
+    }
+    Ok(spans)
+}
+
+fn has_psql_var_smuggling(sql: &str, span_start: usize, code: &str) -> bool {
+    let b = sql.as_bytes();
+    let cb = code.as_bytes();
+    for (k, &ch) in cb.iter().enumerate() {
+        if ch != b':' {
+            continue;
+        }
+        let abs = span_start + k;
+        if (abs > 0 && b[abs - 1] == b':') || b.get(abs + 1) == Some(&b':') {
+            continue;
+        }
+        match b.get(abs + 1) {
+            Some(b'\'') | Some(b'"') => return true,
+            Some(b'p') | Some(b'P') if b.get(abs + 2).is_some_and(u8::is_ascii_digit) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Reject psql meta-commands, variable smuggling, unclosed quotes/comments, and multi-statement SQL.
+/// Returns a single statement body with any single trailing semicolon removed.
+fn validate_sql(sql: &str) -> Result<String> {
+    let spans = scan_spans(sql).map_err(|m| err("INVALID_INPUT", m))?;
+    let mut out = String::with_capacity(sql.len());
+    let mut seen_semi = false;
+    let mut has_tokens = false;
+    let mut offset = 0usize;
+    for (kind, s) in spans {
+        match kind {
+            SpanKind::Code => {
+                if s.contains('\\') {
+                    return invalid("psql meta-commands are not allowed");
+                }
+                if has_psql_var_smuggling(sql, offset, s) {
+                    return invalid("psql variable syntax is not allowed");
+                }
+                if let Some(semi_idx) = s.find(';') {
+                    if seen_semi {
+                        return invalid("one statement per query");
+                    }
+                    let before = &s[..semi_idx];
+                    let after = &s[semi_idx + 1..];
+                    if after.contains(';') || !after.trim().is_empty() {
+                        return invalid("one statement per query");
+                    }
+                    if !before.trim().is_empty() {
+                        has_tokens = true;
+                    }
+                    seen_semi = true;
+                    out.push_str(before);
+                    out.push(' ');
+                    out.push_str(after);
+                } else {
+                    if seen_semi && !s.trim().is_empty() {
+                        return invalid("one statement per query");
+                    }
+                    if !s.trim().is_empty() {
+                        has_tokens = true;
+                    }
+                    out.push_str(s);
+                }
+            }
+            SpanKind::Literal | SpanKind::Ident => {
+                if seen_semi {
+                    return invalid("one statement per query");
+                }
+                has_tokens = true;
+                out.push_str(s);
+            }
+            SpanKind::Comment => {
+                out.push_str(s);
+            }
+        }
+        offset += s.len();
+    }
+    if !has_tokens {
+        return invalid("empty SQL statement");
+    }
+    Ok(out)
+}
+
 /// "$1" … "$n" -> psql variables :'p1' … (psql quotes them as literals: no injection).
+/// Scans SQL in a single pass outside comments, string literals, dollar-quoted strings, and quoted identifiers.
 fn bind(sql: &str, n: usize) -> String {
-    let mut out = sql.to_string();
-    for i in (1..=n).rev() {
-        out = out.replace(&format!("${i}"), &format!(":'p{i}'"));
+    if n == 0 {
+        return sql.to_string();
+    }
+    let Ok(spans) = scan_spans(sql) else {
+        return sql.to_string();
+    };
+    let mut out = String::with_capacity(sql.len());
+    for (kind, s) in spans {
+        if kind != SpanKind::Code {
+            out.push_str(s);
+            continue;
+        }
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'$' && !is_ident_prev(b, i) && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                let mut j = i + 1;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let digits = &s[i + 1..j];
+                if !digits.starts_with('0') {
+                    if let Ok(idx) = digits.parse::<usize>() {
+                        if (1..=n).contains(&idx) {
+                            out.push_str(&format!(":'p{idx}'"));
+                            i = j;
+                            continue;
+                        }
+                    }
+                }
+                out.push_str(&s[i..j]);
+                i = j;
+            } else {
+                let step = s[i..].chars().next().map_or(1, char::len_utf8);
+                let next_dollar = s[i + step..].find('$').map_or(b.len(), |d| i + step + d);
+                out.push_str(&s[i..next_dollar]);
+                i = next_dollar;
+            }
+        }
     }
     out
 }
 
 fn is_write(sql: &str) -> bool {
-    let s = sql.trim_start().to_lowercase();
-    !(s.starts_with("select") || s.starts_with("with") || s.starts_with("show") || s.starts_with("explain") || s.starts_with("values") || s.starts_with("table"))
+    let Ok(spans) = scan_spans(sql) else {
+        return true;
+    };
+    let mut stripped = String::with_capacity(sql.len());
+    for (kind, s) in spans {
+        match kind {
+            SpanKind::Comment => stripped.push(' '),
+            SpanKind::Literal => stripped.push_str(" _STR_ "),
+            SpanKind::Ident => stripped.push_str(" _IDENT_ "),
+            SpanKind::Code => stripped.push_str(s),
+        }
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in stripped.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
+            cur.push(ch.to_ascii_uppercase());
+        } else if !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    let Some(first) = words.first() else {
+        return true;
+    };
+    if !matches!(first.as_str(), "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "VALUES" | "TABLE") {
+        return true;
+    }
+    const WRITE_WORDS: &[&str] = &[
+        "INSERT", "UPDATE", "DELETE", "MERGE",
+        "CREATE", "ALTER", "DROP", "TRUNCATE",
+        "GRANT", "REVOKE", "COPY", "DO", "CALL",
+        "VACUUM", "REINDEX", "CLUSTER", "COMMENT", "LOCK",
+    ];
+    let mut seen_select = false;
+    for (i, w) in words.iter().enumerate() {
+        if WRITE_WORDS.contains(&w.as_str()) {
+            return true;
+        }
+        if w == "SET" {
+            let next1 = words.get(i + 1).map(String::as_str);
+            let next2 = words.get(i + 2).map(String::as_str);
+            if matches!(next1, Some("ROLE" | "AUTHORIZATION"))
+                || (matches!(next1, Some("LOCAL" | "SESSION")) && matches!(next2, Some("ROLE" | "AUTHORIZATION")))
+            {
+                return true;
+            }
+        }
+        if w == "RESET" && words.get(i + 1).map(String::as_str) == Some("ROLE") {
+            return true;
+        }
+        if w == "SELECT" {
+            seen_select = true;
+        } else if w == "INTO" && seen_select {
+            return true;
+        }
+    }
+    false
 }
 
 struct Db {
@@ -81,11 +417,12 @@ impl Db {
     }
     fn run(&self, name: &str, sql: &str, params: &[Value], limit: usize, writable: bool) -> Result {
         let conn = self.conn_str(name)?;
-        let body = sql.trim().trim_end_matches(';');
-        if body.contains(';') {
-            return invalid("one statement per query");
-        }
-        let script = if writable { format!("BEGIN; {}; COMMIT;", bind(body, params.len())) } else { format!("BEGIN READ ONLY; {}; ROLLBACK;", bind(body, params.len())) };
+        let body = validate_sql(sql)?;
+        let script = if writable {
+            format!("BEGIN;\n{};\nCOMMIT;", bind(&body, params.len()))
+        } else {
+            format!("BEGIN READ ONLY;\n{};\nROLLBACK;", bind(&body, params.len()))
+        };
         let mut cmd = Command::new(self.psql());
         cmd.args(["-X", "-q", "--csv", "-v", "ON_ERROR_STOP=1"]);
         for (i, p) in params.iter().enumerate() {
@@ -107,8 +444,7 @@ impl Db {
         let mut child = cmd.spawn().map_err(|e| err("NOT_READY", format!("psql not available ({}): {e}; set runtimes.psql in config/aurioun.json", self.psql())))?;
         {
             use std::io::Write;
-            let _ = child.stdin.take().unwrap().write_all(format!("{script}
-").as_bytes());
+            let _ = child.stdin.take().unwrap().write_all(format!("{script}\n").as_bytes());
         }
         let out = child.wait_with_output().map_err(|e| err("INTERNAL", e.to_string()))?;
         if !out.status.success() {
@@ -137,7 +473,9 @@ impl Component for Db {
         if let Some(t) = self.grant.data_dir().and_then(|d| std::fs::read_to_string(d.join("watches").join("db.json")).ok()) {
             for w in serde_json::from_str::<Vec<Value>>(&t).unwrap_or_default() {
                 if let (Some(id), Some(c), Some(q)) = (w["id"].as_str(), w["connection"].as_str(), w["sql"].as_str()) {
-                    self.watches.lock().unwrap().push((id.into(), c.into(), q.into(), w["every_s"].as_u64().unwrap_or(60)));
+                    if validate_sql(q).is_ok() && !is_write(q) {
+                        self.watches.lock().unwrap().push((id.into(), c.into(), q.into(), w["every_s"].as_u64().unwrap_or(60)));
+                    }
                 }
             }
         }
@@ -172,6 +510,7 @@ impl Component for Db {
             "db.query" => {
                 let name = str_field(input, "connection")?;
                 let sql = str_field(input, "sql")?;
+                validate_sql(sql)?;
                 let params = input["params"].as_array().cloned().unwrap_or_default();
                 let limit = input["limit"].as_u64().unwrap_or(500).min(10_000) as usize;
                 if is_write(sql) {
@@ -187,6 +526,7 @@ impl Component for Db {
             }
             "db.watch" => {
                 let (name, sql) = (str_field(input, "connection")?, str_field(input, "sql")?);
+                validate_sql(sql)?;
                 if is_write(sql) {
                     return invalid("a watch runs a read query");
                 }
@@ -226,11 +566,113 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn write_detection() {
-        assert!(!super::is_write("  SELECT 1"));
-        assert!(!super::is_write("with x as (select 1) select * from x"));
-        assert!(super::is_write("update t set a = 1"));
-        assert!(super::is_write("drop table t"));
+        assert!(!is_write("  SELECT 1"));
+        assert!(!is_write("with x as (select 1) select * from x"));
+        assert!(is_write("update t set a = 1"));
+        assert!(is_write("drop table t"));
+    }
+
+    #[test]
+    fn write_detection_bypasses_and_comments() {
+        // CTE write bypasses
+        assert!(is_write("WITH c AS (DELETE FROM t RETURNING *) SELECT * FROM c"));
+        assert!(is_write("WITH c AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM c"));
+        assert!(is_write("WITH c AS (UPDATE t SET a = 2 RETURNING *) SELECT * FROM c"));
+        assert!(is_write("WITH c AS (MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE) SELECT 1"));
+        // Leading comments before write
+        assert!(is_write("/* read only? */ DELETE FROM t"));
+        assert!(is_write("-- comment\n/* nested /* inner */ */ DROP TABLE t"));
+        // All write / DDL / privilege keywords anywhere
+        for kw_sql in [
+            "SELECT * INTO new_t FROM old_t",
+            "WITH a AS (SELECT 1) SELECT * INTO TEMP t2 FROM a",
+            "CREATE TABLE t(x int)",
+            "ALTER TABLE t ADD COLUMN y int",
+            "TRUNCATE t",
+            "GRANT ALL ON t TO public",
+            "REVOKE ALL ON t FROM public",
+            "COPY t TO '/tmp/x'",
+            "DO $$ BEGIN PERFORM 1; END $$",
+            "CALL proc()",
+            "VACUUM t",
+            "REINDEX TABLE t",
+            "CLUSTER t",
+            "COMMENT ON TABLE t IS 'x'",
+            "LOCK TABLE t IN ACCESS EXCLUSIVE MODE",
+            "SET ROLE postgres",
+            "SELECT 1 FROM t; SET LOCAL ROLE admin",
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "SELECT * FROM t FOR UPDATE",
+        ] {
+            assert!(is_write(kw_sql), "expected write for: {kw_sql}");
+        }
+        // Unclosed quotes/comments fail closed
+        assert!(is_write("SELECT 'unclosed"));
+        assert!(is_write("SELECT /* unclosed"));
+        assert!(is_write("SELECT $$unclosed"));
+    }
+
+    #[test]
+    fn write_detection_legitimate_reads_with_literals_and_comments() {
+        assert!(!is_write("SELECT 'DELETE FROM t', 'UPDATE t', 'DROP TABLE x' FROM t"));
+        assert!(!is_write("SELECT $$INSERT INTO t$$, $tag$GRANT ALL; SET ROLE x$tag$ FROM t"));
+        assert!(!is_write("SELECT /* DELETE FROM t /* DROP */ */ created_at, updated_at, is_deleted, comment_text FROM items -- TRUNCATE t\nWHERE status = 'active'"));
+        assert!(!is_write("SELECT \"delete\", \"update\", \"comment\" FROM \"drop\""));
+        assert!(!is_write("SELECT E'it\\'s DELETE' FROM logs"));
+    }
+
+    #[test]
+    fn blocks_psql_metacommands_and_smuggling() {
+        for bad in [
+            "\\! id",
+            "SELECT 1 \\! calc",
+            "SELECT 1\n\\i /etc/passwd",
+            "SELECT 1\\o /tmp/out",
+            "\\copy t TO PROGRAM 'whoami'",
+            "\\set x 1",
+            "\\\\",
+            "SELECT 1; \\! id",
+            "SELECT 1 -- comment\r\\! id",
+            "SELECT 1 /* ok */ \\g /tmp/pwn",
+            "SELECT 'escaped\\' \\! id",
+            "SELECT :p1",
+            "SELECT :'p1'",
+            "SELECT :\"p1\"",
+            "SELECT 1; SELECT 2",
+            "   -- only comment",
+            "SELECT 'unclosed",
+            "SELECT /* unclosed /* inner */",
+            "SELECT $q$unclosed",
+        ] {
+            let err = validate_sql(bad).unwrap_err();
+            assert_eq!(err.code, "INVALID_INPUT", "expected INVALID_INPUT for: {bad}");
+        }
+
+        // Legitimate queries containing backslashes inside literals/comments or single trailing ';'
+        assert!(validate_sql("SELECT '\\\\! ok', E'a\\\\b', $$\\copy$$ -- \\!\nFROM t;").is_ok());
+        assert!(validate_sql("SELECT 'a;b' FROM t WHERE x = $1; -- trailing comment").is_ok());
+        assert!(validate_sql("SELECT a::int, arr[1:2] FROM t").is_ok());
+    }
+
+    #[test]
+    fn parameter_binding_single_pass_and_literal_safe() {
+        assert_eq!(
+            bind("SELECT '$1', $$ $1 $$, $tag$$2$tag$, /* $1 */ \"$1\", $1, $2, $10 -- $1", 2),
+            "SELECT '$1', $$ $1 $$, $tag$$2$tag$, /* $1 */ \"$1\", :'p1', :'p2', $10 -- $1"
+        );
+        // Substituting $1 -> :'p1' does not re-interpolate $2 even when param 1 contains "$2"
+        assert_eq!(
+            bind("SELECT $1, $2 FROM t WHERE note = '$1' AND col$1 = 1", 2),
+            "SELECT :'p1', :'p2' FROM t WHERE note = '$1' AND col$1 = 1"
+        );
+        // Multi-byte UTF-8 around parameters works cleanly without boundary panics
+        assert_eq!(
+            bind("SELECT 'فيلا', عربي, $1 FROM t WHERE x = $2", 2),
+            "SELECT 'فيلا', عربي, :'p1' FROM t WHERE x = :'p2'"
+        );
     }
 }

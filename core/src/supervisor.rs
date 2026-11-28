@@ -20,18 +20,22 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CIRCUIT_COOLDOWN: Duration = Duration::from_secs(30);
 /// Calls from a component back into the Core may nest this deep.
 pub const MAX_CALL_DEPTH: u32 = 3;
 
-/// Runs a capability on behalf of a component: (capability, input, calling component, depth).
-pub type CallHook = dyn Fn(&str, &Value, &str, u32) -> Result<Value> + Send + Sync;
+/// Runs a capability on behalf of a component: (capability, input, calling component, depth, call stack).
+pub type CallHook = dyn Fn(&str, &Value, &str, u32, &[String]) -> Result<Value> + Send + Sync;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
+
+fn epoch_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
 
 struct Proc {
     child: Child,
@@ -44,6 +48,8 @@ struct Proc {
     hook: Option<Arc<CallHook>>,
     /// Call depth of the request being served (0 = from a user, API or rule).
     depth: u32,
+    /// Active component invocation chain currently awaiting completion on this process.
+    call_stack: Vec<String>,
 }
 
 impl Proc {
@@ -104,7 +110,7 @@ impl Proc {
         let res = match &self.hook {
             None => err(ErrorCode::NotReady, "this Core does not accept calls from components"),
             Some(_) if self.depth + 1 > MAX_CALL_DEPTH => err(ErrorCode::BadRequest, format!("calls nested deeper than {MAX_CALL_DEPTH}")),
-            Some(h) => h(cap, &input, &self.component, self.depth + 1),
+            Some(h) => h(cap, &input, &self.component, self.depth + 1, &self.call_stack),
         };
         match res {
             Ok(v) => json!({"call": call, "ok": true, "result": v}),
@@ -156,6 +162,11 @@ struct Slot {
     state: Mutex<SlotState>,
     last_used: Mutex<Instant>,
     running: AtomicBool,
+    root_pid: AtomicU32,
+    started_secs: AtomicU64,
+    starts: AtomicU64,
+    calls: AtomicU64,
+    failures: AtomicU64,
 }
 
 /// Counting semaphore for the global concurrency limit.
@@ -311,6 +322,11 @@ impl Supervisor {
             state: Mutex::new(SlotState::default()),
             last_used: Mutex::new(Instant::now()),
             running: AtomicBool::new(false),
+            root_pid: AtomicU32::new(0),
+            started_secs: AtomicU64::new(0),
+            starts: AtomicU64::new(0),
+            calls: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
         });
         slots.insert(entry.id.clone(), Arc::clone(&slot));
         Ok(slot)
@@ -361,6 +377,8 @@ impl Supervisor {
             Some(p) => {
                 p.stop();
                 slot.running.store(false, Ordering::Relaxed);
+                slot.root_pid.store(0, Ordering::Relaxed);
+                slot.started_secs.store(0, Ordering::Relaxed);
                 true
             }
             None => false,
@@ -368,11 +386,13 @@ impl Supervisor {
     }
 
     fn stop_slot(&self, slot: &Slot) {
-        let mut st = slot.state.lock().unwrap();
+        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = st.proc.take() {
             p.stop();
         }
         slot.running.store(false, Ordering::Relaxed);
+        slot.root_pid.store(0, Ordering::Relaxed);
+        slot.started_secs.store(0, Ordering::Relaxed);
     }
 
     /// Make room for `slot` within the memory budget. Must be called with `admission` held,
@@ -460,13 +480,17 @@ impl Supervisor {
                         Ok(_) => {
                             let text = line.trim_end();
                             // Events are not answers: they go to the Core's event bus.
-                            if text.starts_with("{\"event\"") {
-                                if let (Some(ev), Ok(v)) = (&events, serde_json::from_str::<Value>(text)) {
-                                    let mut e = v["event"].clone();
-                                    e["source"] = json!(source);
-                                    let _ = ev.send(e);
+                            if let Ok(v) = serde_json::from_str::<Value>(text) {
+                                if let Some(ev_val) = v.get("event").filter(|x| !x.is_null()) {
+                                    if let Some(ev) = &events {
+                                        let mut e = ev_val.clone();
+                                        if let Some(obj) = e.as_object_mut() {
+                                            obj.insert("source".to_string(), json!(source));
+                                        }
+                                        let _ = ev.send(e);
+                                    }
+                                    continue;
                                 }
-                                continue;
                             }
                             if tx.send(text.to_string()).is_err() {
                                 break;
@@ -475,15 +499,27 @@ impl Supervisor {
                     }
                 }
             })?;
-        let mut p = Proc { child, stdin, rx, next_id: 0, iso, started: Instant::now(), component: slot.id.clone(), hook: self.hook.get().cloned(), depth: 0 };
+        let mut p = Proc {
+            child,
+            stdin,
+            rx,
+            next_id: 0,
+            iso,
+            started: Instant::now(),
+            component: slot.id.clone(),
+            hook: self.hook.get().cloned(),
+            depth: 0,
+            call_stack: Vec::new(),
+        };
         let timeout = Duration::from_millis(m.health.startup_timeout_ms);
         match p.request("hello", json!({"protocol": crate::PROTOCOL_VERSION}), timeout) {
             Ok(h) => {
                 let ok_id = h.get("component").and_then(Value::as_str) == Some(m.id.as_str())
                     && h.get("version").and_then(Value::as_str) == Some(m.version.as_str());
-                if !ok_id {
+                let ok_proto = h.get("protocol").and_then(Value::as_u64) == Some(crate::PROTOCOL_VERSION);
+                if !ok_id || !ok_proto {
                     p.kill();
-                    return err(ErrorCode::Incompatible, format!("hello identity {h} does not match manifest {}@{}", m.id, m.version));
+                    return err(ErrorCode::Incompatible, format!("hello response {h} incompatible with {}@{} (protocol {})", m.id, m.version, crate::PROTOCOL_VERSION));
                 }
                 Ok(p)
             }
@@ -496,18 +532,25 @@ impl Supervisor {
 
     /// Invoke `capability` on the active version of `entry`.
     pub fn invoke(&self, entry: &Entry, capability: &str, input: &Value, deadline_ms: Option<u64>) -> Result<(Value, CallInfo)> {
-        self.invoke_at(entry, capability, input, deadline_ms, 0)
+        self.invoke_with_stack(entry, capability, input, deadline_ms, 0, &[])
     }
 
     /// `depth` > 0: a call made by a component while it serves a request. It does not take
     /// a concurrency permit (its caller holds one), so nested calls cannot deadlock.
     pub fn invoke_at(&self, entry: &Entry, capability: &str, input: &Value, deadline_ms: Option<u64>, depth: u32) -> Result<(Value, CallInfo)> {
+        self.invoke_with_stack(entry, capability, input, deadline_ms, depth, &[])
+    }
+
+    pub fn invoke_with_stack(&self, entry: &Entry, capability: &str, input: &Value, deadline_ms: Option<u64>, depth: u32, stack: &[String]) -> Result<(Value, CallInfo)> {
         if !entry.usable() {
             return err(ErrorCode::NotReady, format!("'{}' is not usable: {}", entry.id, entry.problems.join("; ")));
         }
+        if stack.iter().any(|c| c == &entry.id) {
+            return err(ErrorCode::BadRequest, format!("re-entrant call cycle involving '{}' (call stack: {})", entry.id, stack.join(" -> ")));
+        }
         let slot = self.slot_for(entry)?;
         let _permit = (depth == 0).then(|| self.gate.acquire());
-        let mut st = slot.state.lock().unwrap();
+        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(until) = st.circuit_open_until {
             if Instant::now() < until {
                 return err(ErrorCode::Unavailable, format!("'{}' failed repeatedly; retrying after cool-down", slot.id));
@@ -518,16 +561,19 @@ impl Supervisor {
         let mut cold = false;
         if st.proc.is_none() {
             drop(st); // never wait for admission while holding this component's lock
-            let admission = self.admission.lock().unwrap();
+            let admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
             self.admit(&slot)?;
-            st = slot.state.lock().unwrap();
+            st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.proc.is_none() {
                 cold = true;
                 st.starts += 1;
+                slot.starts.fetch_add(1, Ordering::Relaxed);
                 match self.spawn(&slot) {
                     Ok(p) => {
-                        st.proc = Some(p);
+                        slot.root_pid.store(p.child.id(), Ordering::Relaxed);
+                        slot.started_secs.store(epoch_secs(), Ordering::Relaxed);
                         slot.running.store(true, Ordering::Relaxed); // counted before admission is released
+                        st.proc = Some(p);
                     }
                     Err(e) => return Err(self.record_failure(&slot, &mut st, e)),
                 }
@@ -536,10 +582,20 @@ impl Supervisor {
         }
         let timeout = Duration::from_millis(deadline_ms.unwrap_or(slot.manifest.health.invoke_timeout_ms).min(slot.manifest.health.invoke_timeout_ms));
         st.calls += 1;
+        slot.calls.fetch_add(1, Ordering::Relaxed);
+        let mut next_stack = stack.to_vec();
+        next_stack.push(slot.id.clone());
         let proc = st.proc.as_mut().expect("process present");
         proc.depth = depth;
+        proc.call_stack = next_stack;
         let result = proc.request("invoke", json!({"capability": capability, "input": input, "deadline_ms": timeout.as_millis() as u64}), timeout);
-        *slot.last_used.lock().unwrap() = Instant::now();
+        if let Some(p) = st.proc.as_mut() {
+            p.depth = 0;
+            p.call_stack.clear();
+        }
+        if let Ok(mut lu) = slot.last_used.lock() {
+            *lu = Instant::now();
+        }
         match result {
             Ok(v) => {
                 st.consecutive_failures = 0;
@@ -551,6 +607,8 @@ impl Supervisor {
                         p.kill();
                     }
                     slot.running.store(false, Ordering::Relaxed);
+                    slot.root_pid.store(0, Ordering::Relaxed);
+                    slot.started_secs.store(0, Ordering::Relaxed);
                 }
                 Err(self.record_failure(&slot, &mut st, e))
             }
@@ -560,6 +618,7 @@ impl Supervisor {
 
     fn record_failure(&self, slot: &Slot, st: &mut SlotState, e: CoreError) -> CoreError {
         st.failures += 1;
+        slot.failures.fetch_add(1, Ordering::Relaxed);
         st.consecutive_failures += 1;
         st.last_error = Some(e.to_string());
         if st.consecutive_failures > slot.manifest.errors.max_restarts || slot.manifest.errors.on_crash == "disable" {
@@ -584,18 +643,21 @@ impl Supervisor {
     /// Start a component and load its model without invoking it.
     pub fn preload(&self, entry: &Entry) -> Result<Value> {
         let slot = self.slot_for(entry)?;
-        let mut st = slot.state.lock().unwrap();
+        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.proc.is_none() {
             drop(st);
-            let admission = self.admission.lock().unwrap();
+            let admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
             self.admit(&slot)?;
-            st = slot.state.lock().unwrap();
+            st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.proc.is_none() {
                 st.starts += 1;
+                slot.starts.fetch_add(1, Ordering::Relaxed);
                 match self.spawn(&slot) {
                     Ok(p) => {
-                        st.proc = Some(p);
+                        slot.root_pid.store(p.child.id(), Ordering::Relaxed);
+                        slot.started_secs.store(epoch_secs(), Ordering::Relaxed);
                         slot.running.store(true, Ordering::Relaxed);
+                        st.proc = Some(p);
                     }
                     Err(e) => return Err(self.record_failure(&slot, &mut st, e)),
                 }
@@ -604,7 +666,9 @@ impl Supervisor {
         }
         let timeout = Duration::from_millis(slot.manifest.health.invoke_timeout_ms);
         let r = st.proc.as_mut().unwrap().request("load", json!({}), timeout)?;
-        *slot.last_used.lock().unwrap() = Instant::now();
+        if let Ok(mut lu) = slot.last_used.lock() {
+            *lu = Instant::now();
+        }
         Ok(r)
     }
 
@@ -616,14 +680,15 @@ impl Supervisor {
     }
 
     /// Live status of every component the supervisor has seen, with whole-tree memory.
+    /// Never blocks on a component currently serving an invocation (uses `try_lock` + atomics).
     pub fn status(&self) -> Value {
         let mut out = Vec::new();
         let mut total = 0.0;
         for s in self.slot_list() {
-            let st = s.state.lock();
-            let (running, rss, peak, uptime, starts, calls, failures, last_error, circuit) = match &st {
+            let (running, busy, rss, peak, uptime, starts, calls, failures, last_error, circuit) = match s.state.try_lock() {
                 Ok(st) => (
                     st.proc.is_some(),
+                    false,
                     st.proc.as_ref().and_then(|p| p.tree_rss_mb()),
                     st.proc.as_ref().and_then(|p| p.iso.as_ref().and_then(|i| i.peak_mb())),
                     st.proc.as_ref().map(|p| p.started.elapsed().as_secs()),
@@ -633,16 +698,33 @@ impl Supervisor {
                     st.last_error.clone(),
                     st.circuit_open_until.map_or(false, |u| Instant::now() < u),
                 ),
-                Err(_) => (false, None, None, None, 0, 0, 0, Some("state poisoned".into()), true),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let run = s.running.load(Ordering::Relaxed);
+                    let pid = s.root_pid.load(Ordering::Relaxed);
+                    let started = s.started_secs.load(Ordering::Relaxed);
+                    (
+                        run,
+                        true,
+                        (run && pid > 0).then(|| crate::osproc::tree_rss_mb(pid)).flatten(),
+                        None,
+                        (run && started > 0).then(|| epoch_secs().saturating_sub(started)),
+                        s.starts.load(Ordering::Relaxed),
+                        s.calls.load(Ordering::Relaxed),
+                        s.failures.load(Ordering::Relaxed),
+                        None,
+                        false,
+                    )
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => (false, false, None, None, None, 0, 0, 0, Some("state poisoned".into()), true),
             };
             total += rss.unwrap_or(0.0);
             out.push(json!({
-                "id": s.id, "version": s.version, "running": running,
+                "id": s.id, "version": s.version, "running": running, "busy": busy,
                 "tree_rss_mb": rss.map(|r| (r * 10.0).round() / 10.0),
                 "peak_commit_mb": peak.map(|r| (r * 10.0).round() / 10.0),
                 "uptime_s": uptime, "starts": starts, "calls": calls, "failures": failures,
                 "last_error": last_error, "circuit_open": circuit,
-                "idle_s": s.last_used.lock().unwrap().elapsed().as_secs(),
+                "idle_s": s.last_used.try_lock().map(|t| t.elapsed().as_secs()).unwrap_or(0),
             }));
         }
         let core = hw::self_rss_mb().unwrap_or(0.0);

@@ -39,9 +39,52 @@ fn invoke(cap: &str, input: &Value) -> Result<Value, (&'static str, String)> {
     }
 }
 
+struct ToolsServer {
+    loaded: bool,
+    version: String,
+}
+
+impl ToolsServer {
+    fn new() -> Self {
+        Self { loaded: false, version: component_version() }
+    }
+
+    fn handle(&mut self, req: &Value) -> (Value, bool) {
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+        let res: Result<Value, (&str, String)> = match op {
+            "hello" => Ok(json!({"component": COMPONENT, "version": self.version, "protocol": 1, "capabilities": CAPS})),
+            "health" => Ok(json!({"status": if self.loaded { "ready" } else { "idle" }, "loaded": self.loaded, "rss_mb": null})),
+            "load" => {
+                self.loaded = true;
+                Ok(json!({"loaded": true, "load_ms": 0}))
+            }
+            "unload" => {
+                self.loaded = false;
+                Ok(json!({"loaded": false}))
+            }
+            "invoke" => {
+                self.loaded = true;
+                invoke(req.get("capability").and_then(Value::as_str).unwrap_or(""), req.get("input").unwrap_or(&Value::Null))
+            }
+            "shutdown" => {
+                self.loaded = false;
+                return (json!({"id": id, "ok": true, "result": {}}), true);
+            }
+            other => Err(("BAD_REQUEST", format!("unknown op '{other}'"))),
+        };
+        let resp = match res {
+            Ok(result) => json!({"id": id, "ok": true, "result": result}),
+            Err((code, message)) => json!({"id": id, "ok": false, "error": {"code": code, "message": message, "retryable": false}}),
+        };
+        (resp, false)
+    }
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
+    let mut server = ToolsServer::new();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -55,26 +98,65 @@ fn main() {
                 continue;
             }
         };
-        let id = req.get("id").cloned().unwrap_or(Value::Null);
-        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
-        let res: Result<Value, (&str, String)> = match op {
-            "hello" => Ok(json!({"component": COMPONENT, "version": component_version(), "protocol": 1, "capabilities": CAPS})),
-            "health" => Ok(json!({"status": "ready", "loaded": true, "rss_mb": null})),
-            "load" => Ok(json!({"loaded": true, "load_ms": 0})),
-            "unload" => Ok(json!({"loaded": true})),
-            "invoke" => invoke(req.get("capability").and_then(Value::as_str).unwrap_or(""), req.get("input").unwrap_or(&Value::Null)),
-            "shutdown" => {
-                let _ = writeln!(out, "{}", json!({"id": id, "ok": true, "result": {}}));
-                let _ = out.flush();
-                return;
-            }
-            other => Err(("BAD_REQUEST", format!("unknown op '{other}'"))),
-        };
-        let resp = match res {
-            Ok(result) => json!({"id": id, "ok": true, "result": result}),
-            Err((code, message)) => json!({"id": id, "ok": false, "error": {"code": code, "message": message, "retryable": false}}),
-        };
+        let (resp, should_exit) = server.handle(&req);
         let _ = writeln!(out, "{resp}");
         let _ = out.flush();
+        if should_exit {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lazy_after_hello_load_unload_and_lazy_invoke_state() {
+        let mut s = ToolsServer::new();
+
+        // After hello, component must still report unloaded / idle (ACP lazy_after_hello)
+        let (hello, exit) = s.handle(&json!({"id": 1, "op": "hello", "protocol": 1}));
+        assert!(!exit);
+        assert_eq!(hello["ok"], true);
+        assert_eq!(hello["result"]["component"], "tools");
+
+        let (h1, _) = s.handle(&json!({"id": 2, "op": "health"}));
+        assert_eq!(h1["result"]["loaded"], false);
+        assert_eq!(h1["result"]["status"], "idle");
+
+        // Explicit load transitions loaded -> true
+        let (ld, _) = s.handle(&json!({"id": 3, "op": "load"}));
+        assert_eq!(ld["ok"], true);
+        assert_eq!(ld["result"]["loaded"], true);
+        let (h2, _) = s.handle(&json!({"id": 4, "op": "health"}));
+        assert_eq!(h2["result"]["loaded"], true);
+        assert_eq!(h2["result"]["status"], "ready");
+
+        // Unload transitions loaded -> false
+        let (unld, _) = s.handle(&json!({"id": 5, "op": "unload"}));
+        assert_eq!(unld["ok"], true);
+        assert_eq!(unld["result"]["loaded"], false);
+        let (h3, _) = s.handle(&json!({"id": 6, "op": "health"}));
+        assert_eq!(h3["result"]["loaded"], false);
+        assert_eq!(h3["result"]["status"], "idle");
+
+        // Invoking a capability while unloaded lazily sets loaded -> true
+        let (inv, _) = s.handle(&json!({
+            "id": 7,
+            "op": "invoke",
+            "capability": "datetime.resolve",
+            "input": {"texts": ["tomorrow"], "now": "2026-11-19"}
+        }));
+        assert_eq!(inv["ok"], true);
+        assert_eq!(inv["result"]["dates"][0]["date"], "2026-11-20");
+        let (h4, _) = s.handle(&json!({"id": 8, "op": "health"}));
+        assert_eq!(h4["result"]["loaded"], true);
+        assert_eq!(h4["result"]["status"], "ready");
+
+        // Shutdown signals clean exit
+        let (sd, should_exit) = s.handle(&json!({"id": 9, "op": "shutdown"}));
+        assert!(should_exit);
+        assert_eq!(sd["ok"], true);
     }
 }

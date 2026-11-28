@@ -96,7 +96,7 @@ pub fn handle(engine: &Engine, msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "aurioun-core-one", "version": crate::CORE_VERSION},
-                "instructions": "Aurioun Core One: a local, CPU-only intelligence core. Use aurioun_ask for free-text requests; use the listing_* tools for Arabic/French real-estate listing text; use core_calculate for exact arithmetic. Answers carry a status: ok, partial, conflict, uncertain, abstained or error. Do not present an abstained or conflicting answer as certain."
+                "instructions": "Aurioun Core One: a local, CPU-only intelligence core. Use aurioun_ask for free-text requests; use core_calculate for exact arithmetic; use the Expert and tool capabilities listed by tools/list for specialized domains. Answers carry a status: ok, partial, conflict, uncertain, abstained or error. Do not present an abstained or conflicting answer as certain."
             }))
         }
         "ping" => ok(json!({})),

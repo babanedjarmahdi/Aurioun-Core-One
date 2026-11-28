@@ -15,22 +15,24 @@ use std::collections::VecDeque;
 use std::sync::{mpsc, Arc, Mutex};
 
 /// Who is asking, for provider choice and the audit log.
+#[derive(Clone, Default)]
 pub struct Caller<'a> {
-    /// Component making the call (excluded as provider: no re-entry), or None for a user.
+    /// Component making the call (excluded as provider when `provider` is None), or None for a user.
     pub component: Option<&'a str>,
     /// Restrict to this provider.
     pub provider: Option<&'a str>,
     pub depth: u32,
     /// Set only by `approve`: the input may carry the approval marker.
     pub approved: bool,
+    /// Active caller chain used to detect and reject `A -> B -> A` re-entrant cycles.
+    pub stack: &'a [String],
 }
 
 pub fn run(cfg: &Config, sup: &Supervisor, entries: &[Entry], capability: &str, input: &Value, who: &Caller) -> Result<Value> {
     let mut providers = registry::providers(entries, capability);
     if let Some(c) = who.provider {
         providers.retain(|e| e.id == c);
-    }
-    if let Some(c) = who.component {
+    } else if let Some(c) = who.component {
         providers.retain(|e| e.id != c);
     }
     let Some(entry) = providers.first() else {
@@ -46,7 +48,7 @@ pub fn run(cfg: &Config, sup: &Supervisor, entries: &[Entry], capability: &str, 
     if who.approved {
         input[APPROVED_KEY] = json!(true);
     }
-    let (out, info) = sup.invoke_at(entry, capability, &input, None, who.depth)?;
+    let (out, info) = sup.invoke_with_stack(entry, capability, &input, None, who.depth, who.stack)?;
     // Tools mark what changed something ("side_effect": true); plans and approvals too.
     if who.approved || out.get("side_effect") == Some(&Value::Bool(true)) || out.get("needs_approval") == Some(&Value::Bool(true)) {
         permissions::audit(cfg, json!({"event": "invoke", "component": info.component, "capability": capability,
@@ -76,12 +78,14 @@ pub fn run(cfg: &Config, sup: &Supervisor, entries: &[Entry], capability: &str, 
 }
 
 /// Runs a capability (component or `core.*`) for (capability, input, calling component,
-/// forced provider, depth). Provided by the Engine.
-pub type Dispatch = dyn Fn(&str, &Value, Option<&str>, Option<&str>, u32) -> Result<Value> + Send + Sync;
+/// forced provider, depth, component call stack). Provided by the Engine.
+pub type Dispatch = dyn Fn(&str, &Value, Option<&str>, Option<&str>, u32, &[String]) -> Result<Value> + Send + Sync;
 
 /// The hook the supervisor uses for ACP `call` lines.
 pub fn call_hook(dispatch: Arc<Dispatch>) -> Arc<crate::supervisor::CallHook> {
-    Arc::new(move |cap: &str, input: &Value, from: &str, depth: u32| dispatch(cap, input, Some(from), None, depth).map(|r| r["output"].clone()))
+    Arc::new(move |cap: &str, input: &Value, from: &str, depth: u32, stack: &[String]| {
+        dispatch(cap, input, Some(from), None, depth, stack).map(|r| r["output"].clone())
+    })
 }
 
 // ---- events -------------------------------------------------------------------------------
@@ -145,11 +149,15 @@ pub fn start_event_bus(cfg: Config, dispatch: Arc<Dispatch>, rx: mpsc::Receiver<
                     let _ = writeln!(f, "{ev}");
                 }
                 if ev["type"] == "invoke.request" {
-                    let (d, ev) = (Arc::clone(&dispatch), ev.clone());
+                    let (d, ev, cfg_c) = (Arc::clone(&dispatch), ev.clone(), cfg.clone());
                     std::thread::spawn(move || {
                         let source = ev["source"].as_str().unwrap_or("").to_string();
                         let cap = ev["data"]["capability"].as_str().unwrap_or("").to_string();
-                        let _ = d(&cap, &ev["data"]["input"], None, Some(&source), 0);
+                        if source.is_empty() || cap.is_empty() || cap.starts_with("core.") {
+                            permissions::audit(&cfg_c, json!({"event": "invoke.request.denied", "source": source, "capability": cap}));
+                            return;
+                        }
+                        let _ = d(&cap, &ev["data"]["input"], Some(&source), Some(&source), 0, &[]);
                     });
                     continue;
                 }
@@ -165,7 +173,7 @@ pub fn start_event_bus(cfg: Config, dispatch: Arc<Dispatch>, rx: mpsc::Receiver<
                     std::thread::spawn(move || {
                         let input = fill(&rule.action.input, &ev);
                         let source = ev["source"].as_str().unwrap_or("").to_string();
-                        let r = d(&rule.action.capability, &input, Some(&source), None, 0);
+                        let r = d(&rule.action.capability, &input, Some(&source), None, 0, &[]);
                         permissions::audit(&cfg, json!({"event": "rule", "on": ev["type"], "capability": rule.action.capability,
                                                          "ok": r.is_ok(), "error": r.err().map(|e| e.to_string())}));
                     });

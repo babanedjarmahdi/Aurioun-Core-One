@@ -1,4 +1,4 @@
-# Assemble a dedicated edition of Aurioun Core One from editions/<name>/edition.json.
+﻿# Assemble a dedicated edition of Aurioun Core One from editions/<name>/edition.json.
 #
 #   powershell -ExecutionPolicy Bypass -File tools/edition/build-edition.ps1 -Edition terraflow
 #   powershell -ExecutionPolicy Bypass -File tools/edition/build-edition.ps1 -Edition terraflow -Zip
@@ -96,6 +96,20 @@ Write-Host ("Edition '{0}' built in {1} from ACO {2}{3}: {4}" -f $Edition, $out,
 if ($Zip) {
   $zipPath = "dist\aurioun-$Edition.zip"
   if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-  Compress-Archive -Path $out -DestinationPath $zipPath
-  Write-Host ("Packaged {0} ({1:N1} MB)" -f $zipPath, ((Get-Item $zipPath).Length / 1MB))
+  # Stage a clean copy without the runtime data/ directory (data/gateway-token, data/logs/,
+  # memory, feedback, runtime state) so the redistributable archive never leaks local secrets
+  # while keeping the unpacked local edition directory ($out\data) intact.
+  $zipStageParent = Join-Path ([IO.Path]::GetTempPath()) ("aurioun-$Edition-zip-" + [Guid]::NewGuid().ToString('N'))
+  $zipStage = Join-Path $zipStageParent $Edition
+  try {
+    New-Item -ItemType Directory -Force -Path $zipStage | Out-Null
+    Get-ChildItem -LiteralPath $out -Force | Where-Object { $_.Name -ne 'data' } | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $zipStage $_.Name) -Recurse -Force
+    }
+    Write-Host "Packaging $zipPath (excluding runtime data/: gateway-token, logs/, and runtime state)"
+    Compress-Archive -Path $zipStage -DestinationPath $zipPath
+    Write-Host ("Packaged {0} ({1:N1} MB)" -f $zipPath, ((Get-Item $zipPath).Length / 1MB))
+  } finally {
+    if (Test-Path $zipStageParent) { Remove-Item -Recurse -Force $zipStageParent }
+  }
 }

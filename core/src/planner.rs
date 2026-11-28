@@ -66,36 +66,49 @@ const CONJUNCTIONS: &[&str] = &["and", "et", "و", "also", "aussi", "كذلك"];
 /// A clause that starts with one of these is a request of its own.
 const STARTERS: &[&str] = &[
     "remember", "note that", "note it", "note this", "save it", "save this", "keep it", "calculate", "compute", "recall",
-    "what do you know", "what is the price per", "the price per", "price per", "give me the price per", "how much",
+    "what do you know", "how much",
     "retiens", "note que", "note-la", "notez", "mémorise", "memorise", "enregistre", "calcule", "calculez", "calculer",
-    "combien", "donne-moi le prix", "donne moi le prix", "le prix au", "le prix du", "prix au", "prix du m2", "prix du m²",
-    "prix du metre", "prix du mètre", "rappelle-moi", "rappelle moi", "que sais-tu",
+    "combien", "rappelle-moi", "rappelle moi", "que sais-tu",
     "تذكر", "تذكرها", "تذكره", "احفظ", "احفظها", "احفظه", "سجل", "سجلها", "سجله", "احسب", "احسبلي", "احسب لي",
-    "ذكرني", "سعر المتر", "ثمن المتر", "شحال", "كم سعر المتر",
+    "ذكرني", "شحال",
 ];
-/// "سجل عقاري" (land register) and "سجل تجاري" (trade register) are nouns, not "save".
-const NOT_A_VERB: &[(&str, &[&str])] = &[("سجل", &["عقاري", "تجاري", "العقاري", "التجاري"])];
 
-fn starts_request(next: &[String]) -> bool {
+fn starts_request(next: &[String], vocab: &Vocab) -> bool {
     let joined = next.iter().take(5).cloned().collect::<Vec<_>>().join(" ");
-    STARTERS.iter().chain(REMEMBER_REF).any(|s| {
-        let s = text::normalize(s);
-        let boundary = joined == s || joined.starts_with(&format!("{s} ")) || joined.starts_with(&format!("{s}-"));
-        let noun = NOT_A_VERB.iter().any(|(w, after)| *w == s && next.get(1).is_some_and(|n| after.iter().any(|a| n.starts_with(a))));
-        boundary && !noun
-    })
+    let is_compound = |head: &str| {
+        next.get(1).is_some_and(|n| {
+            vocab
+                .non_starter_compounds
+                .iter()
+                .any(|(w, after)| w == head && after.iter().any(|a| n.starts_with(a)))
+        })
+    };
+    STARTERS
+        .iter()
+        .chain(REMEMBER_REF)
+        .copied()
+        .map(text::normalize)
+        .chain(vocab.derived.iter().flat_map(|d| d.phrases.iter().map(|p| text::normalize(p))))
+        .chain(vocab.follow_phrases.iter().cloned())
+        .any(|s| {
+            let boundary = joined == s || joined.starts_with(&format!("{s} ")) || joined.starts_with(&format!("{s}-"));
+            boundary && !is_compound(&s)
+        })
 }
 
-/// Split a request into clauses. One clause means "not a multi-step request".
+/// Split a request into clauses using built-in starters (`Vocab::default()`).
 pub fn split(request: &str) -> Vec<String> {
-    // Listings are written on several lines (title, area, deed, price...), so a new line or
-    // a semicolon starts a new request only when that line itself starts with a request
-    // verb ("remember...", "احسب..."); otherwise it continues the previous line.
+    split_with(request, &Vocab::default())
+}
+
+/// Split a request into clauses using both built-in request verbs and Expert manifest vocab.
+pub fn split_with(request: &str, vocab: &Vocab) -> Vec<String> {
+    // Multiline records belong together unless a line itself starts with a request starter.
     let mut segments: Vec<String> = Vec::new();
     for part in request.split(['\n', ';', '؛']) {
         let norms: Vec<String> = part.split_whitespace().map(norm).collect();
         match segments.last_mut() {
-            Some(last) if !starts_request(&norms) => {
+            Some(last) if !starts_request(&norms, vocab) => {
                 last.push('\n');
                 last.push_str(part);
             }
@@ -117,18 +130,16 @@ pub fn split(request: &str) -> Vec<String> {
         };
         let mut i = 0;
         while i < toks.len() {
-            // "then" also occurs inside listings ("بيع الارض اولا ثم الكراج"): it separates
-            // requests only when a request verb follows.
             if let Some(k) = SEQUENCE
                 .iter()
-                .find(|seq| norms.len() - i >= seq.len() && seq.iter().zip(&norms[i..]).all(|(a, b)| text::normalize(a) == *b) && starts_request(&norms[i + seq.len()..]))
+                .find(|seq| norms.len() - i >= seq.len() && seq.iter().zip(&norms[i..]).all(|(a, b)| text::normalize(a) == *b) && starts_request(&norms[i + seq.len()..], vocab))
                 .map(|s| s.len())
             {
                 flush(&mut cur, &mut out);
                 i += k;
                 continue;
             }
-            if !cur.is_empty() && CONJUNCTIONS.contains(&norms[i].as_str()) && starts_request(&norms[i + 1..]) {
+            if !cur.is_empty() && CONJUNCTIONS.contains(&norms[i].as_str()) && starts_request(&norms[i + 1..], vocab) {
                 flush(&mut cur, &mut out);
                 i += 1;
                 continue;
@@ -137,7 +148,7 @@ pub fn split(request: &str) -> Vec<String> {
             if !cur.is_empty() && norms[i].starts_with('و') && norms[i].chars().count() > 2 {
                 let mut next = vec![norms[i]['و'.len_utf8()..].to_string()];
                 next.extend(norms[i + 1..].iter().cloned());
-                if starts_request(&next) {
+                if starts_request(&next, vocab) {
                     flush(&mut cur, &mut out);
                     cur.push(toks[i].strip_prefix('و').unwrap_or(&next[0]).to_string());
                     i += 1;
@@ -153,25 +164,31 @@ pub fn split(request: &str) -> Vec<String> {
 }
 
 const REMEMBER_REF: &[&str] = &[
-    "remember it", "remember this", "remember that listing", "remember this listing", "save it", "save this", "save this listing",
+    "remember it", "remember this", "save it", "save this",
     "note it", "note this", "keep it", "keep this",
     "retiens-la", "retiens la", "retiens-le", "retiens le", "retiens ça", "retiens ca", "enregistre-la", "enregistre la",
     "enregistre-le", "enregistre le", "enregistre ça", "note-la", "note-le", "mémorise-la", "memorise-la", "garde-la", "garde la",
     "سجلها", "سجله", "احفظها", "احفظه", "تذكرها", "تذكره", "سجل هذا", "سجل هذه", "احفظ هذا", "احفظ هذه", "تذكر هذا",
-    "سجل هذا الإعلان", "احفظ هذا الإعلان", "سجل الإعلان", "احفظ الإعلان", "سجلها في الذاكرة", "احفظها في الذاكرة",
+    "سجلها في الذاكرة", "احفظها في الذاكرة",
 ];
 
 pub fn is_remember_ref(clause: &str) -> bool {
-    let n = norm(clause);
-    REMEMBER_REF.iter().any(|r| text::normalize(r) == n)
+    is_remember_ref_with(clause, &Vocab::default())
 }
 
-/// What the installed Experts declare: derived calculations and the words naming their
-/// result fields. The planner holds no domain vocabulary of its own.
+pub fn is_remember_ref_with(clause: &str, vocab: &Vocab) -> bool {
+    let n = norm(clause);
+    REMEMBER_REF.iter().any(|r| text::normalize(r) == n) || vocab.follow_phrases.iter().any(|p| p == &n)
+}
+
+/// What the installed Experts declare: derived calculations, field words, follow-up phrases
+/// and non-starter compound noun pairs. The planner holds no domain vocabulary of its own.
 #[derive(Debug, Clone, Default)]
 pub struct Vocab {
     pub derived: Vec<crate::manifest::Derived>,
     pub field_words: Vec<(String, String)>,
+    pub follow_phrases: Vec<String>,
+    pub non_starter_compounds: Vec<(String, Vec<String>)>,
 }
 
 impl Vocab {
@@ -180,6 +197,12 @@ impl Vocab {
         for m in entries.iter().filter(|e| e.usable()).filter_map(|e| e.manifest.as_ref()) {
             v.derived.extend(m.derived.iter().cloned());
             v.field_words.extend(m.field_words.iter().map(|(w, f)| (text::normalize(w), f.clone())));
+            v.follow_phrases.extend(m.follow_phrases.iter().map(|p| text::normalize(p)));
+            v.non_starter_compounds.extend(
+                m.non_starter_compounds
+                    .iter()
+                    .map(|(head, afters)| (text::normalize(head), afters.iter().map(|a| text::normalize(a)).collect())),
+            );
         }
         v
     }
@@ -226,7 +249,7 @@ pub fn build(clauses: &[String], intents: &[&str], vocab: &Vocab) -> Vec<Step> {
         // "save it" and "price per m²" only make sense about an earlier listing; without
         // one they become steps with no dependency, which abstain and say why (rather
         // than letting the intent model guess what "it" is).
-        let kind = if is_remember_ref(c) {
+        let kind = if is_remember_ref_with(c, vocab) {
             StepKind::RememberFrom
         } else if let Some(d) = vocab.derived_of(c) {
             StepKind::Derived(d)
@@ -258,11 +281,14 @@ mod tests {
             derived: vec![crate::manifest::Derived { name: "price_per_m2".into(), phrases: vec!["price per m2".into(), "سعر المتر".into(), "prix au m2".into()],
                                                      expression: "price_in_million * 10000 / area_m2".into(), unit: "DA/m²".into() }],
             field_words: vec![f("price", "price_in_million"), f("prix", "price_in_million"), f("السعر", "price_in_million"), f("area", "area_m2")],
+            follow_phrases: vec![text::normalize("سجل هذا الإعلان")],
+            non_starter_compounds: vec![("سجل".into(), vec!["عقاري".into(), "تجاري".into(), "مدني".into()])],
         }
     }
 
     #[test]
     fn single_requests_and_listings_are_not_split() {
+        let v = vocab();
         for t in [
             "فيلا للبيع R+1 مساحة 300م في بئر الجير و سجل عقاري",
             "Villa à vendre avec jardin et garage, 3 milliards",
@@ -270,7 +296,7 @@ mod tests {
             "remember that the client prefers Oran",
             "calculate 2 + 2",
         ] {
-            assert_eq!(split(t).len(), 1, "{t}: {:?}", split(t));
+            assert_eq!(split_with(t, &v).len(), 1, "{t}: {:?}", split_with(t, &v));
         }
     }
 
@@ -291,12 +317,12 @@ mod tests {
             "منزل 90م\nعقد مسجل\nطالب 350 مليون\nمبادلة مع منزل و زيادة 100 مليون",
             "للكراء م60 \n كراج للكراء \n 2ملاين للشهر قابل للتفاوض\n0696995020",
             "Villa à vendre\nsurface 300 m²; livret foncier\nprix 4 milliards",
-            "ارض للبيع\nسجل عقاري",
             "ارض ناحية قاردباش فيها 100م | عقد بوتكي | بيع الارض هده اولا ثم الكراج",
             "قطعة أرض 300 متر، الإعلان يقول متوفرة وبعدها يقول تم البيع",
         ] {
             assert_eq!(split(t).len(), 1, "{t:?}: {:?}", split(t));
         }
+        assert_eq!(split_with("ارض للبيع\nسجل عقاري", &vocab()).len(), 1);
         // a later line that is a request of its own still splits
         assert_eq!(split("فيلا للبيع\n300م السعر 4 ملايير\nسجلها").len(), 2);
     }

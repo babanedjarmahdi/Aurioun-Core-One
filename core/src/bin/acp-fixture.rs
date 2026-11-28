@@ -22,17 +22,18 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
     let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
     let mut out = std::io::stdout().lock();
     let mut held: Vec<Vec<u8>> = Vec::new();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    while let Some(Ok(line)) = lines.next() {
         let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         let rid = req["id"].clone();
         let op = req["op"].as_str().unwrap_or("");
         let result = match op {
             "hello" => {
                 let who = if mode == "wrong-id" { "somebody-else".to_string() } else { id.clone() };
-                serde_json::json!({"component": who, "version": version, "protocol": 1, "capabilities": ["fixture.echo"]})
+                let proto = if mode == "bad-protocol" { 2 } else { 1 };
+                serde_json::json!({"component": who, "version": version, "protocol": proto, "capabilities": ["fixture.echo"]})
             }
             "health" => serde_json::json!({"status": "ready", "loaded": true, "rss_mb": null}),
             "load" | "unload" | "shutdown" => serde_json::json!({}),
@@ -41,6 +42,40 @@ fn main() {
                 "hang" => loop {
                     std::thread::sleep(std::time::Duration::from_secs(60));
                 },
+                "slow-echo" => {
+                    let ms = req["input"]["sleep_ms"].as_u64().unwrap_or(50);
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    serde_json::json!({"echo": req["input"], "pid": std::process::id()})
+                }
+                "call-back" => {
+                    if let Some(cap) = req["input"]["call_cap"].as_str() {
+                        let call_input = req["input"].get("call_input").cloned().unwrap_or_else(|| serde_json::json!({}));
+                        writeln!(out, "{}", serde_json::json!({"call": 1, "capability": cap, "input": call_input})).unwrap();
+                        out.flush().unwrap();
+                        let reply = match lines.next() {
+                            Some(Ok(r)) => serde_json::from_str::<serde_json::Value>(&r).unwrap_or(serde_json::Value::Null),
+                            _ => serde_json::Value::Null,
+                        };
+                        serde_json::json!({"echo": req["input"], "call_reply": reply, "pid": std::process::id()})
+                    } else {
+                        serde_json::json!({"echo": req["input"], "pid": std::process::id()})
+                    }
+                }
+                "emit-invoke" => {
+                    if let Some(cap) = req["input"]["emit_cap"].as_str() {
+                        let emit_input = req["input"].get("emit_input").cloned().unwrap_or_else(|| serde_json::json!({}));
+                        writeln!(out, "{}", serde_json::json!({"data": {"n": 1}, "event": {"type": "invoke.request", "data": {"capability": cap, "input": emit_input}}})).unwrap();
+                        out.flush().unwrap();
+                    }
+                    serde_json::json!({"echo": req["input"], "pid": std::process::id()})
+                }
+                "needs-approval" => {
+                    if req["input"].get("_approved").and_then(|v| v.as_bool()) == Some(true) {
+                        serde_json::json!({"echo": req["input"], "side_effect": true, "executed": true, "pid": std::process::id()})
+                    } else {
+                        serde_json::json!({"needs_approval": true, "plan": {"summary": "fixture approval plan"}})
+                    }
+                }
                 "leak" => {
                     for _ in 0..60 {
                         let mut v = vec![1u8; 10 * 1024 * 1024];

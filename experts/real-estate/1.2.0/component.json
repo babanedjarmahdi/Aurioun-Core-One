@@ -1,0 +1,379 @@
+{
+  "id": "real-estate",
+  "version": "1.2.0",
+  "kind": "expert",
+  "description": "Real-estate domain knowledge outside the Core: Algerian asking prices (مليار / مليون / per m² and the agency's unitless shorthand, checked against the area), reconciled with the listing Experts; and property searches (what the person wants, via the listing Experts, plus related notes in memory). listing.read: the local model with the agency LoRA as a fallback reader. 1.1.0: one price reader for the system (listing-rules price.rs under the agency price words, model/prices.json); listing.price reports under detail only, so it no longer votes next to listing-rules with the same code. 1.2.0: listing.feedback records a person's corrections of the readers (a settled conflict, a changed field) under <data>/feedback/listing-corrections.jsonl for training/learn_from_feedback.py.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/real-estate",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "listing.price",
+      "description": "Price reading for listing texts, by the same reader as listing-rules (price.rs + agency price words): under detail, price_in_million, price_per_meter_da (DA per m²), price_kind (final/asking/stated/offered), price_notes and plausible. No top-level fields: reconciliation takes the price from listing-rules.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          },
+          "property_type": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "prices"
+        ],
+        "properties": {
+          "prices": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "routing": {
+        "keywords": [
+          "فيلا",
+          "شقة",
+          "شقق",
+          "أرض",
+          "ارض",
+          "قطعة أرض",
+          "منزل",
+          "دار",
+          "حوش",
+          "محل تجاري",
+          "محل",
+          "كراج",
+          "كركاس",
+          "مزرعة",
+          "جنان",
+          "للبيع",
+          "للكراء",
+          "للإيجار",
+          "للمبادلة",
+          "متر",
+          "م²",
+          "عقد",
+          "دفتر عقاري",
+          "مليون",
+          "مليار",
+          "appartement",
+          "villa",
+          "terrain",
+          "maison",
+          "local commercial",
+          "garage",
+          "à louer",
+          "a louer",
+          "à vendre",
+          "a vendre",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "duplex",
+          "studio",
+          "m2",
+          "apartment",
+          "house",
+          "land",
+          "for sale",
+          "for rent"
+        ],
+        "min_hits": 2,
+        "examples": [
+          "فيلا للبيع في وهران 300 متر عقد موثق السعر 4 ملايير",
+          "شقة F3 للكراء وسط المدينة الطابق الثاني",
+          "قطعة أرض 500م للبيع دفتر عقاري",
+          "عندي دار نبيعها 120 متر في الحي الجديد",
+          "محل تجاري للكراء 40 متر على الطريق",
+          "كركاس R+1 للبيع 200م شهادة حيازة",
+          "مزرعة 3 هكتار فيها بئر للبيع",
+          "نكري شقة F2 مفروشة بالشهر",
+          "ارض ناحية الطريق الوطني 400م العقد عرفي طالب 600 مليون",
+          "منزل للبيع 2 طوابق 5 غرف وحوش",
+          "Vends villa R+2 400 m² avec jardin, acte notarié",
+          "Appartement F4 à louer, 3ème étage, ascenseur",
+          "Terrain 600 m² à vendre, livret foncier, prix 3 milliards",
+          "Local commercial à louer 60 m² centre-ville",
+          "Maison à vendre 180 m², 4 chambres, garage",
+          "Duplex à vendre quartier calme, 220 m²",
+          "Villa for sale 350 m2, garden and pool, notarized deed",
+          "Two-bedroom apartment for rent near the university",
+          "Plot of land for sale 800 m2 with title deed",
+          "Shop for rent 50 m2 on the main street",
+          "House for sale, 3 floors, 6 rooms, price negotiable",
+          "Farm for sale, 2 hectares, olive trees and a well"
+        ],
+        "input_template": {
+          "texts": [
+            "$TEXT"
+          ]
+        },
+        "output_path": "/prices/0",
+        "quantity_units": ["م", "م2", "م²", "m", "m2", "m²", "ha", "da", "dzd", "sqm", "دج"],
+        "quantity_prefixes": ["متر", "امتار", "هكتار", "مليون", "ملايين", "مليار", "ملايير", "ملاير", "hectare", "million", "milliard", "billion", "دينار"]
+      }
+    },
+    {
+      "name": "property.search",
+      "description": "Someone looking for a property: the criteria (type, place, budget) and related notes in memory.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "patterns": [
+          "^(i am looking for|i'm looking for|im looking for|looking for|i want to buy|i want to rent|we are looking for|je cherche|on cherche|nous cherchons|je recherche|je veux acheter|je veux louer|راني نحوس علي|راني نحوس|نحوس علي|نحوس|راني حاب نشري|راني حاب نكري|حاب نشري|حاب نكري|نبحث عن|ابحث عن|اريد شراء|اريد كراء|اريد استيجار) \\S"
+        ],
+        "intents": [
+          "property.search"
+        ],
+        "exclusive": true,
+        "input_template": {
+          "text": "$TEXT"
+        },
+        "output_path": ""
+      }
+    },
+    {
+      "name": "listing.read",
+      "description": "The local language model with the agency LoRA (v2) reads a listing. Callable directly; not routed: as a fallback reader it changed no final answer on the blind set (type 13/20, price 12/20 either way) and made each listing 20x slower (1.07 s vs 0.05 s). Alone on the blind set: type 15/20, price 17/20.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          },
+          "property_type": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "readings"
+        ],
+        "properties": {
+          "readings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "listing.feedback",
+      "description": "Record a person's corrections of what the listing readers found: the listing text and, per field, the value chosen and the readers' values. Append-only, in this Expert's data folder; used to evaluate and retrain the readers. Not routed from free text.",
+      "languages": [
+        "ar",
+        "fr"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "text",
+          "corrections"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 5000
+          },
+          "source": {
+            "type": "string"
+          },
+          "corrections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": [
+                "field",
+                "chosen"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "enum": [
+                    "property_type",
+                    "deed_type",
+                    "status",
+                    "area_m2",
+                    "price_in_million",
+                    "price_per_meter",
+                    "location"
+                  ]
+                },
+                "chosen": {
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                },
+                "suggested": {},
+                "options": {
+                  "type": "array"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "recorded"
+        ],
+        "properties": {
+          "recorded": {
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 8,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 5000,
+    "invoke_timeout_ms": 120000,
+    "idle_unload_s": 900
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [],
+  "persistent": false,
+  "fields_pointer": "/looking_for",
+  "empty_markers": ["non_specifie"],
+  "derived": [
+    {
+      "name": "price_per_m2",
+      "expression": "price_in_million * 10000 / area_m2",
+      "unit": "DA/m²",
+      "phrases": [
+        "price per m2",
+        "price per m²",
+        "price per square meter",
+        "price per square metre",
+        "price per meter",
+        "price per metre",
+        "prix au m2",
+        "prix au m²",
+        "prix du m2",
+        "prix du m²",
+        "prix au metre",
+        "prix au mètre",
+        "prix du metre",
+        "prix du mètre",
+        "prix par m2",
+        "prix par m²",
+        "سعر المتر",
+        "ثمن المتر",
+        "سعر المتر المربع"
+      ]
+    }
+  ],
+  "field_words": {
+    "price": "price_in_million",
+    "prix": "price_in_million",
+    "السعر": "price_in_million",
+    "سعر": "price_in_million",
+    "الثمن": "price_in_million",
+    "ثمن": "price_in_million",
+    "area": "area_m2",
+    "surface": "area_m2",
+    "superficie": "area_m2",
+    "المساحة": "area_m2",
+    "مساحة": "area_m2"
+  }
+}

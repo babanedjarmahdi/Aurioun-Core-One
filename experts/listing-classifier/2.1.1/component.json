@@ -81,6 +81,9 @@
         }
       },
       "routing": {
+        "intents": [
+          "listing.analyze"
+        ],
         "keywords": [
           "فيلا",
           "شقة",
@@ -137,6 +140,8 @@
           ]
         },
         "output_path": "/predictions/0",
+        "quantity_units": ["م", "م2", "م²", "m", "m2", "m²", "ha", "da", "dzd", "sqm", "دج"],
+        "quantity_prefixes": ["متر", "امتار", "هكتار", "مليون", "ملايين", "مليار", "ملايير", "ملاير", "hectare", "million", "milliard", "billion", "دينار"],
         "examples": [
           "فيلا للبيع في وهران 300 متر عقد موثق السعر 4 ملايير",
           "شقة F3 للكراء وسط المدينة الطابق الثاني",
@@ -161,6 +166,14 @@
           "House for sale, 3 floors, 6 rooms, price negotiable",
           "Farm for sale, 2 hectares, olive trees and a well"
         ]
+      },
+      "accuracy": {
+        "measured_on": "RE-Gold v0: 200 real Google Earth listings labelled by hand with the owner's conventions, 2026-11-24 (training/eval_re_gold.py)",
+        "fields": {
+          "property_type": 0.77,
+          "status": 0.95,
+          "deed_type": 0.82
+        }
       }
     }
   ],
@@ -204,5 +217,6 @@
   "errors": {
     "on_crash": "restart",
     "max_restarts": 3
-  }
+  },
+  "empty_markers": ["non_specifie"]
 }

@@ -8,7 +8,6 @@ use crate::logic;
 use crate::memory::{FileMemory, MemoryProvider};
 use crate::orchestrator;
 use crate::registry::{self, Entry};
-use crate::schema;
 use crate::supervisor::Supervisor;
 use crate::planner;
 use crate::router;
@@ -47,12 +46,58 @@ fn fill_template(t: &Value, text: &str) -> Value {
     }
 }
 
+/// Replace whole identifiers in `expr` with numeric field values from `fields` without
+/// corrupting prefix-sharing names (e.g. `price` vs `price_per_m2`).
+pub(crate) fn substitute_derived(expr: &str, fields: &Value) -> std::result::Result<(String, serde_json::Map<String, Value>), String> {
+    let mut out = String::with_capacity(expr.len());
+    let mut inputs = serde_json::Map::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            let Some(val) = fields.get(&ident).filter(|v| v.is_number()) else {
+                return Err(ident);
+            };
+            inputs.insert(ident, val.clone());
+            out.push_str(&val.to_string());
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    Ok((out, inputs))
+}
+
 fn greeting(language: &str) -> &'static str {
     match language {
         "ar" | "mixed" => "مرحبا! كيفاش نقدر نعاونك؟ اكتب help باش تشوف واش نقدر ندير.",
         "fr" => "Bonjour ! Comment puis-je vous aider ? Tapez help pour voir ce que je sais faire.",
         _ => "Hello! How can I help? Type help to see what I can do.",
     }
+}
+
+/// The fields an earlier step produced, and the placeholder values its component declares as
+/// "unspecified". Both come from the producing component's manifest: `fields_pointer` names
+/// the fields map inside its answer, and `empty_markers` the strings that mean "no value".
+/// Without a pointer — or when the pointer finds nothing — the answer itself is the fields map.
+fn step_fields_and_markers(src: &Value, entries: &[Entry]) -> (Value, Vec<String>) {
+    let comp = src["component"].as_str().unwrap_or("");
+    let manifest = entries.iter().find(|e| e.id == comp).and_then(|e| e.manifest.as_ref());
+    let pointer = manifest.map(|m| m.fields_pointer.trim()).unwrap_or("");
+    let markers = manifest.map(|m| m.empty_markers.clone()).unwrap_or_default();
+    let answer = &src["answer"];
+    let fields = if pointer.is_empty() {
+        answer.clone()
+    } else {
+        let pointer = if pointer.starts_with('/') { pointer.to_string() } else { format!("/{pointer}") };
+        answer.pointer(&pointer).filter(|v| !v.is_null()).cloned().unwrap_or_else(|| answer.clone())
+    };
+    (fields, markers)
 }
 
 impl Engine {
@@ -95,26 +140,32 @@ impl Engine {
     /// Understand a free-text request, plan it, run it and verify the results. A request
     /// that asks for several things is split into dependent steps (see `planner.rs`).
     pub fn ask(&self, text: &str) -> Value {
+        self.ask_ctx(text, 0, &[])
+    }
+
+    pub(crate) fn ask_ctx(&self, text: &str, depth: u32, stack: &[String]) -> Value {
         let t0 = Instant::now();
+        let entries = self.entries();
+        let norm = crate::text::normalize(understand::strip_quotes(text));
         // A request an Expert takes whole (exclusive routing) is never split by the planner.
-        let whole = understand::exclusive_route(&crate::text::normalize(understand::strip_quotes(text)), &self.entries()).is_some();
-        let clauses = if whole { vec![text.to_string()] } else { planner::split(understand::strip_quotes(text)) };
+        let whole = understand::exclusive_route(&norm, &entries).is_some();
+        let vocab = planner::Vocab::from_entries(&entries);
+        let clauses = if whole { vec![text.to_string()] } else { planner::split_with(understand::strip_quotes(text), &vocab) };
         if clauses.len() < 2 {
-            let entries = self.entries();
-            let u = self.understand(text, &entries);
+            let u = self.understand_ctx(text, &entries, depth, stack);
             let t_understand = ms(t0);
-            return self.answer(text, &u, &entries, t0, t_understand);
+            return self.answer_ctx(text, &u, &entries, t0, t_understand, depth, stack);
         }
-        self.ask_plan(text, &clauses, t0)
+        self.ask_plan_ctx(text, &clauses, t0, depth, stack)
     }
 
     /// Rules first, then the `text.intent` Expert when the rules do not decide.
-    fn understand(&self, text: &str, entries: &[Entry]) -> Understanding {
+    fn understand_ctx(&self, text: &str, entries: &[Entry], depth: u32, stack: &[String]) -> Understanding {
         let mut u = understand::understand(text, entries);
-        if u.needs_model() {
-            if let Some((ranked, embedding)) = self.model_intent(understand::strip_quotes(text)) {
+        if u.needs_model(entries) {
+            if let Some((ranked, embedding)) = self.model_intent_ctx(understand::strip_quotes(text), depth, stack) {
                 u.apply_ranked(&ranked, entries);
-                if let Some(ix) = embedding.and_then(|e| self.semantic_index(entries).map(|ix| ix.score(&e))) {
+                if let Some(ix) = embedding.and_then(|e| self.semantic_index_ctx(entries, depth, stack).map(|ix| ix.score(&e))) {
                     u.apply_semantic(&ix, entries);
                 }
             }
@@ -124,7 +175,7 @@ impl Engine {
 
     /// The routing-by-meaning index for the installed components, or None without an
     /// encoder or without capabilities that declare examples.
-    fn semantic_index(&self, entries: &[Entry]) -> Option<Arc<router::Index>> {
+    fn semantic_index_ctx(&self, entries: &[Entry], depth: u32, stack: &[String]) -> Option<Arc<router::Index>> {
         let caps = router::routable(entries);
         if caps.is_empty() {
             return None;
@@ -144,7 +195,7 @@ impl Engine {
                 for (component, _, capability, examples) in caps {
                     let mut vectors = Vec::new();
                     for chunk in examples.chunks(64) {
-                        let r = self.invoke("text.embed", &json!({"texts": chunk}), None).ok()?;
+                        let r = self.invoke_ctx("text.embed", &json!({"texts": chunk}), None, depth, stack).ok()?;
                         for e in r.pointer("/output/embeddings")?.as_array()? {
                             vectors.push(e.as_array()?.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect());
                         }
@@ -161,33 +212,49 @@ impl Engine {
         Some(ix)
     }
 
-    fn answer(&self, text: &str, u: &Understanding, entries: &[Entry], t0: Instant, t_understand: f64) -> Value {
+    fn answer_ctx(&self, text: &str, u: &Understanding, entries: &[Entry], t0: Instant, t_understand: f64, depth: u32, stack: &[String]) -> Value {
         let mut out = json!({"request": {"text": text}, "understanding": u.to_json()});
         let (status, answer, extra) = match &u.intent {
             Intent::Calculate { expression } => match logic::evaluate(expression) {
                 Ok(v) => ("ok".to_string(), json!({"expression": expression, "result": v.to_json()}), Value::Null),
                 Err(e) => ("error".to_string(), Value::Null, json!({"error": e.to_json()})),
             },
-            Intent::Remember { text } => match self.remember_with(text, "ask") {
+            Intent::Remember { text } => match self.remember_with_ctx(text, "ask", depth, stack) {
                 Ok(rec) => ("ok".to_string(), json!({"remembered": rec}), Value::Null),
                 Err(e) => ("error".to_string(), Value::Null, json!({"error": e.to_json()})),
             },
-            Intent::Recall { query } => match self.search_memory(query, 5) {
+            Intent::Recall { query } => match self.search_memory_ctx(query, 5, depth, stack) {
                 Ok(hits) if hits.is_empty() => ("abstained".to_string(), Value::Null, json!({"reason": "nothing in memory matches"})),
                 Ok(hits) => ("ok".to_string(), json!({"memories": hits}), Value::Null),
                 Err(e) => ("error".to_string(), Value::Null, json!({"error": e.to_json()})),
             },
             Intent::Capabilities => ("ok".to_string(), self.capabilities(), Value::Null),
             Intent::Delegate { routes } => {
-                let (s, a, x) = self.delegate(understand::strip_quotes(text), routes, entries);
+                let (s, a, x) = self.delegate_ctx(understand::strip_quotes(text), routes, entries, depth, stack);
+                // Reached by meaning, and every Expert declined: answer as decided before
+                // routing by meaning (a capability's examples can be close to a request it
+                // cannot serve; the Expert knows better).
+                let steps = x["steps"].as_array().cloned().unwrap_or_default();
+                let all_declined = !steps.is_empty() && steps.iter().all(|s| s["ok"] == json!(true) && s["answer"]["abstain"] == json!(true));
+                if u.source == "meaning" && all_declined {
+                    if let Some((intent, source)) = u.before_meaning.clone() {
+                        let mut back = u.clone();
+                        back.intent = intent;
+                        back.source = source;
+                        back.before_meaning = None;
+                        let mut out = self.answer_ctx(text, &back, entries, t0, t_understand, depth, stack);
+                        out["understanding"]["meaning_declined"] = json!(routes.iter().map(|r| format!("{}:{}", r.component, r.capability)).collect::<Vec<_>>());
+                        return out;
+                    }
+                }
                 (s, a, x)
             }
-            Intent::Handoff { route } => self.handoff(understand::strip_quotes(text), route, entries),
+            Intent::Handoff { route } => self.handoff_ctx(understand::strip_quotes(text), route, entries, depth, stack),
             Intent::Greeting => ("ok".to_string(), json!({"greeting": greeting(u.language)}), Value::Null),
-            Intent::Instruct => self.generate_fallback(text, u.language, "this is a task for the language model"),
+            Intent::Instruct => self.generate_fallback_ctx(text, u.language, "this is a task for the language model", depth, stack),
             Intent::Unknown => {
                 let reason = if u.source == "model" { "this request is outside what Aurioun Core One handles" } else { "no built-in skill or installed Expert matches this request" };
-                self.generate_fallback(text, u.language, reason)
+                self.generate_fallback_ctx(text, u.language, reason, depth, stack)
             }
         };
         out["status"] = json!(status);
@@ -203,10 +270,10 @@ impl Engine {
 
     /// Several requests in one: understand each clause (in parallel), build the dependency
     /// plan, then run it level by level; steps of one level run in parallel.
-    fn ask_plan(&self, text: &str, clauses: &[String], t0: Instant) -> Value {
+    fn ask_plan_ctx(&self, text: &str, clauses: &[String], t0: Instant, depth: u32, stack: &[String]) -> Value {
         let entries = self.entries();
         let us: Vec<Understanding> = std::thread::scope(|s| {
-            let hs: Vec<_> = clauses.iter().map(|c| s.spawn(|| self.understand(c, &entries))).collect();
+            let hs: Vec<_> = clauses.iter().map(|c| s.spawn(|| self.understand_ctx(c, &entries, depth, stack))).collect();
             hs.into_iter().map(|h| h.join().expect("understanding thread")).collect()
         });
         let kinds: Vec<&str> = us.iter().map(Understanding::kind).collect();
@@ -225,7 +292,7 @@ impl Engine {
                     .map(|st| {
                         let u = &us[st.index];
                         let entries = &entries;
-                        s.spawn(move || (st.index, self.run_step(st, u, done, entries)))
+                        s.spawn(move || (st.index, self.run_step_ctx(st, u, done, entries, depth, stack)))
                     })
                     .collect();
                 hs.into_iter().map(|h| h.join().expect("step thread")).collect()
@@ -264,10 +331,10 @@ impl Engine {
         })
     }
 
-    fn run_step(&self, st: &planner::Step, u: &Understanding, done: &[Value], entries: &[Entry]) -> Value {
+    fn run_step_ctx(&self, st: &planner::Step, u: &Understanding, done: &[Value], entries: &[Entry], depth: u32, stack: &[String]) -> Value {
         let t0 = Instant::now();
         if st.kind == planner::StepKind::Ask {
-            return self.answer(&st.text, u, entries, t0, 0.0);
+            return self.answer_ctx(&st.text, u, entries, t0, 0.0, depth, stack);
         }
         let out = json!({"request": {"text": st.text}});
         let finish = |mut out: Value, intent: Value, status: &str, answer: Value, reason: Option<String>| {
@@ -282,14 +349,13 @@ impl Engine {
         };
         let Some(&dep) = st.depends_on.first() else {
             return finish(out, json!({"type": st.kind.name()}), "abstained", Value::Null,
-                          Some("this refers to an earlier listing, but the request contains none".into()));
+                          Some("this refers to an earlier result, but the request contains none".into()));
         };
         let src = &done[dep];
         if matches!(src["status"].as_str(), Some("error" | "skipped") | None) {
             return finish(out, json!({"type": st.kind.name()}), "skipped", Value::Null, Some(format!("step s{} did not produce a result", dep + 1)));
         }
-        // Fields the earlier step found: a listing's merged answer, or what a search wants.
-        let fields = if src["answer"]["looking_for"].is_object() { src["answer"]["looking_for"].clone() } else { src["answer"].clone() };
+        let (fields, empty_markers) = step_fields_and_markers(src, entries);
         let field = |name: &str| fields.get(name).filter(|v| v.is_number()).map(|v| v.to_string());
         match st.kind {
             planner::StepKind::RememberFrom => {
@@ -298,11 +364,11 @@ impl Engine {
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .filter(|(_, v)| !v.is_null() && v.as_str() != Some("non_specifie"))
+                    .filter(|(_, v)| !v.is_null() && !v.as_str().is_some_and(|s| empty_markers.iter().any(|m| m == s)))
                     .map(|(k, v)| format!("{k}: {}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string())))
                     .collect();
                 let note = if facts.is_empty() { source_text } else { format!("{source_text} [{}]", facts.join("; ")) };
-                match self.remember_with(&note, "plan") {
+                match self.remember_with_ctx(&note, "plan", depth, stack) {
                     Ok(rec) => finish(out, json!({"type": "remember", "text": note}), "ok", json!({"remembered": rec}), None),
                     Err(e) => finish(out, json!({"type": "remember", "text": note}), "error", Value::Null, Some(e.message)),
                 }
@@ -312,19 +378,10 @@ impl Engine {
                 let Some(def) = vocab.derived.get(d) else {
                     return finish(out, json!({"type": "calculate"}), "error", Value::Null, Some("the Expert that declared this calculation is gone".into()));
                 };
-                // Replace each field name of the expression by the earlier result's value.
-                let mut expression = def.expression.clone();
-                let mut inputs = serde_json::Map::new();
-                let names: Vec<String> = def.expression.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| w.chars().next().is_some_and(|c| c.is_alphabetic())).map(String::from).collect();
-                for name in names {
-                    match field(&name) {
-                        Some(v) => {
-                            inputs.insert(name.clone(), fields[&name].clone());
-                            expression = expression.replace(&name, &v);
-                        }
-                        None => return finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some(format!("step s{} found no {name}", dep + 1))),
-                    }
-                }
+                let (expression, inputs) = match substitute_derived(&def.expression, &fields) {
+                    Ok(v) => v,
+                    Err(name) => return finish(out, json!({"type": "calculate"}), "abstained", Value::Null, Some(format!("step s{} found no {name}", dep + 1))),
+                };
                 match logic::evaluate(&expression) {
                     Ok(v) => finish(out, json!({"type": "calculate", "expression": expression, "derived": def.name}), "ok",
                                     json!({"expression": expression, "result": v.to_json(), "unit": def.unit, "inputs": inputs}), None),
@@ -347,11 +404,11 @@ impl Engine {
     }
 
     /// Run every routed capability in parallel, verify outputs, reconcile.
-    fn delegate(&self, text: &str, routes: &[Route], entries: &[Entry]) -> (String, Value, Value) {
+    fn delegate_ctx(&self, text: &str, routes: &[Route], entries: &[Entry], depth: u32, stack: &[String]) -> (String, Value, Value) {
         let results: Vec<Value> = std::thread::scope(|s| {
             let handles: Vec<_> = routes
                 .iter()
-                .map(|r| s.spawn(move || self.run_route(text, r, entries)))
+                .map(|r| s.spawn(move || self.run_route_ctx(text, r, entries, depth, stack)))
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| json!({"ok": false, "error": {"code": "INTERNAL", "message": "worker panicked"}}))).collect()
         });
@@ -360,18 +417,26 @@ impl Engine {
             .filter(|r| r["ok"] == json!(true))
             .map(|r| {
                 let (comp, cap) = (r["component"].as_str().unwrap_or("?"), r["capability"].as_str().unwrap_or(""));
-                let fallback = entries.iter().find(|e| e.id == comp).and_then(|e| e.manifest.as_ref())
-                    .and_then(|m| m.capabilities.iter().find(|c| c.name == cap)).and_then(|c| c.routing.as_ref()).is_some_and(|r| r.fallback);
-                let source = if fallback { format!("{comp} (fallback)") } else { comp.to_string() };
+                let capability = entries.iter().find(|e| e.id == comp).and_then(|e| e.manifest.as_ref())
+                    .and_then(|m| m.capabilities.iter().find(|c| c.name == cap));
+                let fallback = capability.and_then(|c| c.routing.as_ref()).is_some_and(|r| r.fallback);
+                let source = if fallback { format!("{comp}:{cap} (fallback)") } else { format!("{comp}:{cap}") };
                 let mut a = orchestrator::flatten(&source, &r["answer"], self.cfg.min_confidence);
                 a.fallback = fallback;
+                a.accuracy = capability.and_then(|c| c.accuracy.as_ref()).map(|x| x.fields.clone()).unwrap_or_default();
                 a
             })
             .collect();
-        let (mut status, merged, report) = orchestrator::reconcile(&answers);
+        let (mut status, merged, mut report) = orchestrator::reconcile(&answers);
         let failed = results.iter().filter(|r| r["ok"] != json!(true)).count();
-        if failed > 0 && !answers.is_empty() && status == "ok" {
-            status = "partial".to_string(); // some Experts answered, others failed
+        if failed > 0 && !answers.is_empty() {
+            if status == "ok" {
+                status = "partial".to_string(); // some Experts answered, others failed
+            }
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("partial".into(), json!(true));
+                obj.insert("failed_steps".into(), json!(failed));
+            }
         }
         let plan: Vec<Value> = routes
             .iter()
@@ -380,7 +445,7 @@ impl Engine {
         (status, merged, json!({"plan": plan, "steps": results, "reconciliation": report}))
     }
 
-    fn run_route(&self, text: &str, r: &Route, entries: &[Entry]) -> Value {
+    fn run_route_ctx(&self, text: &str, r: &Route, entries: &[Entry], depth: u32, stack: &[String]) -> Value {
         let base = json!({"component": r.component, "capability": r.capability});
         let fail = |e: CoreError| {
             let mut b = base.clone();
@@ -395,26 +460,24 @@ impl Engine {
         let Some(cap) = cap else { return fail(CoreError::new(ErrorCode::UnknownCapability, "capability vanished")) };
         let Some(routing) = &cap.routing else { return fail(CoreError::new(ErrorCode::Internal, "no routing")) };
         let input = fill_template(&routing.input_template, text);
-        let in_errors = schema::validate(&cap.input_schema, &input);
-        if !in_errors.is_empty() {
-            return fail(CoreError::new(ErrorCode::InvalidInput, in_errors.join("; ")));
-        }
-        match self.supervisor.invoke(entry, &cap.name, &input, None) {
+        let caller = crate::runtime::Caller { component: None, provider: Some(&entry.id), depth, approved: false, stack };
+        match crate::runtime::run(&self.cfg, &self.supervisor, entries, &cap.name, &input, &caller) {
             Err(e) => fail(e),
-            Ok((output, info)) => {
-                let out_errors = schema::validate(&cap.output_schema, &output);
-                if !out_errors.is_empty() {
-                    return fail(CoreError::new(ErrorCode::Internal, format!("output violates schema: {}", out_errors.join("; "))));
-                }
-                let answer = if routing.output_path.is_empty() { Some(&output) } else { output.pointer(&routing.output_path) };
-                let Some(answer) = answer.cloned() else {
-                    return fail(CoreError::new(ErrorCode::Internal, format!("output has nothing at {}", routing.output_path)));
+            Ok(res) => {
+                let output = &res["output"];
+                let answer = if output.get("needs_approval") == Some(&Value::Bool(true)) || routing.output_path.is_empty() {
+                    output.clone()
+                } else {
+                    let Some(a) = output.pointer(&routing.output_path).cloned() else {
+                        return fail(CoreError::new(ErrorCode::Internal, format!("output has nothing at {}", routing.output_path)));
+                    };
+                    a
                 };
                 let mut b = base.clone();
                 b["ok"] = json!(true);
-                b["version"] = json!(info.version);
-                b["cold_start"] = json!(info.cold_start);
-                b["latency_ms"] = json!((info.latency_ms * 1000.0).round() / 1000.0);
+                b["version"] = res["version"].clone();
+                b["cold_start"] = res["cold_start"].clone();
+                b["latency_ms"] = res["latency_ms"].clone();
                 b["answer"] = answer;
                 b
             }
@@ -423,16 +486,20 @@ impl Engine {
 
     /// Call one capability directly with structured input (input and output are validated).
     pub fn invoke(&self, capability: &str, input: &Value, component: Option<&str>) -> Result<Value> {
-        self.dispatch(capability, input, None, component, 0)
+        self.invoke_ctx(capability, input, component, 0, &[])
+    }
+
+    fn invoke_ctx(&self, capability: &str, input: &Value, component: Option<&str>, depth: u32, stack: &[String]) -> Result<Value> {
+        self.dispatch(capability, input, None, component, depth, stack)
     }
 
     /// Connect components to the Core: their calls (ACP `call`) and events go through this
     /// Engine. Call once, right after wrapping the Engine in an Arc.
     pub fn attach(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
-        let dispatch: Arc<crate::runtime::Dispatch> = Arc::new(move |cap: &str, input: &Value, from: Option<&str>, provider: Option<&str>, depth: u32| {
+        let dispatch: Arc<crate::runtime::Dispatch> = Arc::new(move |cap: &str, input: &Value, from: Option<&str>, provider: Option<&str>, depth: u32, stack: &[String]| {
             let Some(e) = me.upgrade() else { return err(ErrorCode::Unavailable, "the Core is shutting down") };
-            e.dispatch(cap, input, from, provider, depth)
+            e.dispatch(cap, input, from, provider, depth, stack)
         });
         self.supervisor.set_call_hook(crate::runtime::call_hook(Arc::clone(&dispatch)));
         if let Some(rx) = self.event_rx.lock().unwrap().take() {
@@ -442,17 +509,17 @@ impl Engine {
 
     /// Run a capability for a user (`from` None) or a component: `core.*` here, everything
     /// else through the shared runtime path (schemas, approvals, audit).
-    pub fn dispatch(&self, capability: &str, input: &Value, from: Option<&str>, provider: Option<&str>, depth: u32) -> Result<Value> {
+    pub fn dispatch(&self, capability: &str, input: &Value, from: Option<&str>, provider: Option<&str>, depth: u32, stack: &[String]) -> Result<Value> {
         if let Some(name) = capability.strip_prefix("core.") {
-            let out = self.core_capability(name, input, from)?;
+            let out = self.core_capability(name, input, from, depth, stack)?;
             return Ok(json!({"component": "core", "version": crate::CORE_VERSION, "cold_start": false, "latency_ms": 0.0, "output": out}));
         }
         let entries = self.entries();
         crate::runtime::run(&self.cfg, &self.supervisor, &entries, capability, input,
-                            &crate::runtime::Caller { component: from, provider, depth, approved: false })
+                            &crate::runtime::Caller { component: from, provider, depth, approved: false, stack })
     }
 
-    fn core_capability(&self, name: &str, input: &Value, from: Option<&str>) -> Result<Value> {
+    fn core_capability(&self, name: &str, input: &Value, from: Option<&str>, depth: u32, stack: &[String]) -> Result<Value> {
         let s = |k: &str| input.get(k).and_then(Value::as_str).ok_or_else(|| CoreError::new(ErrorCode::InvalidInput, format!("'{k}' is required")));
         let approver = |from: Option<&str>| -> Result<()> {
             match from {
@@ -462,7 +529,7 @@ impl Engine {
             }
         };
         match name {
-            "ask" => Ok(self.ask(s("text")?)),
+            "ask" => Ok(self.ask_ctx(s("text")?, depth, stack)),
             "status" => Ok(self.status()),
             "approvals" => Ok(self.approvals()),
             "approve" => {
@@ -474,8 +541,8 @@ impl Engine {
                 self.reject(s("id")?)
             }
             "events" => Ok(self.events(input.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize)),
-            "remember" => self.remember(s("text")?),
-            "recall" => self.recall(s("query")?, 5),
+            "remember" => self.remember_with_ctx(s("text")?, from.unwrap_or("api"), depth, stack),
+            "recall" => Ok(json!({"memories": self.search_memory_ctx(s("query")?, 5, depth, stack)?})),
             // Every capability a component may call, with schemas: what an agent offers its model.
             "capabilities" => {
                 let mut caps = Vec::new();
@@ -505,7 +572,7 @@ impl Engine {
         let rec = crate::permissions::take_pending(&self.cfg, id, "approved")?;
         let entries = self.entries();
         let r = crate::runtime::run(&self.cfg, &self.supervisor, &entries, rec["capability"].as_str().unwrap_or(""), &rec["input"],
-                                    &crate::runtime::Caller { component: None, provider: rec["component"].as_str(), depth: 0, approved: true })?;
+                                    &crate::runtime::Caller { component: None, provider: rec["component"].as_str(), depth: 0, approved: true, stack: &[] })?;
         Ok(json!({"approved": id, "result": r}))
     }
 
@@ -535,18 +602,23 @@ impl Engine {
         ];
         for e in self.entries().iter().filter(|e| e.usable()) {
             for c in &e.manifest.as_ref().unwrap().capabilities {
-                caps.push(json!({"capability": c.name, "provider": e.id, "version": e.active, "description": c.description}));
+                let mut cap = json!({"capability": c.name, "provider": e.id, "version": e.active, "description": c.description});
+                // measured per-field accuracy, so callers that merge readers can weigh them
+                if let Some(a) = &c.accuracy {
+                    cap["accuracy"] = json!({"measured_on": a.measured_on, "fields": a.fields});
+                }
+                caps.push(cap);
             }
         }
         json!({"capabilities": caps})
     }
 
     pub fn remember(&self, text: &str) -> Result<Value> {
-        self.remember_with(text, "api")
+        self.remember_with_ctx(text, "api", 0, &[])
     }
 
     pub fn recall(&self, query: &str, k: usize) -> Result<Value> {
-        Ok(json!({"memories": self.search_memory(query, k)?}))
+        Ok(json!({"memories": self.search_memory_ctx(query, k, 0, &[])?}))
     }
 
     // ---- learned understanding (optional text-encoder Expert) --------------------------
@@ -555,8 +627,8 @@ impl Engine {
     /// Core then keeps its rule and keyword understanding).
     /// Ranked intents and the sentence embedding (one encoder pass), or None without an
     /// encoder.
-    fn model_intent(&self, text: &str) -> Option<(Vec<(String, f64)>, Option<Vec<f32>>)> {
-        let r = self.invoke("text.intent", &json!({"texts": [text], "with_embedding": true}), None).ok()?;
+    fn model_intent_ctx(&self, text: &str, depth: u32, stack: &[String]) -> Option<(Vec<(String, f64)>, Option<Vec<f32>>)> {
+        let r = self.invoke_ctx("text.intent", &json!({"texts": [text], "with_embedding": true}), None, depth, stack).ok()?;
         let p = r.pointer("/output/predictions/0")?;
         let embedding = p["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect::<Vec<f32>>()).filter(|v| !v.is_empty());
         let mut ranked: Vec<(String, f64)> = p["ranked"]
@@ -572,29 +644,29 @@ impl Engine {
     }
 
     /// Sentence embedding for semantic memory, or None without an encoder.
-    fn embed(&self, text: &str) -> Option<Vec<f32>> {
-        let r = self.invoke("text.embed", &json!({"texts": [text]}), None).ok()?;
+    fn embed_ctx(&self, text: &str, depth: u32, stack: &[String]) -> Option<Vec<f32>> {
+        let r = self.invoke_ctx("text.embed", &json!({"texts": [text]}), None, depth, stack).ok()?;
         let v: Vec<f32> = r.pointer("/output/embeddings/0")?.as_array()?.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect();
         (!v.is_empty()).then_some(v)
     }
 
-    fn remember_with(&self, text: &str, source: &str) -> Result<Value> {
-        let vec = self.embed(text.trim());
+    fn remember_with_ctx(&self, text: &str, source: &str, depth: u32, stack: &[String]) -> Result<Value> {
+        let vec = self.embed_ctx(text.trim(), depth, stack);
         self.memory.add(text, source, vec.as_deref())
     }
 
-    fn search_memory(&self, query: &str, k: usize) -> Result<Vec<Value>> {
-        let vec = self.embed(query);
+    fn search_memory_ctx(&self, query: &str, k: usize, depth: u32, stack: &[String]) -> Result<Vec<Value>> {
+        let vec = self.embed_ctx(query, depth, stack);
         self.memory.search(query, k, vec.as_deref())
     }
 
     /// An Expert takes the whole request; its output is the answer (status, reason and
     /// notes lifted to the top level, like the Core's own answers).
-    fn handoff(&self, text: &str, route: &Route, entries: &[Entry]) -> (String, Value, Value) {
+    fn handoff_ctx(&self, text: &str, route: &Route, entries: &[Entry], depth: u32, stack: &[String]) -> (String, Value, Value) {
         let template = entries.iter().find(|e| e.id == route.component).and_then(|e| e.manifest.as_ref())
             .and_then(|m| m.capabilities.iter().find(|c| c.name == route.capability)).and_then(|c| c.routing.as_ref()).map(|r| r.input_template.clone())
             .unwrap_or(json!({"text": "$TEXT"}));
-        match self.invoke(&route.capability, &fill_template(&template, text), Some(&route.component)) {
+        match self.invoke_ctx(&route.capability, &fill_template(&template, text), Some(&route.component), depth, stack) {
             Ok(r) => {
                 let mut out = r["output"].clone();
                 let status = out["status"].as_str().unwrap_or("ok").to_string();
@@ -713,13 +785,21 @@ impl Engine {
     }
 
     pub fn config_json(&self) -> Value {
-        serde_json::to_value(&self.cfg).unwrap_or(Value::Null)
+        let mut v = serde_json::to_value(&self.cfg).unwrap_or(Value::Null);
+        if let Some(conns) = v.pointer_mut("/permissions/db/connections").and_then(Value::as_object_mut) {
+            for val in conns.values_mut() {
+                if let Some(s) = val.as_str() {
+                    *val = json!(crate::permissions::redact_connection(s));
+                }
+            }
+        }
+        v
     }
 
     /// Nothing understood the request: ask the local language model, if one is installed
     /// and `language_model.fallback` is on. Its answer is marked unverified (no Expert
     /// checked it). Without a model the request is abstained, as before.
-    fn generate_fallback(&self, text: &str, language: &str, reason: &str) -> (String, Value, Value) {
+    fn generate_fallback_ctx(&self, text: &str, language: &str, reason: &str, depth: u32, stack: &[String]) -> (String, Value, Value) {
         let lm = &self.cfg.language_model;
         let abstain = |extra: Option<String>| {
             let mut x = json!({"reason": reason});
@@ -735,17 +815,23 @@ impl Engine {
             return abstain(None);
         }
         let lang = match language {
-            "ar" | "mixed" => "Arabic (Algerian Darija is fine)",
+            "ar" | "mixed" => "Arabic",
             "fr" => "French",
             _ => "the user's language",
         };
+        let active_comps: Vec<String> = self.entries().into_iter().filter(|e| e.usable()).map(|e| e.id).collect();
+        let tools_summary = if active_comps.is_empty() {
+            "built-in calculation and memory notes".to_string()
+        } else {
+            format!("built-in calculation, memory notes, and installed components ({})", active_comps.join(", "))
+        };
         let system = format!(
-            "You are the language model inside Aurioun Core One, a local assistant. \
+            "You are the language model inside Aurioun Core One, a local assistant with {tools_summary}. \
              Answer briefly and plainly in {lang}. If you do not know, say so; never invent facts, figures or laws."
         );
         let input = json!({"messages": [{"role": "system", "content": system}, {"role": "user", "content": understand::strip_quotes(text)}],
                            "max_tokens": 384, "temperature": 0.3});
-        match self.invoke("text.generate", &input, None) {
+        match self.invoke_ctx("text.generate", &input, None, depth, stack) {
             Ok(r) => {
                 let out = &r["output"];
                 (
@@ -796,5 +882,160 @@ impl Engine {
 
     pub fn shutdown(&self) {
         self.supervisor.stop_all();
+    }
+
+    fn project_root(&self) -> std::path::PathBuf {
+        crate::config::find_root(&self.cfg.data_dir)
+            .or_else(|| self.cfg.source.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()))
+            .or_else(|| std::env::current_dir().ok().and_then(|d| crate::config::find_root(&d)))
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
+
+    /// List evaluation and training test sets with their parsed rows.
+    pub fn eval_sets(&self) -> Result<Value> {
+        let root = self.project_root();
+        let mut sets = Vec::new();
+
+        let sets_dir = root.join("eval").join("sets");
+        if sets_dir.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&sets_dir) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "jsonl") {
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            let rows: Vec<Value> = content
+                                .lines()
+                                .filter(|l| !l.trim().is_empty())
+                                .filter_map(|l| serde_json::from_str(l).ok())
+                                .collect();
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            let rel = format!("eval/sets/{name}");
+                            sets.push(json!({
+                                "id": name,
+                                "name": name,
+                                "path": rel,
+                                "count": rows.len(),
+                                "rows": rows,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        let training_dir = root.join("training");
+        if training_dir.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&training_dir) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.contains("_test") && path.extension().is_some_and(|ext| ext == "jsonl") {
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            let rows: Vec<Value> = content
+                                .lines()
+                                .filter(|l| !l.trim().is_empty())
+                                .filter_map(|l| serde_json::from_str(l).ok())
+                                .collect();
+                            let rel = format!("training/{name}");
+                            sets.push(json!({
+                                "id": name,
+                                "name": name,
+                                "path": rel,
+                                "count": rows.len(),
+                                "rows": rows,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(json!({"sets": sets}))
+    }
+
+    /// List stored evaluation results with their contents.
+    pub fn eval_results(&self) -> Result<Value> {
+        let root = self.project_root();
+        let results_dir = root.join("eval").join("results");
+        let mut results = Vec::new();
+        if results_dir.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&results_dir) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "json") {
+                        let file_name = entry.file_name().to_string_lossy().to_string();
+                        let label = file_name.strip_suffix(".json").unwrap_or(&file_name).to_string();
+                        if let Ok(content) = std::fs::read_to_string(&path) {
+                            if let Ok(val) = serde_json::from_str::<Value>(&content) {
+                                results.push(json!({
+                                    "file": file_name,
+                                    "label": label,
+                                    "content": val,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(json!({"results": results}))
+    }
+
+    /// Save an evaluation run report to eval/results/<label>.json.
+    pub fn save_eval_result(&self, label: &str, report: &Value) -> Result<Value> {
+        let is_valid = !label.is_empty()
+            && label.len() <= 64
+            && !label.starts_with('.')
+            && !label.contains("..")
+            && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-');
+        if !is_valid {
+            return err(ErrorCode::BadRequest, "label must match [a-z0-9._-]{1,64} without leading '.' or '..'");
+        }
+
+        let root = self.project_root();
+        let results_dir = root.join("eval").join("results");
+        std::fs::create_dir_all(&results_dir)?;
+        let out_path = results_dir.join(format!("{label}.json"));
+        let text = serde_json::to_string_pretty(report)?;
+        std::fs::write(&out_path, text + "\n")?;
+        Ok(json!({"saved": format!("eval/results/{label}.json"), "label": label}))
+    }
+
+    /// Read the last lines from data/audit.jsonl.
+    pub fn audit_log(&self, limit: usize) -> Result<Value> {
+        let path = self.cfg.data_dir.join("audit.jsonl");
+        if !path.exists() {
+            return Ok(json!({"entries": []}));
+        }
+        let content = std::fs::read_to_string(&path)?;
+        let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+        let start = lines.len().saturating_sub(limit);
+        let entries: Vec<Value> = lines[start..]
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap_or_else(|_| json!({"raw": s})))
+            .collect();
+        Ok(json!({"entries": entries}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitute_derived_respects_identifier_boundaries() {
+        let fields = json!({"price": 1000, "price_per_m2": 50, "area_m2": 200});
+        let (expr, inputs) = substitute_derived("price + price_per_m2 * 2 / area_m2", &fields).unwrap();
+        assert_eq!(expr, "1000 + 50 * 2 / 200");
+        assert_eq!(inputs["price"], 1000);
+        assert_eq!(inputs["price_per_m2"], 50);
+        assert_eq!(inputs["area_m2"], 200);
+        assert_eq!(substitute_derived("price + missing_field", &fields).unwrap_err(), "missing_field");
     }
 }

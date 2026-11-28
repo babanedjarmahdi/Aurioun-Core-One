@@ -66,35 +66,86 @@ pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
 
 // ---- XLSX (zip of XML) --------------------------------------------------------------------
 
-fn u16le(b: &[u8], i: usize) -> usize {
-    u16::from_le_bytes([b[i], b[i + 1]]) as usize
+const MAX_ZIP_ENTRY_BYTES: usize = 64 << 20;
+const MAX_ZIP_TOTAL_BYTES: usize = 128 << 20;
+
+fn u16le(b: &[u8], i: usize) -> Result<usize, String> {
+    let end = i.checked_add(2).ok_or("zip offset overflow")?;
+    let s = b.get(i..end).ok_or("truncated zip")?;
+    Ok(u16::from_le_bytes([s[0], s[1]]) as usize)
 }
-fn u32le(b: &[u8], i: usize) -> usize {
-    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize
+fn u32le(b: &[u8], i: usize) -> Result<usize, String> {
+    let end = i.checked_add(4).ok_or("zip offset overflow")?;
+    let s = b.get(i..end).ok_or("truncated zip")?;
+    Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
+}
+
+fn unzip_with_limits(b: &[u8], max_entry: usize, max_total: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if b.len() < 22 {
+        return Err("not a zip file".into());
+    }
+    let min_eocd = b.len().saturating_sub(22 + 65_535);
+    let eocd = (min_eocd..=b.len() - 22)
+        .rev()
+        .find(|&i| b.get(i..i + 4) == Some(&[0x50, 0x4b, 5, 6]))
+        .ok_or("not a zip file")?;
+    let n = u16le(b, eocd + 10)?;
+    let mut p = u32le(b, eocd + 16)?;
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for _ in 0..n {
+        let cd_end = p.checked_add(46).ok_or("zip offset overflow")?;
+        let cd_hdr = b.get(p..cd_end).ok_or("corrupt zip directory")?;
+        if !cd_hdr.starts_with(&[0x50, 0x4b, 1, 2]) {
+            return Err("corrupt zip directory".into());
+        }
+        let method = u16le(b, p + 10)?;
+        let csize = u32le(b, p + 20)?;
+        let nlen = u16le(b, p + 28)?;
+        let xlen = u16le(b, p + 30)?;
+        let clen = u16le(b, p + 32)?;
+        let local = u32le(b, p + 42)?;
+        let name_end = cd_end.checked_add(nlen).ok_or("zip offset overflow")?;
+        let name_bytes = b.get(cd_end..name_end).ok_or("corrupt zip directory")?;
+        let name = String::from_utf8_lossy(name_bytes).to_string();
+        let next_p = name_end.checked_add(xlen).and_then(|v| v.checked_add(clen)).ok_or("zip offset overflow")?;
+        if next_p > b.len() {
+            return Err("corrupt zip directory".into());
+        }
+        let lhdr_end = local.checked_add(30).ok_or("zip offset overflow")?;
+        let lhdr = b.get(local..lhdr_end).ok_or("truncated zip local header")?;
+        if !lhdr.starts_with(&[0x50, 0x4b, 3, 4]) {
+            return Err("corrupt zip local header".into());
+        }
+        let lnlen = u16le(b, local + 26)?;
+        let lxlen = u16le(b, local + 28)?;
+        let data_at = lhdr_end.checked_add(lnlen).and_then(|v| v.checked_add(lxlen)).ok_or("zip offset overflow")?;
+        let data_end = data_at.checked_add(csize).ok_or("zip offset overflow")?;
+        let raw = b.get(data_at..data_end).ok_or("truncated zip entry")?;
+
+        let remaining = max_total.saturating_sub(total);
+        let entry_limit = max_entry.min(remaining);
+        let data = match method {
+            0 => {
+                if raw.len() > entry_limit {
+                    return Err(format!("{name}: uncompressed entry exceeds size limit"));
+                }
+                raw.to_vec()
+            }
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, entry_limit)
+                .map_err(|e| format!("{name}: {e:?}"))?,
+            m => return Err(format!("{name}: unsupported compression {m}")),
+        };
+        total = total.checked_add(data.len()).ok_or("zip total size overflow")?;
+        out.push((name, data));
+        p = next_p;
+    }
+    Ok(out)
 }
 
 /// Every file in a zip archive (stored or deflated), from the central directory.
 pub fn unzip(b: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let eocd = (0..b.len().saturating_sub(21)).rev().find(|&i| b[i..].starts_with(&[0x50, 0x4b, 5, 6])).ok_or("not a zip file")?;
-    let (n, mut p) = (u16le(b, eocd + 10), u32le(b, eocd + 16));
-    let mut out = Vec::new();
-    for _ in 0..n {
-        if p + 46 > b.len() || !b[p..].starts_with(&[0x50, 0x4b, 1, 2]) {
-            return Err("corrupt zip directory".into());
-        }
-        let (method, csize, nlen, xlen, clen, local) = (u16le(b, p + 10), u32le(b, p + 20), u16le(b, p + 28), u16le(b, p + 30), u16le(b, p + 32), u32le(b, p + 42));
-        let name = String::from_utf8_lossy(&b[p + 46..p + 46 + nlen]).to_string();
-        let data_at = local + 30 + u16le(b, local + 26) + u16le(b, local + 28);
-        let raw = b.get(data_at..data_at + csize).ok_or("truncated zip entry")?;
-        let data = match method {
-            0 => raw.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec(raw).map_err(|e| format!("{name}: {e:?}"))?,
-            m => return Err(format!("{name}: unsupported compression {m}")),
-        };
-        out.push((name, data));
-        p += 46 + nlen + xlen + clen;
-    }
-    Ok(out)
+    unzip_with_limits(b, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES)
 }
 
 fn unescape(s: &str) -> String {
@@ -147,8 +198,17 @@ fn text_of(body: &str) -> String {
     elements(body, "t").iter().map(|(_, t)| unescape(t)).collect()
 }
 
-fn col_index(r: &str) -> usize {
-    r.chars().take_while(|c| c.is_ascii_alphabetic()).fold(0, |a, c| a * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1)) - 1
+fn col_index(r: &str) -> Option<usize> {
+    let mut acc = 0usize;
+    let mut any = false;
+    for c in r.chars().take_while(|c| c.is_ascii_alphabetic()) {
+        any = true;
+        acc = acc.checked_mul(26)?.checked_add(c.to_ascii_uppercase() as usize - 'A' as usize + 1)?;
+        if acc > 16_384 {
+            return None;
+        }
+    }
+    any.then(|| acc - 1)
 }
 
 /// (sheet names, rows of the chosen sheet).
@@ -174,7 +234,7 @@ pub fn parse_xlsx(bytes: &[u8], sheet: Option<&str>) -> Result<(Vec<String>, Vec
     for (_, row) in elements(&xml, "row") {
         let mut cells: Vec<String> = Vec::new();
         for (a, body) in elements(row, "c") {
-            let idx = attr(a, "r").map(col_index).unwrap_or(cells.len());
+            let idx = attr(a, "r").and_then(col_index).unwrap_or(cells.len());
             let v = elements(body, "v").first().map(|(_, v)| unescape(v)).unwrap_or_default();
             let val = match attr(a, "t") {
                 Some("s") => v.parse::<usize>().ok().and_then(|i| shared.get(i).cloned()).unwrap_or_default(),
@@ -312,5 +372,108 @@ mod tests {
         let (names, rows) = parse_xlsx(&zip, None).unwrap();
         assert_eq!(names, vec!["العقارات"]);
         assert_eq!(rows, vec![vec!["النوع", "price"], vec!["منزل", "", "12"]]);
+    }
+
+    fn build_zip(entries: &[(&str, u16, &[u8])]) -> Vec<u8> {
+        let mut zip = Vec::new();
+        let mut central = Vec::new();
+        for (name, method, payload) in entries {
+            let off = zip.len() as u32;
+            let n = name.as_bytes();
+            let mut h = vec![0x50, 0x4b, 3, 4, 20, 0, 0, 0];
+            h.extend((*method).to_le_bytes());
+            h.extend([0u8; 8]);
+            h.extend((payload.len() as u32).to_le_bytes());
+            h.extend((payload.len() as u32).to_le_bytes());
+            h.extend((n.len() as u16).to_le_bytes());
+            h.extend(0u16.to_le_bytes());
+            zip.extend(&h);
+            zip.extend(n);
+            zip.extend(*payload);
+            let mut c = vec![0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0];
+            c.extend((*method).to_le_bytes());
+            c.extend([0u8; 8]);
+            c.extend((payload.len() as u32).to_le_bytes());
+            c.extend((payload.len() as u32).to_le_bytes());
+            c.extend((n.len() as u16).to_le_bytes());
+            c.extend([0u8; 12]);
+            c.extend(off.to_le_bytes());
+            c.extend(n);
+            central.extend(c);
+        }
+        let cd_off = zip.len() as u32;
+        zip.extend(&central);
+        let mut e = vec![0x50, 0x4b, 5, 6, 0, 0, 0, 0];
+        e.extend((entries.len() as u16).to_le_bytes());
+        e.extend((entries.len() as u16).to_le_bytes());
+        e.extend((central.len() as u32).to_le_bytes());
+        e.extend(cd_off.to_le_bytes());
+        e.extend(0u16.to_le_bytes());
+        zip.extend(e);
+        zip
+    }
+
+    #[test]
+    fn rejects_malformed_and_truncated_zip_headers_without_panicking() {
+        assert!(unzip(b"").is_err());
+        assert!(unzip(b"PK\x05\x06").is_err());
+
+        let valid = build_zip(&[("a.txt", 0, b"hello")]);
+        // Truncate right before end (corrupting central dir/EOCD)
+        for cut in 1..valid.len() {
+            assert!(unzip(&valid[..cut]).is_err(), "expected error at truncation {cut}");
+        }
+
+        // Corrupt central directory filename length (nlen exceeds slice)
+        let mut bad_nlen = valid.clone();
+        let cd_pos = valid.windows(4).position(|w| w == [0x50, 0x4b, 1, 2]).unwrap();
+        bad_nlen[cd_pos + 28] = 255;
+        bad_nlen[cd_pos + 29] = 255;
+        assert!(unzip(&bad_nlen).is_err());
+
+        // Out-of-bounds local header offset
+        let mut bad_local = valid.clone();
+        bad_local[cd_pos + 42..cd_pos + 46].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(unzip(&bad_local).is_err());
+
+        // Bad local header signature
+        let mut bad_sig = valid.clone();
+        bad_sig[0] = 0;
+        assert!(unzip(&bad_sig).is_err());
+
+        // Local header truncated inside filename length
+        let mut bad_lnlen = valid.clone();
+        bad_lnlen[26] = 200;
+        bad_lnlen[27] = 200;
+        assert!(unzip(&bad_lnlen).is_err());
+
+        // csize overflow beyond end of buffer
+        let mut bad_csize = valid;
+        bad_csize[cd_pos + 20..cd_pos + 24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(unzip(&bad_csize).is_err());
+    }
+
+    #[test]
+    fn rejects_zip_bomb_exceeding_entry_or_total_limit() {
+        // Single deflated entry exceeding 64 MiB per-entry cap
+        let huge = vec![b'A'; (64 << 20) + 1024];
+        let compressed = miniz_oxide::deflate::compress_to_vec(&huge, 1);
+        let bomb_single = build_zip(&[("bomb.xml", 8, &compressed)]);
+        assert!(unzip(&bomb_single).is_err());
+
+        // Multiple deflated entries each under 64 MiB, totaling > 128 MiB
+        let chunk = vec![b'B'; 48 << 20];
+        let chunk_deflated = miniz_oxide::deflate::compress_to_vec(&chunk, 1);
+        let bomb_total = build_zip(&[
+            ("part1.xml", 8, &chunk_deflated),
+            ("part2.xml", 8, &chunk_deflated),
+            ("part3.xml", 8, &chunk_deflated),
+        ]);
+        assert!(unzip(&bomb_total).is_err());
+
+        // Stored entry exceeding limit via unzip_with_limits
+        let stored_zip = build_zip(&[("big.txt", 0, &[0u8; 2048])]);
+        assert!(unzip_with_limits(&stored_zip, 1024, 4096).is_err());
+        assert!(unzip_with_limits(&stored_zip, 2048, 2048).is_ok());
     }
 }

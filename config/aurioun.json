@@ -1,10 +1,40 @@
 {
-  "runtimes": {
-    "python": ".venv-experts/Scripts/python.exe",
-    "node": "node",
-    "psql": "E:/New folder (3)/TRF Project/pgsql/bin/psql.exe"
+  "events": {
+    "rules": [
+      {
+        "do": {
+          "capability": "telegram.notify_approval",
+          "input": {
+            "event": "$event"
+          }
+        },
+        "on": {
+          "type": "approval.requested"
+        }
+      }
+    ]
+  },
+  "language_model": {
+    "model": "granite-3.1-1b-a400m"
   },
   "permissions": {
+    "approval": "required",
+    "approvers": [
+      "telegram-pc"
+    ],
+    "db": {
+      "allow_writes": false,
+      "connections": {},
+      "enabled": false
+    },
+    "desktop": {
+      "apps": [],
+      "enabled": true
+    },
+    "exec": {
+      "enabled": true,
+      "commands": []
+    },
     "fs_read": [
       "data/files"
     ],
@@ -14,38 +44,11 @@
     "net": {
       "enabled": true,
       "hosts": []
-    },
-    "db": {
-      "enabled": false,
-      "connections": {},
-      "allow_writes": false
-    },
-    "exec": {
-      "enabled": false,
-      "commands": []
-    },
-    "desktop": {
-      "enabled": true,
-      "apps": []
-    },
-    "approvers": [
-      "telegram-pc"
-    ],
-    "approval": "required"
+    }
   },
-  "events": {
-    "rules": [
-      {
-        "on": {
-          "type": "approval.requested"
-        },
-        "do": {
-          "capability": "telegram.notify_approval",
-          "input": {
-            "event": "$event"
-          }
-        }
-      }
-    ]
+  "runtimes": {
+    "node": "node",
+    "psql": "E:/New folder (3)/TRF Project/pgsql/bin/psql.exe",
+    "python": ".venv-experts/Scripts/python.exe"
   }
 }

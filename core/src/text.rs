@@ -65,10 +65,10 @@ pub fn contains_phrase(hay: &str, needle: &str) -> bool {
 
 const FRENCH: &[&str] = &[
     "le", "la", "les", "de", "des", "du", "un", "une", "et", "est", "pour", "avec", "dans", "sur", "à",
-    "vendre", "louer", "combien", "quel", "quelle", "je", "vous",
+    "ce", "cette", "combien", "quel", "quelle", "je", "vous",
 ];
 const ENGLISH: &[&str] = &[
-    "the", "a", "an", "and", "is", "for", "with", "in", "on", "of", "to", "what", "how", "sale", "rent",
+    "the", "a", "an", "and", "is", "for", "with", "in", "on", "of", "to", "what", "how", "this", "that",
     "remember", "can", "you", "i",
 ];
 

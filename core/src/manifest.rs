@@ -50,6 +50,18 @@ pub struct Manifest {
     /// ("السعر" -> "price_in_million"), for requests such as "price * 1.1".
     #[serde(default)]
     pub field_words: BTreeMap<String, String>,
+    /// Phrases referring to an earlier result or follow-up item from this component.
+    #[serde(default)]
+    pub follow_phrases: Vec<String>,
+    /// Head word -> following words that form compound phrases rather than split verbs.
+    #[serde(default)]
+    pub non_starter_compounds: BTreeMap<String, Vec<String>>,
+    /// Optional JSON pointer extracting the primary fields map when chaining steps.
+    #[serde(default)]
+    pub fields_pointer: String,
+    /// Placeholder text values denoting an unspecified field when forwarding step facts.
+    #[serde(default)]
+    pub empty_markers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +102,20 @@ pub struct Capability {
     pub output_schema: Value,
     #[serde(default)]
     pub routing: Option<Routing>,
+    /// Measured per-field accuracy of this capability's answers. When two Experts disagree
+    /// on a field and both declare its accuracy, the Core takes the value of the clearly more
+    /// accurate one (see orchestrator::RESOLVE_MARGIN) and reports the field as "resolved".
+    #[serde(default)]
+    pub accuracy: Option<Accuracy>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accuracy {
+    /// Where the numbers come from (data set, size, date); shown in reports.
+    pub measured_on: String,
+    /// Field name -> share of correct answers (0..1) on that data.
+    pub fields: BTreeMap<String, f64>,
 }
 
 /// How the Core may route free text to a capability. Lives in the manifest so the Core
@@ -126,6 +152,18 @@ pub struct Routing {
     pub input_template: Value,
     /// JSON pointer to the single-text answer inside the output, e.g. "/predictions/0".
     pub output_path: String,
+    /// When true, `intents` declared on this capability represent statements, never questions.
+    #[serde(default)]
+    pub statement_only: bool,
+    /// Exact unit tokens following numbers that signal strong domain evidence.
+    #[serde(default)]
+    pub quantity_units: Vec<String>,
+    /// Unit prefixes following numbers that signal strong domain evidence.
+    #[serde(default)]
+    pub quantity_prefixes: Vec<String>,
+    /// Regex patterns identifying structured multi-line/contact records for this capability.
+    #[serde(default)]
+    pub record_patterns: Vec<String>,
 }
 
 fn one_usize() -> usize {
@@ -250,6 +288,11 @@ pub fn structural_problems(m: &Manifest) -> Vec<String> {
             for pat in &r.patterns {
                 if let Err(e) = regex::Regex::new(pat) {
                     p.push(format!("capability '{}': bad routing pattern: {e}", c.name));
+                }
+            }
+            for pat in &r.record_patterns {
+                if let Err(e) = regex::Regex::new(pat) {
+                    p.push(format!("capability '{}': bad record_patterns regex: {e}", c.name));
                 }
             }
             if !r.output_path.is_empty() && !r.output_path.starts_with('/') {

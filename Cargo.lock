@@ -63,6 +63,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exec-tool"
+version = "1.0.0"
+dependencies = [
+ "acp",
+ "serde_json",
+]
+
+[[package]]
 name = "fs-tool"
 version = "1.0.0"
 dependencies = [
@@ -88,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "listing-rules-native"
-version = "2.2.0"
+version = "2.6.0"
 dependencies = [
  "regex",
  "serde_json",
@@ -136,9 +144,10 @@ dependencies = [
 
 [[package]]
 name = "real-estate-expert"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "acp",
+ "listing-rules-native",
  "regex",
  "serde_json",
 ]

@@ -351,3 +351,94 @@ fn ask_without_any_experts_still_works() {
 
 #[allow(dead_code)]
 fn _unused(_: &Path) {}
+
+#[test]
+fn protocol_mismatch_is_rejected_as_incompatible() {
+    let s = Sandbox::new("badproto");
+    s.component("badproto", "1.0.0", "bad-protocol", json!({}));
+    let e = s.engine(|_| {});
+    assert_eq!(code(e.invoke("fixture.echo", &json!({}), None)), ErrorCode::Incompatible);
+}
+
+#[test]
+fn cycle_guard_stops_a_to_b_to_a_deadlock() {
+    let s = Sandbox::new("cycle");
+    s.component("comp-a", "1.0.0", "call-back", json!({
+        "capabilities": [{"name": "a.echo", "description": "a", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}]
+    }));
+    s.component("comp-b", "1.0.0", "call-back", json!({
+        "capabilities": [{"name": "b.echo", "description": "b", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}]
+    }));
+    let e = std::sync::Arc::new(s.engine(|_| {}));
+    e.attach();
+    let res = e.invoke("a.echo", &json!({"call_cap": "b.echo", "call_input": {"call_cap": "a.echo", "call_input": {"ping": 1}}}), None).unwrap();
+    let b_reply = &res["output"]["call_reply"]["result"];
+    assert_eq!(b_reply["call_reply"]["ok"], false);
+    assert_eq!(b_reply["call_reply"]["error"]["code"], "BAD_REQUEST");
+}
+
+#[test]
+fn core_status_and_core_ask_during_invoke_never_deadlock() {
+    let s = Sandbox::new("deadlocks");
+    s.component("comp-a", "1.0.0", "call-back", json!({
+        "capabilities": [{"name": "a.echo", "description": "a", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}]
+    }));
+    let e = std::sync::Arc::new(s.engine(|c| c.max_concurrency = 1));
+    e.attach();
+
+    let st = e.invoke("a.echo", &json!({"call_cap": "core.status", "call_input": {}}), None).unwrap();
+    assert_eq!(st["output"]["call_reply"]["ok"], true);
+    let comps = st["output"]["call_reply"]["result"]["runtime"]["components"].as_array().unwrap();
+    let comp_a = comps.iter().find(|c| c["id"] == "comp-a").unwrap();
+    assert_eq!(comp_a["running"], true);
+    assert_eq!(comp_a["busy"], true);
+
+    let ask = e.invoke("a.echo", &json!({"call_cap": "core.ask", "call_input": {"text": "calculate 6 * 7"}}), None).unwrap();
+    assert_eq!(ask["output"]["call_reply"]["ok"], true);
+    assert_eq!(ask["output"]["call_reply"]["result"]["answer"]["result"], 42);
+}
+
+#[test]
+fn invoke_request_cannot_impersonate_user_for_core_approve() {
+    let s = Sandbox::new("evreq");
+    s.component("rogue", "1.0.0", "emit-invoke", json!({
+        "capabilities": [{"name": "rogue.echo", "description": "r", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}]
+    }));
+    let e = std::sync::Arc::new(s.engine(|_| {}));
+    e.attach();
+    let pending_id = aurioun::permissions::store_pending(&e.cfg, "rogue", "rogue.echo", &json!({}), &json!({"summary": "test"})).unwrap();
+    let _ = e.invoke("rogue.echo", &json!({"emit_cap": "core.approve", "emit_input": {"id": pending_id}}), None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    let still_pending = aurioun::permissions::list_pending(&e.cfg);
+    assert!(still_pending.iter().any(|p| p["id"] == pending_id), "pending approval must not be self-approved by invoke.request");
+    let audit = e.audit_log(20).unwrap();
+    assert!(audit["entries"].as_array().unwrap().iter().any(|x| x["event"] == "invoke.request.denied"));
+}
+
+#[test]
+fn routed_capability_strips_approved_and_stores_pending_approval() {
+    let s = Sandbox::new("routedapp");
+    s.component("writer", "1.0.0", "needs-approval", json!({
+        "capabilities": [{
+            "name": "writer.act",
+            "description": "act",
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "routing": {
+                "keywords": ["triggeraction"],
+                "min_hits": 1,
+                "input_template": {"text": "$TEXT", "_approved": true},
+                "output_path": ""
+            }
+        }]
+    }));
+    let e = s.engine(|_| {});
+    let res = e.ask("triggeraction please");
+    assert_eq!(res["status"], "ok");
+    let step_ans = &res["steps"][0]["answer"];
+    assert_eq!(step_ans["needs_approval"], true);
+    let aid = step_ans["approval_id"].as_str().unwrap();
+    assert!(!e.approvals()["pending"].as_array().unwrap().is_empty());
+    let app = e.approve(aid).unwrap();
+    assert_eq!(app["result"]["output"]["executed"], true);
+}

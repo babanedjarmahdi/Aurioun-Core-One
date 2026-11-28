@@ -1,0 +1,283 @@
+{
+  "id": "exec",
+  "version": "1.0.0",
+  "kind": "expert",
+  "description": "System shell and command execution expert for Windows, Linux and macOS. Runs arbitrary commands, scripts, CLI utilities, system inspection, and process management through native OS shells (PowerShell, Cmd, Bash, Sh).",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/exec",
+    "args": []
+  },
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [
+      "sse2"
+    ],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 3,
+    "loaded_mb": 10,
+    "measured": false
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 4,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows",
+      "linux",
+      "macos"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 3000,
+    "invoke_timeout_ms": 60000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  },
+  "permissions": [
+    "exec"
+  ],
+  "persistent": false,
+  "capabilities": [
+    {
+      "name": "shell.run",
+      "description": "Execute any shell command, script or CLI utility on the host OS; returns stdout, stderr, exit code and timing.",
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "cmd": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "shell": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(run|exec|execute|cmd|shell|powershell|bash|terminal)\\s+(.+)",
+          "(?i)^(نفذ|شغل|طبق|اوامر|امر)\\s+(.+)",
+          "(?i)^(exécute|execute|lance)\\s+(.+)",
+          "(?i)^(ping|ipconfig|ifconfig|netstat|traceroute|tracert|nslookup|whoami|hostname)\\b.*",
+          "(?i)^(dir|ls|pwd|echo|cat|type|mkdir|rmdir|rm|del|git|curl|wget|tar|zip|python|node|cargo|npm|pnpm|pip|docker|kubectl)\\b.*",
+          "(?i)^(tasklist|ps|top|htop|systeminfo|uptime|df|free|diskspace|wmic)\\b.*",
+          "(?i)^(kill|taskkill|pkill)\\b.*"
+        ],
+        "keywords": [
+          "run",
+          "cmd",
+          "powershell",
+          "shell",
+          "exec",
+          "terminal",
+          "ping",
+          "ipconfig",
+          "dir",
+          "echo",
+          "نفذ",
+          "اوامر",
+          "امر"
+        ],
+        "min_hits": 1,
+        "input_template": {
+          "command": "$TEXT"
+        },
+        "output_path": "",
+        "examples": [
+          "ping google.com",
+          "ipconfig",
+          "dir",
+          "echo hello world",
+          "run whoami",
+          "git status",
+          "powershell Get-Process",
+          "نفذ ipconfig",
+          "شغل dir",
+          "exécute hostname"
+        ]
+      }
+    },
+    {
+      "name": "shell.script",
+      "description": "Run a PowerShell script the Core wrote for an understood request (create a file or folder, ...). Always waits for the owner's approval, which shows the purpose and the whole script.",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "script",
+          "purpose"
+        ],
+        "properties": {
+          "script": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "system.info",
+      "description": "Detailed host system information: OS, architecture, hostname, user, working directories.",
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(system\\s+info|os\\s+info|machine\\s+info|computer\\s+info)",
+          "(?i)^(معلومات\\s+النظام|معلومات\\s+الجهاز|مواصفات\\s+الجهاز)",
+          "(?i)^(infos?\\s+syst[eè]me|informations?\\s+syst[eè]me)"
+        ],
+        "keywords": [
+          "system info",
+          "os info",
+          "معلومات النظام",
+          "مواصفات الجهاز"
+        ],
+        "min_hits": 1,
+        "input_template": {},
+        "output_path": "",
+        "examples": [
+          "system info",
+          "معلومات النظام",
+          "infos système"
+        ]
+      }
+    },
+    {
+      "name": "system.processes",
+      "description": "List running processes with PID, Name, Session, and Memory usage.",
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
+      "input_schema": {
+        "type": "object"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(list\\s+processes|running\\s+processes|process\\s+list|show\\s+processes)",
+          "(?i)^(العمليات\\s+الجارية|قائمة\\s+العمليات|البرامج\\s+الشغالة)",
+          "(?i)^(liste\\s+des\\s+processus|processus\\s+en\\s+cours)"
+        ],
+        "keywords": [
+          "list processes",
+          "running processes",
+          "العمليات الجارية",
+          "قائمة العمليات"
+        ],
+        "min_hits": 1,
+        "input_template": {},
+        "output_path": "",
+        "examples": [
+          "list processes",
+          "running processes",
+          "العمليات الجارية",
+          "liste des processus"
+        ]
+      }
+    },
+    {
+      "name": "system.kill",
+      "description": "Terminate a running process by PID or process name.",
+      "languages": [
+        "en",
+        "fr",
+        "ar"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pid": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "exclusive": true,
+        "patterns": [
+          "(?i)^(kill\\s+process|terminate\\s+process|kill\\s+pid|stop\\s+process)\\s+(.+)",
+          "(?i)^(اوقف\\s+العملية|انهاء\\s+المهمة|اغلق\\s+البرنامج)\\s+(.+)"
+        ],
+        "keywords": [
+          "kill process",
+          "terminate process",
+          "انهاء المهمة"
+        ],
+        "min_hits": 1,
+        "input_template": {
+          "name": "$TEXT"
+        },
+        "output_path": "",
+        "examples": [
+          "kill process notepad.exe",
+          "انهاء المهمة calc.exe"
+        ]
+      }
+    }
+  ]
+}

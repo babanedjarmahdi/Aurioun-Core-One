@@ -1,0 +1,237 @@
+{
+ "label": "routing-fix-2026-11-24",
+ "date": "2026-11-24 11:36",
+ "hardware": {
+  "arch": "x86_64",
+  "core_rss_mb": 9.3,
+  "cpu_features": [
+   "sse2",
+   "sse3",
+   "ssse3",
+   "sse4.1",
+   "sse4.2",
+   "popcnt",
+   "avx",
+   "f16c",
+   "fma",
+   "avx2"
+  ],
+  "logical_cpus": 12,
+  "os": "windows",
+  "ram_available_mb": 3529.0,
+  "ram_total_mb": 16237.0
+ },
+ "components": {
+  "commerce": "1.0.0",
+  "db": "1.0.0",
+  "desktop": "1.0.0",
+  "exec": "1.0.0",
+  "fs": "1.0.0",
+  "listing-classifier": "2.1.1",
+  "listing-rules": "2.3.0",
+  "llm-local": "1.0.0",
+  "real-estate": "1.1.0",
+  "reason": "1.0.0",
+  "telegram-pc": "1.0.0",
+  "text-encoder": "1.1.0",
+  "tools": "1.0.0",
+  "units": "1.0.0",
+  "web": "1.0.0"
+ },
+ "suites": {
+  "intents": {
+   "intent_test_handwritten.jsonl": {
+    "n": 56,
+    "accuracy": 0.893,
+    "by_lang": {
+     "ar": "15/20",
+     "en": "18/18",
+     "fr": "17/18"
+    },
+    "errors": [
+     {
+      "text": "واحد صاحبي يحوس على دار صغيرة في الغابة ما تفوتش 800 مليون",
+      "expected": "property.search",
+      "got": "listing.analyze",
+      "source": "keywords"
+     },
+     {
+      "text": "زبونة تريد فيلا بمسبح في حيدرة ميزانيتها مفتوحة",
+      "expected": "property.search",
+      "got": "memory.remember",
+      "source": "model"
+     },
+     {
+      "text": "احسب لي ثمن 120 متر إذا كان المتر بـ 25000",
+      "expected": "calculate",
+      "got": "listing.analyze",
+      "source": "model"
+     },
+     {
+      "text": "شنو الحوايج اللي تعرف تديرها؟",
+      "expected": "help",
+      "got": "property.search",
+      "source": "model"
+     },
+     {
+      "text": "Tu sers à quoi exactement ?",
+      "expected": "help",
+      "got": "greeting",
+      "source": "model"
+     },
+     {
+      "text": "اقترح علي وصفة حلويات للعيد",
+      "expected": "out_of_scope",
+      "got": "instruct",
+      "source": "rules"
+     }
+    ]
+   },
+   "intent_test2_frozen.jsonl": {
+    "n": 40,
+    "accuracy": 0.95,
+    "by_lang": {
+     "ar": "19/20",
+     "en": "9/10",
+     "fr": "10/10"
+    },
+    "errors": [
+     {
+      "text": "شكون الممثل اللي لعب في هذا الفيلم؟",
+      "expected": "out_of_scope",
+      "got": "memory.recall",
+      "source": "model"
+     },
+     {
+      "text": "Explain quantum physics in simple words",
+      "expected": "out_of_scope",
+      "got": "instruct",
+      "source": "rules"
+     }
+    ]
+   },
+   "intent_test3_questions.jsonl": {
+    "n": 33,
+    "accuracy": 0.848,
+    "by_lang": {
+     "ar": "9/11",
+     "en": "10/11",
+     "fr": "9/11"
+    },
+    "errors": [
+     {
+      "text": "Quel est le budget de la famille Haddad déjà ?",
+      "expected": "memory.recall",
+      "got": "property.search",
+      "source": "model"
+     },
+     {
+      "text": "Which client wanted a garden?",
+      "expected": "memory.recall",
+      "got": "out_of_scope",
+      "source": "none"
+     },
+     {
+      "text": "واش البايع تاع تيبازة مستعجل؟",
+      "expected": "memory.recall",
+      "got": "out_of_scope",
+      "source": "none"
+     },
+     {
+      "text": "واش كاين شي فيلا للكراء في سطيف؟",
+      "expected": "property.search",
+      "got": "memory.recall",
+      "source": "model"
+     },
+     {
+      "text": "Quel est le meilleur restaurant d'Alger ?",
+      "expected": "out_of_scope",
+      "got": "property.search",
+      "source": "model"
+     }
+    ]
+   },
+   "seconds": 3.1
+  },
+  "routing": {
+   "n": 22,
+   "accuracy": 0.727,
+   "errors": [
+    {
+     "text": "شحال يجيو 4 هكتارات بالمتر المربع",
+     "expected": "units.convert",
+     "got": [
+      "listing.classify",
+      "listing.extract"
+     ]
+    },
+    {
+     "text": "بغيت نعرف 6 مليار قداش بالدينار",
+     "expected": "units.convert",
+     "got": [
+      "listing.classify",
+      "listing.extract"
+     ]
+    },
+    {
+     "text": "كم دينار تساوي 450 مليون سنتيم",
+     "expected": "units.convert",
+     "got": [
+      "listing.classify",
+      "listing.extract"
+     ]
+    },
+    {
+     "text": "8 كيلومتر كم متر",
+     "expected": "units.convert",
+     "got": [
+      "listing.classify",
+      "listing.extract"
+     ]
+    },
+    {
+     "text": "Convertis 15 km en mètres stp",
+     "expected": "units.convert",
+     "got": [
+      "listing.classify",
+      "listing.extract"
+     ]
+    },
+    {
+     "text": "Please convert 3.5 hectares into square meters",
+     "expected": "units.convert",
+     "got": [
+      "listing.classify",
+      "listing.extract"
+     ]
+    }
+   ],
+   "seconds": 0.2
+  },
+  "quantities": {
+   "n": 40,
+   "rules_accuracy": 1.0,
+   "by_lang": {
+    "ar": "7/7",
+    "ar-dz": "21/21",
+    "en": "4/4",
+    "fr": "6/6",
+    "mixed": "2/2"
+   },
+   "model_accuracy": 1.0,
+   "model_n": 40,
+   "errors": [],
+   "model_errors": [],
+   "seconds": 12.3
+  },
+  "orders": {
+   "lists": 8,
+   "lists_exact": 8,
+   "orders": 25,
+   "orders_correct": 25,
+   "order_accuracy": 1.0,
+   "details": [],
+   "seconds": 3.4
+  }
+ }
+}

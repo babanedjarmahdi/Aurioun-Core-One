@@ -11,7 +11,10 @@
 //! Parity is checked against the JavaScript engine on the hand-written edge cases in
 //! `tests/edge_reference.jsonl` and, locally, on every listing text available.
 
+pub mod details;
+pub mod lexicon;
 pub mod places;
+pub mod price;
 
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
@@ -276,6 +279,8 @@ pub struct Rules {
     gazetteer: Gazetteer,
     /// 2.1.0 place table; without it, locations follow the 1.x JavaScript rules exactly.
     places: Option<places::Places>,
+    /// 2.3.0 agency vocabulary (types as written, price words, per-m² shorthand).
+    lexicon: Option<lexicon::Lexicon>,
 }
 
 /// One extraction, with the fields the ACP server returns.
@@ -295,6 +300,15 @@ pub struct Extraction {
     pub wilaya: Option<String>,
     pub location_level: Option<&'static str>,
     pub place_fields: bool,
+    /// With a lexicon (2.3.0): which price word the price came from ("final", "asking",
+    /// "offered") and the other stated prices.
+    pub price_kind: Option<&'static str>,
+    pub price_notes: Vec<(&'static str, f64, &'static str)>,
+    /// The price checked against the area (false: implausible, kept but not trusted).
+    pub price_plausible: Option<bool>,
+    /// 2.4.0 (with a lexicon): rooms, floors, basement, built area, currency, ambiguous fields.
+    pub details: Option<details::Details>,
+    pub lexicon_fields: bool,
 }
 
 /// JSON number as JavaScript's `JSON.stringify` writes it (integers without a fraction).
@@ -317,6 +331,27 @@ impl Extraction {
         if self.place_fields {
             v["wilaya"] = json!(self.wilaya);
             v["location_level"] = json!(self.location_level);
+        }
+        if self.lexicon_fields {
+            v["price_kind"] = json!(self.price_kind);
+            v["price_plausible"] = json!(self.price_plausible);
+            if let Some(d) = &self.details {
+                v["rooms"] = json!(d.rooms);
+                v["floors"] = json!(d.floors);
+                v["basement"] = json!(d.basement);
+                v["built_area_m2"] = num(d.built_area_m2);
+                v["currency"] = json!(d.currency);
+                v["ambiguous"] = json!(d.ambiguous);
+                v["area_source"] = json!(d.area_source);
+                v["deal"] = match &d.deal {
+                    Some(x) => json!({"intent": x.text.intent, "wants_text": x.text.wants_text, "wants_type": x.wants_type,
+                                      "wants_area_m2": num(x.wants_area_m2), "wants_place": x.wants_place, "wants_vehicle": x.text.wants_vehicle,
+                                      "top_up_million": num(x.text.top_up_million), "top_up_mentioned": x.text.top_up_mentioned,
+                                      "top_up_none": x.text.top_up_none}),
+                    None => Value::Null,
+                };
+            }
+            v["price_notes"] = json!(self.price_notes.iter().map(|(k, x, f)| json!({"kind": k, "value": num(Some(*x)), "field": f})).collect::<Vec<_>>());
         }
         v
     }
@@ -389,7 +424,14 @@ impl Rules {
             weak: PROPERTY_LFS.iter().map(|&(w, l, p)| (w, l, b(p))).collect(),
             gazetteer: Gazetteer::load(),
             places: None,
+            lexicon: None,
         }
+    }
+
+    /// The 2.3.0 engine: the agency vocabulary from `model/property-types.json` and `model/prices.json`.
+    pub fn with_lexicon(mut self, types_json: &str, prices_json: &str) -> Result<Rules, String> {
+        self.lexicon = Some(lexicon::Lexicon::from_json(types_json, prices_json)?);
+        Ok(self)
     }
 
     /// The 2.1.0 engine: same rules, locations from a place table (`assets/places.json`, installed as `model/places.json`).
@@ -515,66 +557,231 @@ impl Rules {
 
     /// `MlmRuntime.extract({ name: '', description: text })`, the fields the server returns.
     pub fn extract(&self, description: &str) -> Extraction {
-        let raw = js_trim(description); // `${name}\n${description}`.trim() with an empty name
-        let sanitized_owned = self.injection.replace_all(raw, " ");
-        let sanitized = js_trim(&sanitized_owned);
-        let west = to_west(sanitized);
-        let norm = normalize_arabic_letters(sanitized);
+        self.extract_titled(description, None)
+    }
 
-        // 1. property type
-        let mut property_type = self.property.iter().find(|(re, _)| re.is_match(&norm)).map(|(_, t)| *t);
-        if property_type.is_none() {
-            property_type = if self.garage.is_match(&norm) && !self.garage_veto.is_match(&norm) {
+    fn detect_property_type(&self, s: &str) -> Option<&'static str> {
+        let norm = normalize_arabic_letters(s);
+        let mut pt = self.property.iter().find(|(re, _)| re.is_match(&norm)).map(|(_, t)| *t);
+        if pt.is_none() {
+            pt = if self.garage.is_match(&norm) && !self.garage_veto.is_match(&norm) {
                 Some("كراج")
             } else {
                 self.after_garage.iter().find(|(re, _)| re.is_match(&norm)).map(|(_, t)| *t)
             };
         }
+        pt
+    }
 
-        // 2. status
-        let status = if self.rent.is_match(raw) {
+    fn detect_status(&self, s: &str) -> &'static str {
+        if self.rent.is_match(s) {
             "للإيجار"
-        } else if self.sold.is_match(raw) {
+        } else if self.sold.is_match(s) {
             "مباع"
-        } else if self.exchange.is_match(raw) {
+        } else if self.exchange.is_match(s) {
             "مبادلة"
         } else {
             "متوفر"
-        };
+        }
+    }
 
-        // 3. location
-        let (location, wilaya, location_level) = match &self.places {
-            Some(p) => match p.find(raw) {
+    fn detect_location(&self, s: &str) -> (Option<String>, Option<String>, Option<&'static str>) {
+        let norm = normalize_arabic_letters(s);
+        match &self.places {
+            Some(p) => match p.find(s) {
                 Some(f) => (Some(f.location), f.wilaya, Some(f.level.name())),
                 None => (None, None, None),
             },
-            None => (self.legacy_location(raw, &norm), None, None),
-        };
+            None => (self.legacy_location(s, &norm), None, None),
+        }
+    }
+
+    fn detect_deed(&self, s: &str) -> &'static str {
+        let norm = normalize_arabic_letters(s);
+        self.deeds.iter().find(|(n, r, _)| n.is_match(&norm) || r.is_match(s)).map_or("non_specifie", |d| d.2)
+    }
+
+    /// 2.5.0: the listing with its title (a placemark name such as "180م"). The description
+    /// always comes first; the title fills fields (area, type, location, status, deed,
+    /// rooms/floors/basement, phone) when the description has none.
+    pub fn extract_titled(&self, description: &str, title: Option<&str>) -> Extraction {
+        let raw = js_trim(description); // `${name}\n${description}`.trim() with an empty name
+        let sanitized_owned = self.injection.replace_all(raw, " ");
+        let sanitized = js_trim(&sanitized_owned);
+        let west = to_west(sanitized);
+        let title_clean = title.map(|t| self.injection.replace_all(js_trim(t), " ").into_owned());
+        let title_san = title_clean.as_deref().map(js_trim).filter(|s| !s.is_empty());
+
+        // 1. property type
+        let mut property_type = self.detect_property_type(sanitized).or_else(|| title_san.and_then(|t| self.detect_property_type(t)));
+
+        // 2. status
+        let mut status = self.detect_status(raw);
+        let desc_has_sale = raw.contains("بيع")
+            || raw.contains("للبيع")
+            || raw.to_ascii_lowercase().contains("vendre")
+            || raw.to_ascii_lowercase().contains("for sale");
+        if status == "متوفر" && !desc_has_sale {
+            if let Some(t) = title_san {
+                status = self.detect_status(t);
+            }
+        }
+
+        // 3. location
+        let (mut location, mut wilaya, mut location_level) = self.detect_location(raw);
+        if location.is_none() {
+            if let Some(t) = title_san {
+                let fallback = self.detect_location(t);
+                if fallback.0.is_some() {
+                    location = fallback.0;
+                    wilaya = fallback.1;
+                    location_level = fallback.2;
+                }
+            }
+        }
 
         // 4. area (an empty name, then the description as given)
-        let area_m2 = self.parse_area(description);
+        let mut area_m2 = self.parse_area(description);
+        let mut area_source = area_m2.map(|_| "text");
+        let mut title_ambiguous = false;
+        if let (Some(lx), Some(a), Some(t)) = (&self.lexicon, area_m2, title) {
+            // 2.5.0: when the title gives another area and the description's number reads as a
+            // part of the property (a deed's share, a frontage, a building on land, a price),
+            // the title's area is the property's. Without a title nothing changes.
+            if let (Some(ta), _) = details::title_area(t) {
+                let land = lx.property_type(sanitized).and_then(|t| lx.group(t)).is_some_and(|g| g == "land");
+                if (ta - a).abs() > 1e-9 && details::is_part_area(description, a, land) {
+                    area_m2 = None;
+                    area_source = None;
+                }
+            }
+        }
+        if let (true, None, Some(t)) = (self.lexicon.is_some(), area_m2, title) {
+            let (a, ambiguous) = details::title_area(t);
+            if a.is_some() {
+                area_m2 = a;
+                area_source = Some("title");
+            }
+            title_ambiguous = ambiguous;
+        }
 
         // 5. price
-        let price_per_meter = self.per_meter.captures(&west).map(|c| parse_f(&c[1]));
+        let mut price_per_meter = self.per_meter.captures(&west).map(|c| parse_f(&c[1]));
         let decimal_text = to_west(&self.decimal_comma.replace_all(sanitized, "$1.$2"));
-        let price_in_million = self.compound_price(&decimal_text).or_else(|| self.million.captures(&decimal_text).map(|c| {
-            let v = parse_f(&c[1].replace(',', "."));
-            if self.milliard.is_match(&c[0]) {
-                v * 1000.0
-            } else {
-                v
+        let total_of = |t: &str| {
+            self.compound_price(t).or_else(|| self.million.captures(t).map(|c| {
+                let v = parse_f(&c[1].replace(',', "."));
+                if self.milliard.is_match(&c[0]) {
+                    v * 1000.0
+                } else {
+                    v
+                }
+            }))
+        };
+        let mut price_in_million = total_of(&decimal_text);
+        let (mut price_kind, mut price_notes, mut price_plausible) = (None, Vec::new(), None);
+        let lx_type = self.lexicon.as_ref().and_then(|lx| {
+            lx.property_type(sanitized).or_else(|| title_san.and_then(|t| lx.property_type(t)))
+        });
+        if let Some(lx) = &self.lexicon {
+            // 2.3.0: one price reader (price.rs, shared with the real-estate Expert) under the
+            // price-word priority; price_per_meter in DA per m².
+            let class = lx_type.or(property_type).and_then(|t| lx.group(t)).map(|g| if g == "land" { "ارض" } else { "منزل" });
+            // line by line: a price word belongs to its own line (the normaliser joins lines)
+            let lines = decimal_text.split('\n').map(normalize_arabic_letters).collect::<Vec<_>>().join("\n");
+            match lx.prices(&lines, class) {
+                Some(p) => {
+                    price_in_million = p.total;
+                    price_per_meter = p.per_meter;
+                    price_kind = p.kind;
+                    price_notes = p.notes;
+                    price_plausible = p.plausible;
+                }
+                None => (price_in_million, price_per_meter, price_plausible) = lx.read_text(&lines, class),
             }
-        }));
+        }
+
+        // 5b. 2.4.0: rooms, floors, built area, currency, ambiguity
+        let mut details = None;
+        if self.lexicon.is_some() {
+            let mut d = details::read(description);
+            if let Some(t) = title_san {
+                if d.rooms.is_none() || d.floors.is_none() || !d.basement {
+                    let td = details::read(t);
+                    if d.rooms.is_none() {
+                        d.rooms = td.rooms;
+                    }
+                    if d.floors.is_none() {
+                        d.floors = td.floors;
+                    }
+                    if !d.basement {
+                        d.basement = td.basement;
+                    }
+                }
+            }
+            // the area read first may be the built part ("المبني 117م"); the land is the other one
+            if area_source == Some("text") {
+                area_m2 = details::land_area(description, area_m2, d.built_area_m2);
+                if area_m2.is_none() {
+                    // the description named only the built part: the title may name the land
+                    if let Some((Some(a), _)) = title.map(details::title_area) {
+                        area_m2 = Some(a);
+                        area_source = Some("title");
+                    }
+                }
+            }
+            d.area_source = area_m2.and(area_source);
+            // 2.6.0: sells to buy, or accepts an exchange, and what the owner wants
+            if let (Some(lx), Some(dt)) = (&self.lexicon, details::deal(description)) {
+                let wants = dt.wants_text.clone().unwrap_or_default();
+                let (wants_type, wants_area_m2, wants_place) = if wants.is_empty() {
+                    (None, None, None)
+                } else {
+                    (lx.property_type(&wants), self.parse_area(&wants), self.places.as_ref().and_then(|p| p.find(&wants)).map(|f| f.location))
+                };
+                d.deal = Some(details::Deal { text: dt, wants_type, wants_area_m2, wants_place });
+            }
+            if title_ambiguous && !d.ambiguous.contains(&"area") {
+                d.ambiguous.push("area");
+            }
+            if d.currency != "DZD" {
+                // a price in euros or dollars is not millions of centimes: nothing guessed
+                price_in_million = None;
+                price_per_meter = None;
+                price_kind = None;
+            }
+            // two different prices under the same price word ("سعر 580 ... سعر 650")
+            let chosen = price_in_million;
+            if chosen.is_some() && price_notes.iter().any(|n| n.2 == "total" && Some(n.0) == price_kind && Some(n.1) != chosen) && !d.ambiguous.contains(&"price") {
+                d.ambiguous.push("price");
+            }
+            details = Some(d);
+        }
 
         // 6. phone
-        let phone = self.parse_phone(raw);
+        let phone = self.parse_phone(raw).or_else(|| title_san.and_then(|t| self.parse_phone(t)));
 
         // 7. deed
-        let deed_type = self.deeds.iter().find(|(n, r, _)| n.is_match(&norm) || r.is_match(raw)).map_or("non_specifie", |d| d.2);
+        let mut deed_type = self.detect_deed(raw);
+        if deed_type == "non_specifie" {
+            if let Some(t) = title_san {
+                deed_type = self.detect_deed(t);
+            }
+        }
 
         // 9. weak supervision (only when no rule fired) and confidence
         if property_type.is_none() {
-            property_type = self.weak_property(js_trim(description));
+            property_type = self.weak_property(js_trim(description))
+                .or_else(|| title_san.and_then(|t| self.weak_property(t)));
+        }
+        if self.lexicon.is_some() {
+            // The word the record uses; otherwise the old reading, without inferred kinds:
+            // farm clues (trees, an agricultural deed) are land, house clues are a house.
+            property_type = lx_type.or(match property_type {
+                Some("مزرعة") => Some("أرض"),
+                Some("فيلا") => Some("منزل"),
+                other => other,
+            });
         }
         // JavaScript: `weakSup.property_type ? 0.88 : 0.60`; every voted label maps to a type
         let agreement = if property_type.is_some() { 0.88 } else { 0.60 };
@@ -590,6 +797,7 @@ impl Rules {
         Extraction {
             property_type, status, deed_type, location, area_m2, price_in_million, price_per_meter, phone, confidence,
             wilaya, location_level, place_fields: self.places.is_some(),
+            price_kind, price_notes, price_plausible, details, lexicon_fields: self.lexicon.is_some(),
         }
     }
 }
@@ -650,5 +858,19 @@ mod compound_prices {
         assert_eq!(price("3 مليار 200 متر"), Some(3000.0), "an area");
         assert_eq!(price("السعر 4 مليار"), Some(4000.0));
         assert_eq!(price("السعر 900 مليون"), Some(900.0), "no milliard: the 2.1 rule");
+    }
+
+    #[test]
+    fn title_fallbacks_when_description_omits_fields() {
+        let rules = Rules::new();
+        let ex = rules.extract_titled("300 م طالب 3 مليار", Some("فيلا في وهران عقد مسجل"));
+        assert_eq!(ex.property_type, Some("فيلا"));
+        assert_eq!(ex.area_m2, Some(300.0));
+        assert_eq!(ex.deed_type, "acte_notarie");
+        assert_eq!(ex.location.as_deref(), Some("وهران"));
+        // Description always wins when it specifies a value
+        let ex2 = rules.extract_titled("شقة F3 للبيع 120م", Some("فيلا 300م للكراء"));
+        assert_eq!(ex2.property_type, Some("شقة"));
+        assert_eq!(ex2.status, "متوفر");
     }
 }

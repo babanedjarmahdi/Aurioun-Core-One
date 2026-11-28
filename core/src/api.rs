@@ -21,6 +21,10 @@
 //! | POST   | /v1/invoke                             | {"capability", "input", "component"?} |
 //! | POST   | /v1/memory                             | {"text": s}                   |
 //! | GET    | /v1/memory?q=...&k=5                   |                               |
+//! | GET    | /v1/eval/sets                          |                               |
+//! | GET    | /v1/eval/results                       |                               |
+//! | POST   | /v1/eval/results                       | {"label": s, "report": {...}} |
+//! | GET    | /v1/audit?limit=200                    |                               |
 //! | POST   | /v1/shutdown                           |                               |
 //!
 //! There is no authentication; the socket is bound to loopback only.
@@ -36,6 +40,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_BODY: usize = 4 * 1024 * 1024;
+const MAX_REQUEST_LINE: usize = 8 * 1024;
+const MAX_HEADERS: usize = 64;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 
 pub struct Request {
@@ -73,20 +80,53 @@ fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn resolve_safe_file(data_dir: &Path, req_path: &str) -> Option<std::path::PathBuf> {
+    let rel = req_path.strip_prefix("/files/")?;
+    if rel.is_empty() || rel.starts_with(['/', '\\']) || rel.contains(':') || rel.contains('\0') {
+        return None;
+    }
+    let rel_path = Path::new(rel);
+    if !rel_path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let base_canon = data_dir.join("files").canonicalize().ok()?;
+    let canon = data_dir.join("files").join(rel_path).canonicalize().ok()?;
+    (canon.starts_with(&base_canon) && canon.is_file()).then_some(canon)
+}
+
+fn read_bounded_line(reader: &mut BufReader<TcpStream>, max_bytes: usize, label: &str) -> Result<String> {
+    let mut buf = Vec::new();
+    let n = (&mut *reader).take((max_bytes + 1) as u64).read_until(b'\n', &mut buf)?;
+    if n > max_bytes || (n == max_bytes && !buf.ends_with(b"\n")) {
+        return Err(CoreError::new(ErrorCode::BadRequest, format!("{label} too large")));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 fn read_request(stream: &mut TcpStream) -> Result<Request> {
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
+    let line = read_bounded_line(&mut reader, MAX_REQUEST_LINE, "request line")?;
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_uppercase();
     let target = parts.next().unwrap_or("/").to_string();
     let mut len = 0usize;
+    let mut header_count = 0usize;
+    let mut header_bytes = 0usize;
     let (mut host, mut origin, mut content_type) = (None, None, None);
     loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h)? == 0 || h == "\r\n" || h == "\n" {
+        let remain = MAX_HEADER_BYTES.saturating_sub(header_bytes);
+        if remain == 0 {
+            return Err(CoreError::new(ErrorCode::BadRequest, "headers too large"));
+        }
+        let h = read_bounded_line(&mut reader, remain, "header")?;
+        if h.is_empty() || h == "\r\n" || h == "\n" {
             break;
         }
+        header_count += 1;
+        if header_count > MAX_HEADERS {
+            return Err(CoreError::new(ErrorCode::BadRequest, "too many headers"));
+        }
+        header_bytes += h.len();
         if let Some((k, v)) = h.split_once(':') {
             let k = k.trim();
             if k.eq_ignore_ascii_case("content-length") {
@@ -228,7 +268,23 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
         }
         ("DELETE", ["v1", "language-models", id]) => engine.models_remove(id),
         ("POST", ["v1", "refresh"]) => engine.refresh().map(|_| engine.components()),
-        ("POST", ["v1", "ask"]) => body_str(req, "text").map(|t| engine.ask(t)),
+        ("POST", ["v1", "ask"]) => {
+            let req_text = req.body.get("request").and_then(Value::as_str)
+                .or_else(|| req.body.get("text").and_then(Value::as_str))
+                .unwrap_or("");
+            let data_text = req.body.get("data").map(|d| match d {
+                Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            }).unwrap_or_default();
+
+            let combined = match (req_text.trim(), data_text.trim()) {
+                ("", "") => return (Err(CoreError::new(ErrorCode::BadRequest, "body needs 'request', 'text', or 'data'")), false),
+                ("", d) => d.to_string(),
+                (r, "") => r.to_string(),
+                (r, d) => format!("{r}\n\n{d}"),
+            };
+            Ok(engine.ask(&combined))
+        }
         ("POST", ["v1", "invoke"]) => body_str(req, "capability").and_then(|c| {
             engine.invoke(c, req.body.get("input").unwrap_or(&Value::Null), req.body.get("component").and_then(Value::as_str))
         }),
@@ -237,6 +293,16 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
             let q = req.query.iter().find(|(k, _)| k == "q").map(|(_, v)| v.as_str()).unwrap_or("");
             let k = req.query.iter().find(|(k, _)| k == "k").and_then(|(_, v)| v.parse().ok()).unwrap_or(5);
             engine.recall(q, k)
+        }
+        ("GET", ["v1", "eval", "sets"]) => engine.eval_sets(),
+        ("GET", ["v1", "eval", "results"]) => engine.eval_results(),
+        ("POST", ["v1", "eval", "results"]) => body_str(req, "label").and_then(|label| {
+            let report = req.body.get("report").unwrap_or(&req.body);
+            engine.save_eval_result(label, report)
+        }),
+        ("GET", ["v1", "audit"]) => {
+            let limit = req.query.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok()).unwrap_or(200);
+            engine.audit_log(limit)
         }
         ("POST", ["v1", "shutdown"]) => return (Ok(json!({"shutting_down": true})), true),
         _ => Err(CoreError::new(ErrorCode::NotFound, format!("no route {m} {}", req.path))),
@@ -271,6 +337,22 @@ pub fn serve(engine: Arc<Engine>, port: u16, ready: impl FnOnce(u16)) -> Result<
                 Ok(req) if let Err(why) = check_caller(&req, bound) => (403, json!({"error": {"code": "FORBIDDEN", "message": why}}), false),
                 Ok(req) if req.method == "GET" && matches!(req.path.as_str(), "/" | "/index.html") => {
                     respond_raw(&mut stream, 200, "text/html; charset=utf-8", WEB_CONSOLE.as_bytes());
+                    active2.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                }
+                Ok(req) if req.method == "GET" && req.path.starts_with("/files/") => {
+                    if let Some(canon) = resolve_safe_file(&engine.cfg.data_dir, &req.path) {
+                        if let Ok(bytes) = std::fs::read(&canon) {
+                            let ctype = if req.path.ends_with(".png") { "image/png" }
+                                else if req.path.ends_with(".jpg") || req.path.ends_with(".jpeg") { "image/jpeg" }
+                                else if req.path.ends_with(".json") { "application/json" }
+                                else { "application/octet-stream" };
+                            respond_raw(&mut stream, 200, ctype, &bytes);
+                            active2.fetch_sub(1, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                    respond(&mut stream, 404, &json!({"error": {"code": "NOT_FOUND", "message": "file not found"}}));
                     active2.fetch_sub(1, Ordering::Relaxed);
                     return;
                 }
@@ -343,5 +425,157 @@ mod tests {
         assert_eq!(pct_decode("a+b%20c"), "a b c");
         assert_eq!(pct_decode("%D9%81"), "ف");
         assert_eq!(pct_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn eval_sets_results_and_audit_routes() {
+        let tmp = std::env::temp_dir().join(format!("aurioun-api-test-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = tmp.join("data");
+        cfg.source = tmp.join("config").join("aurioun.json");
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        std::fs::create_dir_all(tmp.join("eval").join("sets")).unwrap();
+        std::fs::create_dir_all(tmp.join("eval").join("results")).unwrap();
+        std::fs::create_dir_all(tmp.join("training")).unwrap();
+
+        std::fs::write(tmp.join("eval").join("sets").join("dummy.jsonl"), "{\"id\":1}\n{\"id\":2}\n").unwrap();
+        std::fs::write(tmp.join("training").join("dummy_test.jsonl"), "{\"text\":\"hi\"}\n").unwrap();
+        crate::permissions::audit(&cfg, serde_json::json!({"event": "test_event", "val": 42}));
+
+        let engine = crate::engine::Engine::new(cfg).unwrap();
+
+        // 1. GET /v1/eval/sets
+        let (res_sets, _) = handle(&engine, &Request {
+            method: "GET".into(),
+            path: "/v1/eval/sets".into(),
+            query: vec![],
+            body: Value::Null,
+            host: None,
+            origin: None,
+            content_type: None,
+        });
+        assert!(res_sets.is_ok());
+        let sets_val = res_sets.unwrap();
+        let sets_arr = sets_val["sets"].as_array().unwrap();
+        assert!(sets_arr.iter().any(|s| s["name"] == "dummy.jsonl" && s["count"] == 2));
+        assert!(sets_arr.iter().any(|s| s["name"] == "dummy_test.jsonl" && s["count"] == 1));
+
+        // 2. POST /v1/eval/results (valid label)
+        let (res_save, _) = handle(&engine, &Request {
+            method: "POST".into(),
+            path: "/v1/eval/results".into(),
+            query: vec![],
+            body: serde_json::json!({
+                "label": "test-label-1",
+                "report": {"score": 0.99}
+            }),
+            host: None,
+            origin: None,
+            content_type: Some("application/json".into()),
+        });
+        assert!(res_save.is_ok());
+
+        // 3. POST /v1/eval/results (invalid label)
+        let (res_save_bad, _) = handle(&engine, &Request {
+            method: "POST".into(),
+            path: "/v1/eval/results".into(),
+            query: vec![],
+            body: serde_json::json!({
+                "label": "bad/label!",
+                "report": {"score": 0.99}
+            }),
+            host: None,
+            origin: None,
+            content_type: Some("application/json".into()),
+        });
+        assert!(res_save_bad.is_err());
+
+        // 4. GET /v1/eval/results
+        let (res_results, _) = handle(&engine, &Request {
+            method: "GET".into(),
+            path: "/v1/eval/results".into(),
+            query: vec![],
+            body: Value::Null,
+            host: None,
+            origin: None,
+            content_type: None,
+        });
+        assert!(res_results.is_ok());
+        let results_val = res_results.unwrap();
+        assert!(results_val["results"].as_array().unwrap().iter().any(|r| r["label"] == "test-label-1"));
+
+        // 5. GET /v1/audit
+        let (res_audit, _) = handle(&engine, &Request {
+            method: "GET".into(),
+            path: "/v1/audit".into(),
+            query: vec![("limit".into(), "10".into())],
+            body: Value::Null,
+            host: None,
+            origin: None,
+            content_type: None,
+        });
+        assert!(res_audit.is_ok());
+        let audit_val = res_audit.unwrap();
+        assert!(audit_val["entries"].as_array().unwrap().iter().any(|e| e["event"] == "test_event"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn files_path_resolution_blocks_missing_dir_traversal_and_rooted_paths() {
+        let base = std::env::temp_dir().join(format!("aco-files-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // When data/files does not exist, resolve_safe_file MUST return None (never empty-prefix bypass)
+        let outside = base.join("secret.txt");
+        std::fs::write(&outside, "secret").unwrap();
+        assert!(resolve_safe_file(&base, "/files/secret.txt").is_none());
+        assert!(resolve_safe_file(&base, "/files/../secret.txt").is_none());
+        assert!(resolve_safe_file(&base, "/files//Windows/win.ini").is_none());
+
+        // Create data/files and verify traversal, rooted paths, double-encoding, and legitimate files
+        let files_dir = base.join("files");
+        std::fs::create_dir_all(&files_dir).unwrap();
+        let ok_file = files_dir.join("ok.txt");
+        std::fs::write(&ok_file, "hello").unwrap();
+        assert!(resolve_safe_file(&base, "/files/ok.txt").is_some());
+        assert!(resolve_safe_file(&base, "/files/../secret.txt").is_none());
+        assert!(resolve_safe_file(&base, "/files//secret.txt").is_none());
+        assert!(resolve_safe_file(&base, "/files/%2e%2e/secret.txt").is_none());
+        assert!(resolve_safe_file(&base, "/files/C:secret.txt").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn config_masks_db_credentials_and_eval_rejects_dots() {
+        let tmp = std::env::temp_dir().join(format!("aco-cfg-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.experts_dir = tmp.join("experts");
+        cfg.data_dir = tmp.join("data");
+        cfg.source = tmp.join("config").join("aurioun.json");
+        cfg.permissions.db.connections.insert("main".into(), "postgres://admin:topsecret@db.internal:5432/prod".into());
+        let engine = Engine::new(cfg).unwrap();
+
+        let (res_cfg, _) = handle(&engine, &req("GET", Some("127.0.0.1"), None, None).with_path("/v1/config"));
+        let masked = res_cfg.unwrap();
+        assert_eq!(masked["permissions"]["db"]["connections"]["main"], "postgres://***@db.internal:5432/prod");
+
+        for bad in [".", "..", ".hidden", "run..1"] {
+            let mut r = req("POST", Some("127.0.0.1"), None, Some("application/json"));
+            r.path = "/v1/eval/results".into();
+            r.body = json!({"label": bad, "report": {}});
+            assert!(handle(&engine, &r).0.is_err(), "expected dot rejection for {bad}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+impl Request {
+    fn with_path(mut self, p: &str) -> Self {
+        self.path = p.into();
+        self
     }
 }

@@ -49,6 +49,8 @@ impl Entry {
             "description": m.map(|m| m.description.clone()),
             "runtime": m.map(|m| m.runtime.language.clone()),
             "capabilities": m.map(|m| m.capabilities.iter().map(|c| c.name.clone()).collect::<Vec<_>>()),
+            "permissions": m.map(|m| m.permissions.clone()),
+            "persistent": m.map(|m| m.persistent),
             "memory": m.map(|m| json!({"idle_mb": m.memory.idle_mb, "loaded_mb": m.memory.loaded_mb, "measured": m.memory.measured})),
         })
     }
@@ -65,8 +67,21 @@ fn version_key(v: &str) -> (u64, u64, u64) {
     manifest::parse_version(v).unwrap_or((0, 0, 0))
 }
 
+fn valid_entry_id(id: &str) -> bool {
+    let mut comps = std::path::Path::new(id).components();
+    !id.is_empty()
+        && !id.contains(['/', '\\', ':', '\0'])
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && matches!(comps.next(), Some(std::path::Component::Normal(_)))
+        && comps.next().is_none()
+}
+
 /// Read one component directory.
 pub fn read_entry(cfg: &Config, id: &str) -> Result<Entry> {
+    if !valid_entry_id(id) {
+        return err(ErrorCode::BadRequest, format!("invalid component id '{id}'"));
+    }
     let dir = cfg.experts_dir.join(id);
     if !dir.is_dir() {
         return err(ErrorCode::NotFound, format!("component '{id}' is not installed"));
@@ -262,5 +277,20 @@ pub fn providers<'a>(entries: &'a [Entry], capability: &str) -> Vec<&'a Entry> {
 impl From<serde_json::Error> for CoreError {
     fn from(e: serde_json::Error) -> Self {
         CoreError::new(ErrorCode::BadRequest, format!("json: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_entry_blocks_traversal_ids() {
+        let mut cfg = Config::default();
+        cfg.experts_dir = std::env::temp_dir().join("aco-reg-trav").join("experts");
+        for bad in ["..", ".", "..\\data", "../data", "a/b", "C:x", ".hidden", ""] {
+            let err = read_entry(&cfg, bad).unwrap_err();
+            assert_eq!(err.code, ErrorCode::BadRequest, "bad id {bad:?}");
+        }
     }
 }

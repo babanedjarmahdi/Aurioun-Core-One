@@ -39,12 +39,22 @@ pub enum Intent {
     Unknown,
 }
 
-/// Intents that are statements; a question is never one of them.
-const STATEMENT_ONLY: &[&str] = &["listing.analyze", "memory.remember"];
+/// Core-owned intents that are statements; domain statement intents come from manifests (`statement_only: true`).
+const STATEMENT_ONLY: &[&str] = &["memory.remember"];
+
+fn is_statement_only(label: &str, entries: &[Entry]) -> bool {
+    STATEMENT_ONLY.contains(&label)
+        || entries.iter().filter(|e| e.usable()).filter_map(|e| e.manifest.as_ref()).flat_map(|m| &m.capabilities).any(|c| {
+            c.routing.as_ref().is_some_and(|r| r.statement_only && r.intents.iter().any(|i| i == label))
+        })
+}
 /// The model's answer is used only at or above this probability.
 pub const MODEL_MIN_CONFIDENCE: f64 = 0.5;
 /// A confident "out of scope" overrides a keyword match only at or above this.
 const MODEL_VETO_CONFIDENCE: f64 = 0.8;
+/// At or above this, the model's decision that a non-question is one of its statements (a
+/// listing, a note to save) is not overridden by routing by meaning.
+const MODEL_KEEP_STATEMENT: f64 = 0.9;
 
 #[derive(Debug, Clone)]
 pub struct Understanding {
@@ -73,9 +83,8 @@ const RECALL_PREFIXES: &[&str] = &[
     "que sais-tu sur", "que sais tu sur", "rappelle-moi", "rappelle moi", "ماذا تعرف عن", "ماذا تتذكر عن", "ابحث في الذاكره عن", "ابحث في الذاكره",
     "ذكرني بالملاحظات على", "ذكرني بملاحظات", "ذكرني ب", "ذكرني", "واش سجلنا على", "شنو سجلنا على",
 ];
-/// A request that starts with one of these is a task for the language model, not a
-/// listing: "قم بتصنيف…", "لخص…", "translate…", "rédige…". ("حلل" is left out: "حلل هذا
-/// الاعلان" is a listing analysis.)
+/// A request starting with one of these general instruction verbs routes to the language
+/// model fallback when installed; domain-specific verbs belong in Expert manifests.
 const INSTRUCT_PREFIXES: &[&str] = &[
     "قم", "صنف", "رتب", "لخص", "ترجم", "اكتب لي", "اكتب", "اشرح لي", "اشرح", "استخرج", "اعد صياغه", "حرر", "انشئ", "اقترح", "قارن",
     "classify", "sort", "summarize", "summarise", "translate", "write", "draft", "explain", "extract", "rephrase", "suggest", "compare",
@@ -152,6 +161,22 @@ impl Understanding {
         // by a capability the model cannot know: one declared by examples alone. Measured on
         // the intent test sets: without this, off-topic questions ("كم سعر الدولار في السوق
         // السوداء؟") reached the listing Experts by meaning.
+        // A capability declared by examples alone (unit conversion, a tool) is asked for in
+        // one sentence. When the model is sure that a record (three lines or more, or with a
+        // phone number) is a statement it knows (a listing, a note to save), meaning does not
+        // override it. Measured on RE-Gold (2026-11-24): real listings without routing
+        // keywords ("طالب 24000 للمترا / عقد بوتكي") went to units.convert at 0.62–0.71 while
+        // the model said listing at 0.91–1.0; one-line conversions ("8 كيلومتر كم متر") are
+        // also called listings by the model, so they stay with routing by meaning.
+        let sure_statement = self.source == "model"
+            && !self.is_question()
+            && self.is_record(entries)
+            && self.model.as_ref().is_some_and(|m| {
+                m["confidence"].as_f64().unwrap_or(0.0) >= MODEL_KEEP_STATEMENT && is_statement_only(m["intent"].as_str().unwrap_or(""), entries)
+            });
+        if sure_statement {
+            return;
+        }
         let overridable = match self.intent {
             Intent::Delegate { .. } | Intent::Unknown | Intent::Handoff { .. } if self.source == "model" => meaning_only(&routes[0]),
             Intent::Delegate { .. } | Intent::Unknown => true,
@@ -163,6 +188,19 @@ impl Understanding {
         self.before_meaning = Some((self.intent.clone(), self.source));
         self.intent = Intent::Delegate { routes };
         self.source = "meaning";
+    }
+
+    /// A record rather than a sentence: three non-empty lines or more, or a text matching
+    /// an installed Expert capability's `record_patterns`.
+    pub fn is_record(&self, entries: &[Entry]) -> bool {
+        self.text.lines().filter(|l| !l.trim().is_empty()).count() >= 3
+            || entries
+                .iter()
+                .filter(|e| e.usable())
+                .filter_map(|e| e.manifest.as_ref())
+                .flat_map(|m| &m.capabilities)
+                .filter_map(|c| c.routing.as_ref())
+                .any(|r| r.record_patterns.iter().any(|p| pattern_matches(p, &self.text)))
     }
 
     /// Intent type as named in the JSON output ("calculate", "delegate", ...).
@@ -181,19 +219,13 @@ impl Understanding {
     }
 
     /// The exact rules decided nothing definite, so a learned model may help.
-    pub fn needs_model(&self) -> bool {
-        !self.normalized.is_empty() && matches!(self.intent, Intent::Delegate { .. } | Intent::Unknown) && !self.is_clear_listing()
+    pub fn needs_model(&self, entries: &[Entry]) -> bool {
+        !self.normalized.is_empty() && matches!(self.intent, Intent::Delegate { .. } | Intent::Unknown) && !self.is_confident_statement(entries)
     }
 
-    /// A keyword-routed statement with clear listing evidence: at least 3 distinct routing
-    /// keywords, or a quantity with a unit ("300م", "80 m²", "4 مليار"). The intent model is
-    /// not consulted for these. Measured on 2,550 keyword-routed texts (3,300 real listings
-    /// plus the three intent test sets): on such statements the model changed 25 decisions,
-    /// all wrong; skipping it raised the overall score from 3,373 to 3,404 of 3,429, left the
-    /// test sets unchanged, and spares the encoder call (~20 ms) on 97% of listings.
-    /// Questions and two-keyword statements without a quantity still go to the model (it
-    /// fixed 4 of 5 questions and 3 searches such as "نبغي نكري شقة F3").
-    pub fn is_clear_listing(&self) -> bool {
+    /// A keyword-routed statement with strong evidence: at least 3 distinct routing
+    /// keywords, or a quantity using units declared by a matched Expert manifest.
+    pub fn is_confident_statement(&self, entries: &[Entry]) -> bool {
         let Intent::Delegate { routes } = &self.intent else { return false };
         if self.is_question() {
             return false;
@@ -201,7 +233,12 @@ impl Understanding {
         let mut hits: Vec<&str> = routes.iter().flat_map(|r| r.hits.iter().map(String::as_str)).collect();
         hits.sort_unstable();
         hits.dedup();
-        hits.len() >= 3 || has_quantity(&self.normalized)
+        hits.len() >= 3 || has_quantity_for(&self.normalized, routes, entries)
+    }
+
+    #[inline]
+    pub fn is_clear_statement(&self, entries: &[Entry]) -> bool {
+        self.is_confident_statement(entries)
     }
 
     /// Refine the understanding with a `text.intent` prediction.
@@ -222,8 +259,8 @@ impl Understanding {
     pub fn apply_ranked(&mut self, ranked: &[(String, f64)], entries: &[Entry]) {
         let Some((top, top_p)) = ranked.first() else { return };
         let question = self.is_question();
-        let excluded: f64 = if question { ranked.iter().filter(|(l, _)| STATEMENT_ONLY.contains(&l.as_str())).map(|(_, p)| p).sum() } else { 0.0 };
-        let pick = ranked.iter().find(|(l, _)| !(question && STATEMENT_ONLY.contains(&l.as_str())));
+        let excluded: f64 = if question { ranked.iter().filter(|(l, _)| is_statement_only(l, entries)).map(|(_, p)| p).sum() } else { 0.0 };
+        let pick = ranked.iter().find(|(l, _)| !(question && is_statement_only(l, entries)));
         let (label, confidence) = match pick {
             Some((l, p)) => (l.as_str(), p / (1.0 - excluded).max(1e-9)),
             None => {
@@ -242,22 +279,30 @@ impl Understanding {
         }
         let core = strip_quotes(&self.text).to_string();
         let new = match label {
-            "listing.analyze" => match &self.intent {
-                Intent::Delegate { routes } => Some(Intent::Delegate { routes: routes.clone() }),
-                _ => {
-                    let routes = all_routes(entries);
-                    (!routes.is_empty()).then_some(Intent::Delegate { routes })
-                }
-            },
             "greeting" => Some(Intent::Greeting),
             "help" => Some(Intent::Capabilities),
             "memory.remember" => Some(Intent::Remember { text: core }),
             "memory.recall" => Some(Intent::Recall { query: core.trim_end_matches(['?', '؟']).trim_end().to_string() }),
             "calculate" => logic::find_expression(&core).map(|(expression, _)| Intent::Calculate { expression }),
+            "out_of_scope" if matches!(self.intent, Intent::Handoff { .. }) => None,
             "out_of_scope" if !matches!(self.intent, Intent::Delegate { .. }) || confidence >= MODEL_VETO_CONFIDENCE => Some(Intent::Unknown),
             "out_of_scope" => None,
-            // Any other label is whatever an installed Expert claims (routing `intents`).
-            label => intent_route(label, entries),
+            // Any domain label is whatever an installed Expert claims (routing `intents`):
+            label => {
+                if let Some(intent) = intent_route(label, entries) {
+                    Some(intent)
+                } else if label == "listing.analyze" || label == "data.analyze" {
+                    match &self.intent {
+                        Intent::Delegate { routes } => Some(Intent::Delegate { routes: routes.clone() }),
+                        _ => {
+                            let routes = all_routes(entries);
+                            (!routes.is_empty()).then_some(Intent::Delegate { routes })
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
         };
         if let Some(i) = new {
             self.intent = i;
@@ -266,13 +311,31 @@ impl Understanding {
     }
 }
 
-/// Units that make a number a listing quantity (area, price), on normalised text. Exact
-/// words, then prefixes (they also cover plurals and duals such as "مترين", "ملايين").
-const QUANTITY_UNITS: &[&str] = &["م", "م2", "م²", "m", "m2", "m²", "ha", "da", "dzd", "sqm", "دج"];
-const QUANTITY_UNIT_PREFIXES: &[&str] = &["متر", "امتار", "هكتار", "مليون", "ملايين", "مليار", "ملايير", "ملاير", "hectare", "million", "milliard", "billion", "دينار"];
+/// True if the (normalised) text has a number directly followed by a unit that one of the
+/// routed capabilities declares in its manifest (`quantity_units`, `quantity_prefixes`).
+/// The Core holds no unit vocabulary of its own: a capability that declares none gives no
+/// quantity evidence.
+fn has_quantity_for(normalized: &str, routes: &[Route], entries: &[Entry]) -> bool {
+    let mut units: Vec<&str> = Vec::new();
+    let mut prefixes: Vec<&str> = Vec::new();
+    for r in routes {
+        let Some(m) = entries.iter().find(|e| e.id == r.component).and_then(|e| e.manifest.as_ref()) else { continue };
+        for c in m.capabilities.iter().filter(|c| c.name == r.capability) {
+            let Some(routing) = c.routing.as_ref() else { continue };
+            units.extend(routing.quantity_units.iter().map(String::as_str));
+            prefixes.extend(routing.quantity_prefixes.iter().map(String::as_str));
+        }
+    }
+    if units.is_empty() && prefixes.is_empty() {
+        return false;
+    }
+    has_quantity_with(normalized, &units, &prefixes)
+}
 
-/// True if the (normalised) text has a number directly followed by an area or price unit.
-fn has_quantity(normalized: &str) -> bool {
+/// True if the (normalised) text has a number directly followed by one of `units` or by a
+/// word starting with one of `prefixes` (they also cover plurals and duals such as "مترين",
+/// "ملايين").
+fn has_quantity_with(normalized: &str, units: &[&str], prefixes: &[&str]) -> bool {
     let chars: Vec<char> = normalized.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -294,7 +357,7 @@ fn has_quantity(normalized: &str) -> bool {
             j += 1;
         }
         let word: String = chars[j..].iter().take_while(|c| c.is_alphanumeric()).collect();
-        if QUANTITY_UNITS.contains(&word.as_str()) || QUANTITY_UNIT_PREFIXES.iter().any(|p| word.starts_with(p)) {
+        if units.contains(&word.as_str()) || prefixes.iter().any(|p| word.starts_with(p)) {
             return true;
         }
         i = j.max(i + 1);
@@ -385,15 +448,23 @@ pub fn exclusive_route(normalized: &str, entries: &[Entry]) -> Option<Route> {
 
 /// An intent-model label that a manifest claims (routing `intents`).
 fn intent_route(label: &str, entries: &[Entry]) -> Option<Intent> {
+    let mut routes = Vec::new();
     for e in entries.iter().filter(|e| e.usable()) {
         let Some(m) = &e.manifest else { continue };
         for c in &m.capabilities {
             let Some(r) = c.routing.as_ref().filter(|r| r.intents.iter().any(|i| i == label)) else { continue };
             let route = Route { component: e.id.clone(), capability: c.name.clone(), hits: vec![format!("intent {label}")] };
-            return Some(if r.exclusive { Intent::Handoff { route } } else { Intent::Delegate { routes: vec![route] } });
+            if r.exclusive {
+                return Some(Intent::Handoff { route });
+            }
+            routes.push(route);
         }
     }
-    None
+    if !routes.is_empty() {
+        Some(Intent::Delegate { routes })
+    } else {
+        None
+    }
 }
 
 /// Every usable capability whose manifest routing vocabulary matches the request.
@@ -469,10 +540,26 @@ mod tests {
         assert_eq!(intent("ارض 10*24 للبيع في حي البدر"), Intent::Unknown);
     }
 
+    fn domain_entry() -> Entry {
+        let m: crate::manifest::Manifest = serde_json::from_value(json!({
+            "id": "x", "version": "1.0.0", "kind": "expert", "protocol": 1, "entrypoint": {"command": "x", "args": []},
+            "capabilities": [{"name": "listing.extract", "description": "", "input_schema": {}, "output_schema": {},
+                "routing": {"keywords": ["x"], "intents": ["listing.analyze"], "statement_only": true,
+                            "quantity_units": ["م", "م2", "م²", "m", "m2", "m²", "ha", "da", "dzd", "sqm", "دج"],
+                            "quantity_prefixes": ["متر", "امتار", "هكتار", "مليون", "ملايين", "مليار", "ملايير", "ملاير", "hectare", "million", "milliard", "billion", "دينار"],
+                            "record_patterns": ["(?:\\+?213|0)[\\s.-]*[5-7](?:[\\s.-]*\\d){8}"],
+                            "input_template": {"text": "$TEXT"}, "output_path": ""}}],
+            "dependencies": {"components": [], "packages": []}, "runtime": {"language": "rust", "requires": "native"},
+            "hardware": {"cpu_features": [], "gpu": "none"}, "memory": {"idle_mb": 1, "loaded_mb": 1}, "execution_modes": ["process"],
+            "compatibility": {"core": "*", "os": ["windows"]}, "health": {"startup_timeout_ms": 1, "invoke_timeout_ms": 1}, "errors": {"on_crash": "restart", "max_restarts": 1}})).unwrap();
+        Entry { id: "x".into(), dir: Default::default(), versions: vec!["1.0.0".into()], active: Some("1.0.0".into()), enabled: true, manifest: Some(m), problems: vec![] }
+    }
+
     #[test]
     fn model_refines_only_when_rules_do_not_decide() {
+        let dom = [domain_entry()];
         let mut u = understand("شقة صغيرة للكراء ما تفوتش 3 ملايين", &[]);
-        assert!(u.needs_model());
+        assert!(u.needs_model(&[]));
         assert_eq!(u.source, "none");
         u.apply_model("property.search", 0.9, &[search_entry()]);
         assert!(matches!(u.intent, Intent::Handoff { .. }));
@@ -483,16 +570,16 @@ mod tests {
         assert_eq!(low.intent, Intent::Unknown, "below the threshold the model is ignored");
         assert!(low.model.is_some());
 
-        assert!(!understand("calculate 2 + 2", &[]).needs_model(), "exact rules win");
+        assert!(!understand("calculate 2 + 2", &[]).needs_model(&[]), "exact rules win");
 
         let mut calc = understand("the total of 3 times 4 please", &[]);
         calc.apply_model("calculate", 0.95, &[]);
         assert_eq!(calc.intent, Intent::Calculate { expression: "3 * 4".into() });
 
-        // a question is never a listing or a note to save: the next intent is used,
-        // renormalised over what is left (0.30 / (1 - 0.65 - 0.05) = 1.0)
-        let mut q = understand("le propriétaire accepte-t-il de payer en plusieurs fois ?", &[]);
-        q.apply_ranked(&[("listing.analyze".into(), 0.65), ("memory.recall".into(), 0.30), ("memory.remember".into(), 0.05)], &[]);
+        // a question is never a statement-only Expert intent or a note to save: the next intent
+        // is used, renormalised over what is left (0.30 / (1 - 0.65 - 0.05) = 1.0)
+        let mut q = understand("le propriétaire accepte-t-il de payer en plusieurs fois ?", &dom);
+        q.apply_ranked(&[("listing.analyze".into(), 0.65), ("memory.recall".into(), 0.30), ("memory.remember".into(), 0.05)], &dom);
         assert_eq!(q.intent, Intent::Recall { query: "le propriétaire accepte-t-il de payer en plusieurs fois".into() });
         assert_eq!(q.model.as_ref().unwrap()["model_top"], "listing.analyze");
         let mut stmt = understand("le propriétaire accepte de payer en plusieurs fois", &[]);
@@ -502,6 +589,9 @@ mod tests {
         let mut listing = understand("a nice place near the sea", &[]);
         listing.apply_model("listing.analyze", 0.9, &[]);
         assert_eq!(listing.intent, Intent::Unknown, "no listing Expert installed: nothing to delegate to");
+        let mut listing_with_expert = understand("a nice place near the sea", &dom);
+        listing_with_expert.apply_model("listing.analyze", 0.9, &dom);
+        assert!(matches!(listing_with_expert.intent, Intent::Delegate { .. }));
     }
 
     /// A minimal Expert that claims searches by pattern and by intent label.
@@ -529,29 +619,33 @@ mod tests {
 
     #[test]
     fn quantities() {
+        let dom = [domain_entry()];
+        let route = Route { component: "x".into(), capability: "listing.extract".into(), hits: vec![] };
         for t in ["ارض 300م", "ارض 2190م² في عنابة", "80 m2", "80m²", "السعر 4 مليار", "1.5 ملايير", "2 ha", "35000 دج", "مساحة 210 مترين"] {
-            assert!(has_quantity(&text::normalize(t)), "{t}");
+            assert!(has_quantity_for(&text::normalize(t), &[route.clone()], &dom), "{t}");
         }
         for t in ["شقة f3", "r+1", "0661234567", "3 غرف", "2 mai", "4x4"] {
-            assert!(!has_quantity(&text::normalize(t)), "{t}");
+            assert!(!has_quantity_for(&text::normalize(t), &[route.clone()], &dom), "{t}");
         }
+        assert!(!has_quantity_for(&text::normalize("ارض 300م"), &[route], &[]), "no Expert units declared");
     }
 
     #[test]
     fn clear_listings_skip_the_model() {
+        let dom = [domain_entry()];
         let route = |hits: &[&str]| Route { component: "x".into(), capability: "listing.extract".into(), hits: hits.iter().map(|h| h.to_string()).collect() };
-        let mut u = understand("منزل للبيع في متليلي، مساحة 210 متر مربع", &[]);
+        let mut u = understand("منزل للبيع في متليلي، مساحة 210 متر مربع", &dom);
         u.intent = Intent::Delegate { routes: vec![route(&["للبيع", "منزل"])] };
-        assert!(u.is_clear_listing() && !u.needs_model(), "a quantity is clear evidence");
-        let mut s = understand("نبغي نكري شقة F3 قريبة من الجامعة", &[]);
+        assert!(u.is_clear_statement(&dom) && !u.needs_model(&dom), "a quantity is clear evidence");
+        let mut s = understand("نبغي نكري شقة F3 قريبة من الجامعة", &dom);
         s.intent = Intent::Delegate { routes: vec![route(&["شقة", "f3"])] };
-        assert!(s.needs_model(), "two keywords and no quantity: ask the model");
-        let mut three = understand("فيلا للبيع بعقد موثق", &[]);
+        assert!(s.needs_model(&dom), "two keywords and no quantity: ask the model");
+        let mut three = understand("فيلا للبيع بعقد موثق", &dom);
         three.intent = Intent::Delegate { routes: vec![route(&["فيلا", "للبيع"]), route(&["فيلا", "عقد"])] };
-        assert!(!three.needs_model(), "3 distinct keywords across routes");
-        let mut q = understand("Is there a duplex for sale near the airport, 200 m2?", &[]);
+        assert!(!three.needs_model(&dom), "3 distinct keywords across routes");
+        let mut q = understand("Is there a duplex for sale near the airport, 200 m2?", &dom);
         q.intent = Intent::Delegate { routes: vec![route(&["duplex", "for sale", "m2"])] };
-        assert!(q.needs_model(), "questions always go to the model");
+        assert!(q.needs_model(&dom), "questions always go to the model");
     }
 
     #[test]

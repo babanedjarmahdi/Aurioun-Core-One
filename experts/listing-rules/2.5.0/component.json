@@ -1,0 +1,299 @@
+{
+  "id": "listing-rules",
+  "version": "2.5.0",
+  "kind": "expert",
+  "description": "Deterministic extraction from Arabic / Darija / French / English real-estate listings: area, price, phone, location, deed, property type. 2.1.0: recognises every Algerian wilaya and commune (official list, 1,541 communes) plus known neighbourhoods, reports the most specific place and its wilaya. 2.1.1: declares example requests for routing by meaning (manifest-only change). 2.2.0: compound prices around مليار (\"مليار و250 مليون\" = 1250, \"1 milliard 300 millions\", \"مليار ونص\", \"2 مليار ومية\"); 2.1 read the remainder alone (250) or dropped it (1000). Differs from the JavaScript 1.1.0 reference on 218 price fields of 5,379 texts, all compound or word-only milliard prices. 2.3.0: the agency vocabulary as data (model/property-types.json, model/prices.json): the property type is the word the record uses (جنان, سومي فيني, بلاطفورم, composites such as منزل + كراج), construction stages win over a plain house word. Prices: the one price reader (price.rs, moved from the real-estate Expert, with the unitless table confirmed 2026-11-19) under the price words: اخر كلام, then طالب/السعر, then عطاو, other prices go to price_notes; price_per_meter is now DA per m² (4 للمتر = 40,000), price_plausible checks it against the area; phone numbers are never prices. 2.4.0: rooms (every N غرف, else the F number), floors (ground, first, second, R+N), basement (لكاف), built_area_m2 (المبني / بواطي / N مبني, so area_m2 stays the land), currency (a price in euros or dollars is not read as centimes), and ambiguous fields (several plots, two prices under the same word): nothing is guessed. 2.5.0: optional input titles (one per text, e.g. a placemark name \"180م\"). The area in the description comes first, the title's area only when the description has none, or when the title names another area and the description's number reads as a part of the property (a deed's share \"عقد بوتكي 200م الباقي عرفي\", a frontage \"فصاد 10 م\", a building on land, a price). A title counts only with a unit (م, متر, هكتار) and never with رقم (lot numbers); several areas in a title are ambiguous. area_source says text or title. Without titles the output is the same as 2.4.0.",
+  "protocol": 1,
+  "entrypoint": {
+    "command": "bin/listing-rules",
+    "args": []
+  },
+  "capabilities": [
+    {
+      "name": "listing.extract",
+      "description": "Extract structured fields from listing texts. Returns one extraction per input text, in order. Fields that are not found are null.",
+      "languages": [
+        "ar",
+        "fr"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "texts"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string"
+            }
+          },
+          "titles": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "optional, one per text: the listing title (placemark name)"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "extractions"
+        ],
+        "properties": {
+          "extractions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "property_type",
+                "status",
+                "deed_type",
+                "area_m2",
+                "price_in_million",
+                "phone"
+              ],
+              "properties": {
+                "wilaya": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "wilaya of the location (Arabic), null if unknown or ambiguous"
+                },
+                "location_level": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "neighborhood",
+                    "commune",
+                    "wilaya",
+                    null
+                  ]
+                },
+                "price_kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "final",
+                    "asking",
+                    "stated",
+                    "offered",
+                    null
+                  ],
+                  "description": "which price word the price came from"
+                },
+                "price_notes": {
+                  "type": "array",
+                  "description": "other stated prices: {kind, value, field}"
+                },
+                "price_plausible": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "rooms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "floors": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "levels from the ground up"
+                },
+                "basement": {
+                  "type": "boolean"
+                },
+                "built_area_m2": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "currency": {
+                  "type": "string",
+                  "enum": [
+                    "DZD",
+                    "EUR",
+                    "USD"
+                  ]
+                },
+                "ambiguous": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "fields the text gives in more than one way; check them"
+                },
+                "area_source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "text",
+                    "title",
+                    null
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "routing": {
+        "intents": [
+          "listing.analyze"
+        ],
+        "keywords": [
+          "فيلا",
+          "شقة",
+          "شقق",
+          "أرض",
+          "ارض",
+          "قطعة أرض",
+          "منزل",
+          "دار",
+          "حوش",
+          "محل تجاري",
+          "محل",
+          "كراج",
+          "كركاس",
+          "مزرعة",
+          "جنان",
+          "للبيع",
+          "للكراء",
+          "للإيجار",
+          "للمبادلة",
+          "متر",
+          "م²",
+          "عقد",
+          "دفتر عقاري",
+          "مليون",
+          "مليار",
+          "appartement",
+          "villa",
+          "terrain",
+          "maison",
+          "local commercial",
+          "garage",
+          "à louer",
+          "a louer",
+          "à vendre",
+          "a vendre",
+          "f2",
+          "f3",
+          "f4",
+          "f5",
+          "duplex",
+          "studio",
+          "m2",
+          "apartment",
+          "house",
+          "land",
+          "for sale",
+          "for rent"
+        ],
+        "min_hits": 2,
+        "input_template": {
+          "texts": [
+            "$TEXT"
+          ]
+        },
+        "output_path": "/extractions/0",
+        "examples": [
+          "فيلا للبيع في وهران 300 متر عقد موثق السعر 4 ملايير",
+          "شقة F3 للكراء وسط المدينة الطابق الثاني",
+          "قطعة أرض 500م للبيع دفتر عقاري",
+          "عندي دار نبيعها 120 متر في الحي الجديد",
+          "محل تجاري للكراء 40 متر على الطريق",
+          "كركاس R+1 للبيع 200م شهادة حيازة",
+          "مزرعة 3 هكتار فيها بئر للبيع",
+          "نكري شقة F2 مفروشة بالشهر",
+          "ارض ناحية الطريق الوطني 400م العقد عرفي طالب 600 مليون",
+          "منزل للبيع 2 طوابق 5 غرف وحوش",
+          "Vends villa R+2 400 m² avec jardin, acte notarié",
+          "Appartement F4 à louer, 3ème étage, ascenseur",
+          "Terrain 600 m² à vendre, livret foncier, prix 3 milliards",
+          "Local commercial à louer 60 m² centre-ville",
+          "Maison à vendre 180 m², 4 chambres, garage",
+          "Duplex à vendre quartier calme, 220 m²",
+          "Villa for sale 350 m2, garden and pool, notarized deed",
+          "Two-bedroom apartment for rent near the university",
+          "Plot of land for sale 800 m2 with title deed",
+          "Shop for rent 50 m2 on the main street",
+          "House for sale, 3 floors, 6 rooms, price negotiable",
+          "Farm for sale, 2 hectares, olive trees and a well"
+        ]
+      },
+      "accuracy": {
+        "measured_on": "RE-Gold v0: 200 real Google Earth listings labelled by hand with the owner's conventions, 2026-11-24 (training/eval_re_gold.py)",
+        "fields": {
+          "property_type": 0.94,
+          "status": 0.99,
+          "deed_type": 0.91,
+          "area_m2": 0.91,
+          "price_in_million": 1,
+          "price_per_meter": 1
+        }
+      }
+    }
+  ],
+  "dependencies": {
+    "components": [],
+    "packages": []
+  },
+  "runtime": {
+    "language": "rust",
+    "requires": "native"
+  },
+  "hardware": {
+    "arch": [
+      "x86_64"
+    ],
+    "cpu_features": [],
+    "gpu": "none"
+  },
+  "memory": {
+    "idle_mb": 6,
+    "loaded_mb": 13,
+    "measured": true
+  },
+  "execution_modes": [
+    "process"
+  ],
+  "concurrency": 1,
+  "compatibility": {
+    "core": ">=0.1",
+    "os": [
+      "windows",
+      "linux",
+      "macos"
+    ]
+  },
+  "health": {
+    "startup_timeout_ms": 3000,
+    "invoke_timeout_ms": 10000,
+    "idle_unload_s": 600
+  },
+  "errors": {
+    "on_crash": "restart",
+    "max_restarts": 3
+  }
+}

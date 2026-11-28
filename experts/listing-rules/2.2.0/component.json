@@ -75,6 +75,9 @@
         }
       },
       "routing": {
+        "intents": [
+          "listing.analyze"
+        ],
         "keywords": [
           "فيلا",
           "شقة",
