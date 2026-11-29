@@ -1,11 +1,25 @@
 # Management and capability API
 
-`aurioun serve [--port N]` serves the web console at `/` and HTTP/1.1 + JSON on **127.0.0.1 only** (no
-authentication). On start it prints one line:
+`aurioun serve [--port N]` serves the web console at `/` and HTTP/1.1 + JSON on **127.0.0.1 only**. On start it prints one line:
 `{"listening": "http://127.0.0.1:PORT", "pid": N}`. Errors are
 `{"error": {"code", "message"}}` with a matching HTTP status. The CLI calls the same
 engine functions, so anything the CLI can do the API can do, and a GUI needs nothing
 else.
+
+## Authentication
+
+Optional and off by default. Set `api_token` in `config/aurioun.json`, or export `AURIOUN_API_TOKEN` before
+`serve` (the environment variable wins; a blank value means no token):
+
+- With a token set, every route under `/v1/*` and `/files/*` requires `Authorization: Bearer <token>` and
+  answers `401 Unauthorized` (with `WWW-Authenticate: Bearer`) otherwise. The token is compared in constant
+  time over SHA-256 digests, after the usual Host/Origin check.
+- Still public, so a browser can load the console: `GET /`, `/index.html`, `/favicon.ico` and `GET /v1/health`.
+- The web console asks for the token and keeps it in the page; `GET /v1/config` returns `"api_token": "***"`
+  and never the value itself.
+- The Core removes `AURIOUN_API_TOKEN` from the environment of every component it starts, and a manifest
+  cannot put it back, so Experts never inherit the token.
+- With no token configured the API is open on loopback exactly as before.
 
 | Method | Path | Body | Purpose |
 | --- | --- | --- | --- |

@@ -9,6 +9,8 @@ data/
 experts/*/*/bin/
 models-src/
 training/data/
+# Generated training runs (weights, parity fixtures, metrics): hundreds of MB, never source.
+training/runs/
 graphify-out/
 
 # Encoder weights exceed GitHub's 100 MB file limit; the parity fixture holds texts
