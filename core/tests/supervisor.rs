@@ -46,6 +46,11 @@ impl Sandbox {
 
     fn engine(&self, tweak: impl FnOnce(&mut Config)) -> Engine {
         let mut cfg = Config::load(&self.root, None).unwrap();
+        // Admission must not depend on how much RAM the host happens to have free: on a busy
+        // machine `min_free_ram_mb` (256 by default) rejects component starts, which turns
+        // timing-sensitive concurrency tests into flaky ones. The test that exercises the
+        // floor sets it itself in `tweak`.
+        cfg.min_free_ram_mb = 0.0;
         tweak(&mut cfg);
         Engine::new(cfg).unwrap()
     }
