@@ -4,6 +4,53 @@ All changes applied cleanly during Phases 1–7 (`2026-11-26` through `2026-11-2
 
 ---
 
+## Round 5 — several files per request, and file tools (`2026-11-29`)
+
+- **`core/src/api.rs`, `core/src/engine.rs`:** `/v1/ask` accepts `files: [{name, base64|text}]`
+  (up to 32 files; 32 MiB body, 24 MiB per file) alongside the legacy `data`/`file_name`.
+  Each file is written to `data/files/uploads/<stamp>/<name>` (its own name, one folder per
+  request; same-name files get `-2`). Input templates can use `$ATTACHMENTS` (array of
+  `{path,name}`), `$ATTACHMENT_PATHS`, `$ATTACHMENT_NAMES`, or the first file as
+  `$ATTACHMENT` / `$ATTACHMENT_NAME`. Learned layers and the planner see the request, not
+  the files' bytes; `request.text` carries a bounded (16 000 chars) view for the local model.
+- **`experts-src/real-estate` (`listing.export`):** one or more files → one workbook.
+  Sheet per file by default (`merge: false`), or one merged sheet with a `Source` column
+  (`merge: true`). KML, CSV/TSV/TXT/MD, JSON/JSONL, XLSX, DOCX/HTML text. Sheets are named
+  after the file stems, deduplicated; an existing workbook is never replaced
+  (`myplaces-and-2 (2).xlsx`). Approval lists every file and its row count.
+- **`experts-src/tools-native`:** `file.extract` (text from TXT/MD/CSV/TSV/JSON/JSONL/KML/
+  XML/HTML/DOCX and columns/rows from XLSX; bounded text) and `file.info` (name, extension,
+  size, readable). Multi-sheet `write_workbook` with CRC-32 ZIP entries; HTML and DOCX text
+  extraction. The `tools` manifest is `kind: expert` so the validator allows the two
+  examples-only routable capabilities (the same workaround as `desktop`/`exec`).
+- **`core/src/engine.rs`:** a single routed capability with an empty `output_path` returns
+  its output whole instead of being flattened into fields — `files`, `sheets`, `plan` and
+  `approval_id` survive (before, a tool answer was `{}`).
+- **`core/web/index.html`:** the attach button, drag-and-drop and paste accept several files
+  (12 in the console); text files keep a UTF-8 copy, every file is base64; chips show each
+  file with its own remove button. One text file keeps the legacy `data` path (commerce
+  order parsing); several or binary files use `files`.
+- **Verified live:** KML (734 KB) + CSV + JSON in one request → `listing.export` at 1.0
+  (next 0.7069), approval, `myplaces-and-2.xlsx` with sheets `myplaces`, `listings`,
+  `clients` (508 rows, 290,478 bytes). `file.extract` and `file.info` return their `files`
+  array; tests: 91 Core, 18 tools, 5 real-estate.
+
+---
+
+## Round 4 — attached file → Excel, routed by the encoder (`2026-11-29`)
+
+No new intent rule: the request "قم بتفريغ الملف في ملف اكسل وضعه على سطح المكتب" is read as a general instruction by the prefix rules, so the Core now lets a capability declared **by examples alone** take it when the text encoder's embedding is close enough (score ≥ 0.55). Without a close match the instruction still goes to the language model.
+
+- **`core/src/engine.rs`:** an attachment is written to `data/files/uploads/<stamp>-<name>` and passed to the routed capability as `$ATTACHMENT` / `$ATTACHMENT_NAME` (`$DESKTOP` resolves to the user's real Desktop, including the OneDrive redirect). Learned layers (intent model, embeddings, keyword split) see only the user's request, never the file's bytes.
+- **`core/src/understand.rs`:** `Intent::Instruct` may be overridden only by an examples-only capability (`meaning_only`); language detection uses the request, not the attachment.
+- **`core/src/router.rs`:** `has_examples_only()` so the encoder is consulted for an instruction only when such a capability is installed.
+- **`experts-src/real-estate` + `experts/real-estate/1.2.0`:** new `listing.export` (KML placemarks, CSV/TSV/TXT, JSON/JSONL, XLSX → XLSX), deterministic, inside a granted write folder, approval required, never overwrites an existing file (`name (2).xlsx`). Routed by its Arabic/French/English examples; the 15 examples were also added to `training/data/intents.jsonl` for the next intent-head training run.
+- **`experts-src/tools-native`:** `table::parse_kml` and `table::write_xlsx` (stored ZIP with CRC-32), round-trip tested.
+- **`config/aurioun.json`:** `permissions.fs_write`/`fs_read` include the Desktop so an approved export can land there. `core/web/index.html` already sends `file_name`.
+- **Verified live:** request + 734 KB KML → `delegate` to `real-estate:listing.export` at 0.9854, approval recorded, 504-row workbook written to the Desktop (288,297 bytes); a second export produced `myplaces (2).xlsx`. Tests: 89 Core, 5 real-estate, 11 tools.
+
+---
+
 ## Round 3 — optional API bearer token (`2026-11-29`)
 
 Non-breaking per `DEC-017`: with no token configured the loopback API behaves exactly as before; mandatory enforcement remains behind `TG-4`.

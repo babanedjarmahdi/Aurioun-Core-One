@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub type Result<T = Value> = std::result::Result<T, Error>;
 
@@ -78,9 +78,19 @@ pub struct Core<'a> {
     input: &'a mut dyn Iterator<Item = String>,
     pub out: Out,
     next_call: u64,
+    /// When the Core gives up on this invoke (`deadline_ms` in the invoke request).
+    deadline: Option<Instant>,
 }
 
 impl Core<'_> {
+    /// Milliseconds left before the Core gives up on this invoke, when it declared a
+    /// deadline. A component that does optional work (a second opinion from the language
+    /// model, say) should stop before this reaches zero: the Core kills the process at
+    /// the deadline instead of returning whatever was ready.
+    pub fn remaining_ms(&self) -> Option<u64> {
+        self.deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64)
+    }
+
     /// Run another component's capability through the Core (schemas, permissions and
     /// approvals apply). Blocks until the Core answers.
     pub fn call(&mut self, capability: &str, input: Value) -> Result {
@@ -183,7 +193,12 @@ fn serve_io<C: Component>(mut c: C, lines: &mut dyn Iterator<Item = String>, out
                         lr
                     };
                     r.and_then(|_| {
-                        let mut core = Core { input: lines, out: out.clone(), next_call: 0 };
+                        let deadline = req
+                            .get("deadline_ms")
+                            .and_then(Value::as_u64)
+                            .filter(|ms| *ms > 0)
+                            .map(|ms| Instant::now() + Duration::from_millis(ms));
+                        let mut core = Core { input: lines, out: out.clone(), next_call: 0, deadline };
                         c.invoke(cap, req.get("input").unwrap_or(&Value::Null), &mut core)
                     })
                 }
@@ -566,7 +581,7 @@ mod tests {
         ];
         let mut iter = replies.into_iter();
         let buf = SharedBuf::default();
-        let mut core = Core { input: &mut iter, out: Out::new(buf), next_call: 0 };
+        let mut core = Core { input: &mut iter, out: Out::new(buf), next_call: 0, deadline: None };
 
         let e1 = core.call("a.b", json!({})).unwrap_err();
         assert_eq!(e1.code, "NOT_READY");

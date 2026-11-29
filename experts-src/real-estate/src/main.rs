@@ -32,14 +32,20 @@ fn rules() -> &'static Rules {
     })
 }
 
-/// Exactly the prompt the adapter was trained with (training/build_lora_data.py).
-const FIELDS: [&str; 8] = ["property_type", "status", "deed_type", "location", "area_m2", "price_in_million", "price_per_meter", "phone"];
-fn listing_prompt(text: &str) -> String {
-    format!("Extract the real-estate listing fields as JSON with exactly these keys: {}. price_in_million is the total in million centimes (1 مليار = 1000), price_per_meter is the price per m² as written. Use null for anything the text does not say.
+/// The system turn and schema block the v3 adapter was trained under
+/// (training/build_agency_lora.py). Kept byte-identical to the training text: an Expert whose
+/// prompt drifts from the adapter's training text answers worse for reasons no metric shows.
+const SYSTEM_PROMPT: &str = "أنت خبير عقاري جزائري. تقرأ نص إعلان عقاري كما كتبه صاحب المكتب وتخرج JSON فقط، من غير شرح ولا تعليق. لا تخمّن: ما لا يقوله النص يكون null. المساحة الكلية هي مجموع أجزاء الأرض عند تعدد العقود. سعر «للمتر» بالدينار للمتر المربع.";
+const SCHEMA_BLOCK: &str = r#"{"property_type":"أرض|جنان|مستثمرة|استصلاح فلاحي|مزرعة|بلاطفورم|كركاس|سومي فيني|سومي فيني افونسي|منزل|فيلا|شقة|ستوديو|محل تجاري|كراج|مستودع|عمارة|كذا+كذا|null","status":"متوفر|للإيجار|مبادلة","deed_type":"acte_notarie|livret_foncier|certificat_possession|decision_attribution|acte_sous_seing_prive|papier_timbre|non_specifie|mixed","area_m2":"المساحة الكلية م² (مجموع الأجزاء)","area_parts":"[{\"deed_type\":..,\"area_m2\":..}] عند تعدد العقود، وإلا []","price_asking":"{\"total_million\":N|null,\"per_meter\":N|null} المطلوب؛ للمتر=دج/م² (14 للمتر=14000)","price_bargain":"{\"total_million\":N|null,\"per_meter\":N|null} عطاولو/عطاو/وصلت لـ","price_estimated":"{\"total_million\":N|null,\"per_meter\":N|null} قومولو/التقويم","deal":"null أو {\"intent\":\"exchange\"|\"sell_or_exchange\"|\"sell_to_buy\",\"wants_type\":..,\"wants_area_m2\":..,\"top_up_million\":..}","utilities":"[ماء,بئر,كهرباء,غاز,صرف صحي,إنترنت]","location":"المكان كما كُتب أو null","phone":"الهاتف كما كُتب أو null"}"#;
 
-Listing:
-{}", FIELDS.join(", "), text.trim())
+fn listing_prompt(text: &str) -> String {
+    format!("المخطط:
+{}
+
+الإعلان:
+{}", SCHEMA_BLOCK, text.trim())
 }
+
 const ADAPTER: &str = "terraflow-agency";
 
 fn adapter_installed() -> bool {
@@ -53,12 +59,17 @@ fn model_read_with(text: &str, installed: bool, mut call: impl FnMut(&str, Value
     if !installed {
         return empty("the agency adapter is not installed on the active model".into());
     }
-    let gen = call("text.generate", json!({"prompt": listing_prompt(text), "max_tokens": 200, "temperature": 0.0, "adapter": ADAPTER}));
+    let gen = call("text.generate", json!({"system": SYSTEM_PROMPT, "prompt": listing_prompt(text), "max_tokens": 460, "temperature": 0.0, "adapter": ADAPTER}));
     let g = match gen {
         Ok(g) => g,
         Err(e) => return abstained(format!("language model: {}", e.message)),
     };
-    let schema = json!({"type": "object", "required": FIELDS});
+    // The keys of SCHEMA_BLOCK (the adapter's training schema), not the older flat prompts.
+    const MODEL_FIELDS: [&str; 12] = [
+        "property_type", "status", "deed_type", "area_m2", "area_parts", "price_asking",
+        "price_bargain", "price_estimated", "deal", "utilities", "location", "phone",
+    ];
+    let schema = json!({"type": "object", "required": MODEL_FIELDS});
     let checked = call("json.validate", json!({"text": g["text"], "schema": schema}));
     let c = match checked {
         Ok(c) => c,
@@ -68,14 +79,20 @@ fn model_read_with(text: &str, installed: bool, mut call: impl FnMut(&str, Value
         return abstained(format!("model output is not valid: {}", c["errors"]));
     }
     let v = &c["value"];
-    let num = |k: &str| v[k].as_f64().map(|x| json!(x)).unwrap_or(Value::Null);
+    // The schema asks for price_asking {total_million, per_meter}; the older flat keys are
+    // still accepted so a model or fixture written before the change keeps working.
+    let asking = &v["price_asking"];
+    let total = asking["total_million"].as_f64().or_else(|| v["price_in_million"].as_f64());
+    let meter = asking["per_meter"].as_f64().or_else(|| v["price_per_meter"].as_f64());
     json!({
         "property_type": v["property_type"].as_str().map(|t| json!({"label": t, "confidence": 0.7})).unwrap_or(Value::Null),
-        "price_in_million": num("price_in_million"),
-        "price_per_meter": num("price_per_meter"),
+        "price_in_million": total.map(|x| json!(x)).unwrap_or(Value::Null),
+        "price_per_meter": meter.map(|x| json!(x)).unwrap_or(Value::Null),
         "phone": v["phone"].as_str().map(|p| json!(p.chars().filter(|c| c.is_ascii_digit()).collect::<String>())).unwrap_or(Value::Null),
         "confidence": 0.7,
         "detail": {"label": null, "deed_type": v["deed_type"], "status": v["status"], "location": v["location"], "area_m2": v["area_m2"],
+                   "area_parts": v["area_parts"], "deal": v["deal"], "utilities": v["utilities"],
+                   "price_bargain": v["price_bargain"], "price_estimated": v["price_estimated"],
                    "model": g["model"], "tokens_per_s": g["tokens_per_s"], "repairs": c["repairs"]}
     })
 }
@@ -183,6 +200,226 @@ fn feedback_with_grant(input: &Value, grant: &acp::Grant) -> Result {
     Ok(json!({"recorded": corrections.len(), "file": "feedback.jsonl", "side_effect": true}))
 }
 
+/// The workbook name: the attachment's own name (or a given one) with `.xlsx`, confined to
+/// one harmless file name.
+fn output_name(requested: &str, source: &std::path::Path) -> String {
+    let raw = if requested.trim().is_empty() {
+        source.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "export".into())
+    } else {
+        requested.trim().to_string()
+    };
+    let stem = std::path::Path::new(&raw).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(raw);
+    let mut clean: String = stem.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control()).take(80).collect();
+    clean = clean.trim().trim_matches('.').trim().to_string();
+    if clean.is_empty() {
+        clean = "export".into();
+    }
+    format!("{clean}.xlsx")
+}
+
+fn json_table(text: &str, jsonl: bool) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let items: Vec<Value> = if jsonl {
+        text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).map_err(|e| e.to_string())).collect::<std::result::Result<_, _>>()?
+    } else {
+        match serde_json::from_str::<Value>(text).map_err(|e| e.to_string())? {
+            Value::Array(a) => a,
+            Value::Object(o) => o.get("rows").and_then(Value::as_array).cloned().unwrap_or_else(|| vec![Value::Object(o)]),
+            other => vec![other],
+        }
+    };
+    let mut columns: Vec<String> = Vec::new();
+    for it in &items {
+        for k in it.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+            if !columns.contains(&k) {
+                columns.push(k);
+            }
+        }
+    }
+    let cell = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    let rows = items.iter().map(|it| columns.iter().map(|c| cell(it.get(c).unwrap_or(&Value::Null))).collect::<Vec<_>>()).collect();
+    Ok((columns, rows))
+}
+
+/// `listing.export`: dump a real-estate file (KML from Google Earth, CSV, JSON, XLSX) into an
+/// Excel workbook. The conversion is deterministic; the request that reaches it is routed
+/// by the encoder's embeddings, not by keywords.
+/// Read one source file as a table (columns + rows), by its extension.
+fn export_table(path: &std::path::Path) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.len() > 50 << 20 {
+        return Err("file larger than 50 MB".into());
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    match ext.as_str() {
+        "kml" => Ok(tools::table::parse_kml(&text)),
+        "csv" | "tsv" | "txt" | "md" => {
+            let all = tools::table::parse_csv(&text);
+            let mut it = all.into_iter();
+            let columns = it.next().unwrap_or_default();
+            Ok((columns, it.collect()))
+        }
+        "xlsx" | "xlsm" => tools::table::parse_xlsx(&bytes, None),
+        "json" => json_table(&text, false),
+        "jsonl" => json_table(&text, true),
+        "docx" | "html" | "htm" => {
+            // A document has no columns: each line becomes a row in a single "Text" column.
+            let v = tools::table::extract(path, 200_000)?;
+            let body = v["text"].as_str().unwrap_or("");
+            let rows: Vec<Vec<String>> = body.lines().map(|l| vec![l.to_string()]).collect();
+            Ok((vec!["Text".to_string()], rows))
+        }
+        other => Err(format!("unsupported file type '.{other}' (kml, csv, tsv, txt, md, json, jsonl, xlsx, docx, html)")),
+    }
+}
+
+/// `listing.export`: dump one or more files (KML from Google Earth, CSV/TSV, JSON/JSONL,
+/// XLSX, DOCX/HTML text) into an Excel workbook. Several files become one sheet each, or a
+/// single merged sheet with a `Source` column (`merge: true`). Deterministic; the request
+/// that reaches it is routed by the encoder's embeddings, not by keywords.
+fn listing_export_with(input: &Value, grant: &acp::Grant) -> Result {
+    let bad = |m: &str| Err(acp::Error { code: "INVALID_INPUT", message: m.into() });
+
+    // Sources: the new `files` array, or the legacy single `source`.
+    let mut sources: Vec<(std::path::PathBuf, String)> = Vec::new();
+    if let Some(arr) = input.get("files").and_then(Value::as_array) {
+        if arr.len() > 32 {
+            return bad("at most 32 files per export");
+        }
+        for f in arr {
+            let (p, given) = match f {
+                Value::String(s) => (s.as_str(), ""),
+                Value::Object(o) => (
+                    o.get("path").and_then(Value::as_str).unwrap_or(""),
+                    o.get("name").and_then(Value::as_str).unwrap_or(""),
+                ),
+                _ => return bad("each entry of 'files' must be a path or {path, name}"),
+            };
+            if p.trim().is_empty() {
+                continue;
+            }
+            let resolved = grant.readable(p).map_err(|e| acp::Error { code: "INVALID_INPUT", message: e.message })?;
+            let name = if given.trim().is_empty() {
+                resolved.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into())
+            } else {
+                given.to_string()
+            };
+            sources.push((resolved, name));
+        }
+    }
+    if sources.is_empty() {
+        let source = input.get("source").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if source.is_empty() {
+            return bad("'files' (or 'source') is required: attach at least one file to convert");
+        }
+        let resolved = grant.readable(source).map_err(|e| acp::Error { code: "INVALID_INPUT", message: e.message })?;
+        let name = input.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(|n| n.to_string())
+            .or_else(|| resolved.file_stem().map(|s| s.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "file".into());
+        sources.push((resolved, name));
+    }
+
+    // Parse every source.
+    let mut parsed: Vec<(String, Vec<String>, Vec<Vec<String>>)> = Vec::new();
+    for (path, name) in &sources {
+        let (cols, rows) = export_table(path).map_err(|e| acp::Error { code: "INVALID_INPUT", message: format!("{}: {e}", path.display()) })?;
+        if rows.is_empty() {
+            continue;
+        }
+        // Sheet names read better without the extension; the file list keeps the stem too.
+        let sheet = std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| name.clone());
+        parsed.push((sheet, cols, rows));
+    }
+    if parsed.is_empty() {
+        return bad("the attached files have no rows to export");
+    }
+
+    let merge = input.get("merge").and_then(Value::as_bool).unwrap_or(false);
+    let sheets: Vec<(String, Vec<String>, Vec<Vec<String>>)> = if merge {
+        let mut columns = vec!["Source".to_string()];
+        for (_, cols, _) in &parsed {
+            for c in cols {
+                if !columns.iter().any(|x| x == c) {
+                    columns.push(c.clone());
+                }
+            }
+        }
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for (name, cols, rs) in &parsed {
+            for r in rs {
+                let mut row = vec![name.clone()];
+                for c in columns.iter().skip(1) {
+                    let idx = cols.iter().position(|x| x == c);
+                    row.push(idx.and_then(|i| r.get(i).cloned()).unwrap_or_default());
+                }
+                rows.push(row);
+            }
+        }
+        vec![("All files".to_string(), columns, rows)]
+    } else {
+        parsed.clone()
+    };
+
+    let dest_arg = input.get("dest").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let dest_dir = if dest_arg.is_empty() { grant.writable(".") } else { grant.writable(dest_arg) }
+        .map_err(|e| acp::Error { code: "INVALID_INPUT", message: e.message })?;
+    let requested = input.get("name").and_then(Value::as_str).unwrap_or("");
+    let wanted = if sources.len() == 1 {
+        output_name(requested, &sources[0].0)
+    } else {
+        let base = if requested.trim().is_empty() {
+            let first = sources[0].0.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "export".into());
+            format!("{first}-and-{}", sources.len().saturating_sub(1))
+        } else {
+            requested.to_string()
+        };
+        let stem = std::path::Path::new(&base).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(base);
+        let clean: String = stem.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control()).take(80).collect();
+        format!("{}.xlsx", if clean.trim().is_empty() { "export" } else { clean.trim() })
+    };
+    let mut out_path = dest_dir.join(&wanted);
+    if out_path.exists() {
+        let stem = wanted.strip_suffix(".xlsx").unwrap_or(&wanted).to_string();
+        for n in 2..1000 {
+            let candidate = dest_dir.join(format!("{stem} ({n}).xlsx"));
+            if !candidate.exists() {
+                out_path = candidate;
+                break;
+            }
+        }
+    }
+    let plan = json!({
+        "action": "listing.export",
+        "files": parsed.iter().map(|(n, _, r)| json!({"name": n, "rows": r.len()})).collect::<Vec<_>>(),
+        "dest": out_path.display().to_string(),
+        "mode": if merge { "merge" } else { "sheets" },
+        "sheets": sheets.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>()
+    });
+    if grant.approval_required() && !acp::approved(input) {
+        return acp::needs_approval(plan);
+    }
+    let written = tools::table::write_workbook(&out_path, &sheets)
+        .map_err(|e| acp::Error { code: "INTERNAL", message: e })?;
+    Ok(json!({
+        "status": "ok",
+        "path": out_path.display().to_string(),
+        "files": parsed.iter().map(|(n, cols, r)| json!({"name": n, "rows": r.len(), "columns": cols})).collect::<Vec<_>>(),
+        "sheets": written["sheets"],
+        "rows": written["rows_written"],
+        "mode": if merge { "merge" } else { "sheets" },
+        "bytes": written["bytes"],
+        "side_effect": true
+    }))
+}
+
+fn listing_export(input: &Value) -> Result {
+    listing_export_with(input, &acp::Grant::from_env())
+}
+
 struct RealEstate;
 
 impl Component for RealEstate {
@@ -190,11 +427,12 @@ impl Component for RealEstate {
         "real-estate"
     }
     fn capabilities(&self) -> Vec<&'static str> {
-        vec!["listing.price", "property.search", "listing.read", "listing.feedback"]
+        vec!["listing.price", "property.search", "listing.read", "listing.feedback", "listing.export"]
     }
     fn invoke(&mut self, cap: &str, input: &Value, core: &mut Core) -> Result {
         match cap {
             "listing.feedback" => feedback(input),
+            "listing.export" => listing_export(input),
             "listing.price" => {
                 let texts = input["texts"].as_array().ok_or_else(|| acp::Error { code: "INVALID_INPUT", message: "'texts' must be an array".into() })?;
                 let prices: Vec<Value> = texts
@@ -249,6 +487,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn export_names_are_confined_to_one_xlsx_file_name() {
+        let src = PathBuf::from(r"C:\data\myplaces.kml");
+        assert_eq!(output_name("", &src), "myplaces.xlsx");
+        assert_eq!(output_name("عقارات وهران.kml", &src), "عقارات وهران.xlsx");
+        for bad in ["..\\..\\evil", "a/b", "x:y", "   "] {
+            let n = output_name(bad, &src);
+            assert!(n.ends_with(".xlsx"));
+            assert!(!n.contains(['/', '\\', ':']), "{n}");
+            assert!(n.len() > 5);
+        }
+    }
+
+    #[test]
+    fn json_rows_become_a_table_with_every_key_a_column() {
+        let (cols, rows) = json_table(r#"[{"a":1,"b":"x"},{"b":"y","c":true}]"#, false).unwrap();
+        assert_eq!(cols, vec!["a", "b", "c"]);
+        assert_eq!(rows, vec![vec!["1", "x", ""], vec!["", "y", "true"]]);
+        let (cols, rows) = json_table("{\"a\":1}\n{\"a\":2}\n", true).unwrap();
+        assert_eq!(cols, vec!["a"]);
+        assert_eq!(rows, vec![vec!["1"], vec!["2"]]);
     }
 
     #[test]

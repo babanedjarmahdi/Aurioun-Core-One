@@ -25,6 +25,8 @@ from peft import LoraConfig, get_peft_model
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 FIELDS = ["property_type", "status", "deed_type", "location", "area_m2", "price_in_million", "price_per_meter", "phone"]
+# Structured fields of the agency schema, scored by equality of their JSON form.
+EXTRA_FIELDS = ["deal", "area_parts", "price_bargain", "price_estimated", "utilities"]
 
 
 def load(path):
@@ -53,13 +55,14 @@ def evaluate(model, tok, val, label, limit=None):
     model.eval()
     rows = val if limit is None else val[:limit]
     per_field = {f: [0, 0] for f in FIELDS}
+    extra = {f: [0, 0] for f in EXTRA_FIELDS}
     parsed = listings = qty_ok = qty_n = 0
     samples = []
     t0 = time.time()
     for ex in rows:
         prompt = tok.apply_chat_template(ex["messages"][:-1], tokenize=False, add_generation_prompt=True)
         inp = tok(prompt, return_tensors="pt", add_special_tokens=False).to(model.device)
-        out = model.generate(**inp, max_new_tokens=160 if ex["task"] == "listing" else 8, do_sample=False, pad_token_id=tok.eos_token_id)
+        out = model.generate(**inp, max_new_tokens=420 if ex["task"] == "listing" else 8, do_sample=False, pad_token_id=tok.eos_token_id)
         text = tok.decode(out[0, inp["input_ids"].shape[1]:], skip_special_tokens=True).strip()
         gold = ex["messages"][-1]["content"]
         if ex["task"] == "quantity":
@@ -82,9 +85,14 @@ def evaluate(model, tok, val, label, limit=None):
         for f in FIELDS:
             per_field[f][1] += 1
             per_field[f][0] += same(j.get(f), g.get(f))
+        for f in EXTRA_FIELDS:
+            extra[f][1] += 1
+            extra[f][0] += same(json.dumps(j.get(f), sort_keys=True, ensure_ascii=False),
+                                json.dumps(g.get(f), sort_keys=True, ensure_ascii=False))
     res = {"label": label, "n": len(rows), "seconds": round(time.time() - t0, 1),
            "listing_json_parse_rate": round(parsed / max(listings, 1), 3),
            "listing_field_accuracy": {f: round(c / max(n, 1), 3) for f, (c, n) in per_field.items()},
+           "listing_extra_field_accuracy": {f: round(c / max(n, 1), 3) for f, (c, n) in extra.items()},
            "listing_mean_field_accuracy": round(sum(c for c, _ in per_field.values()) / max(sum(n for _, n in per_field.values()), 1), 3),
            "quantity_accuracy": round(qty_ok / max(qty_n, 1), 3), "quantity_n": qty_n, "error_samples": samples}
     model.train()
@@ -103,6 +111,10 @@ def main():
     ap.add_argument("--micro", type=int, default=4)
     ap.add_argument("--max-len", type=int, default=768)
     ap.add_argument("--skip-base-eval", action="store_true")
+    ap.add_argument("--eval-limit", type=int, default=0,
+                    help="score only the first N validation examples (0 = all). Generation on a 1B "
+                         "MoE is ~2 tok/s under transformers, so score the full set with llama.cpp "
+                         "after exporting the adapter instead.")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     torch.manual_seed(0)
@@ -113,7 +125,7 @@ def main():
     val = load(os.path.join(a.data, "val.jsonl"))
     print(f"train {len(train)}  val {len(val)}  device {torch.cuda.get_device_name(0)}", flush=True)
     if not a.skip_base_eval:
-        base = evaluate(model, tok, val, "base")
+        base = evaluate(model, tok, val, "base", limit=a.eval_limit or None)
         json.dump(base, open(os.path.join(a.out, "eval_base.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         print("base:", {k: base[k] for k in ("listing_json_parse_rate", "listing_mean_field_accuracy", "quantity_accuracy")}, flush=True)
     cfg = LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.05, target_modules=["q_proj", "k_proj", "v_proj", "o_proj"], task_type="CAUSAL_LM")
@@ -153,7 +165,7 @@ def main():
     model.save_pretrained(a.out)
     tok.save_pretrained(a.out)
     json.dump({"args": vars(a), "steps": total, "log": log, "train_seconds": round(time.time() - t0)}, open(os.path.join(a.out, "train_log.json"), "w"), indent=1)
-    res = evaluate(model, tok, val, "lora")
+    res = evaluate(model, tok, val, "lora", limit=a.eval_limit or None)
     json.dump(res, open(os.path.join(a.out, "eval_lora.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("lora:", {k: res[k] for k in ("listing_json_parse_rate", "listing_mean_field_accuracy", "quantity_accuracy")}, flush=True)
     print("fields:", res["listing_field_accuracy"], flush=True)

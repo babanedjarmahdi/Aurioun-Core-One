@@ -46,6 +46,19 @@ pub fn routable(entries: &[Entry]) -> Vec<(String, String, String, Vec<String>)>
     out
 }
 
+/// True when some usable capability is declared by examples alone (no keywords). Such a
+/// capability is invisible to the intent model and to the prefix rules, so the encoder's
+/// embedding is the only layer that can reach it.
+pub fn has_examples_only(entries: &[Entry]) -> bool {
+    entries
+        .iter()
+        .filter(|e| e.usable())
+        .filter_map(|e| e.manifest.as_ref())
+        .flat_map(|m| &m.capabilities)
+        .filter_map(|c| c.routing.as_ref())
+        .any(|r| !r.examples.is_empty() && r.keywords.is_empty())
+}
+
 /// Identifies the set of examples and the encoder that embedded them.
 pub fn fingerprint(caps: &[(String, String, String, Vec<String>)], encoder: &str) -> String {
     let mut h = DefaultHasher::new();

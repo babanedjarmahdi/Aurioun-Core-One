@@ -17,7 +17,7 @@
 //! | DELETE | /v1/components/{id}/versions/{v}       |                               |
 //! | POST   | /v1/diagnose                           |                               |
 //! | POST   | /v1/refresh                            |                               |
-//! | POST   | /v1/ask                                | {"text": s}                   |
+//! | POST   | /v1/ask                                | {"request", "files"?}         |
 //! | POST   | /v1/invoke                             | {"capability", "input", "component"?} |
 //! | POST   | /v1/memory                             | {"text": s}                   |
 //! | GET    | /v1/memory?q=...&k=5                   |                               |
@@ -30,7 +30,7 @@
 //! Loopback only (`127.0.0.1`). When `api_token` (or `AURIOUN_API_TOKEN`) is set,
 //! bearer authentication is enforced on `/v1/*` (except `/v1/health`) and `/files/*`.
 
-use crate::engine::Engine;
+use crate::engine::{AttachmentInput, Engine};
 use crate::error::{CoreError, ErrorCode, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -40,11 +40,41 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const MAX_BODY: usize = 4 * 1024 * 1024;
+// Several attachments can arrive in one JSON body (base64 is ~4/3 of the bytes).
+const MAX_BODY: usize = 32 * 1024 * 1024;
+const MAX_FILES: usize = 32;
+const MAX_FILE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_REQUEST_LINE: usize = 8 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+
+/// Standard base64 (with padding). Small enough to keep the Core dependency-free.
+fn decode_base64(s: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Err(CoreError::new(ErrorCode::BadRequest, "file data is not valid base64")),
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
 
 pub struct Request {
     pub method: String,
@@ -149,6 +179,11 @@ fn read_request(stream: &mut TcpStream, cfg: &crate::config::Config) -> Result<R
     }
     if len > MAX_BODY {
         return Err(CoreError::new(ErrorCode::BadRequest, "body too large"));
+    }
+    // A read request carries nothing: refusing a body keeps a public route (`GET /v1/health`)
+    // from making the server buffer 32 MiB per connection before any check runs.
+    if matches!(method.as_str(), "GET" | "HEAD") && len > 0 {
+        return Err(CoreError::new(ErrorCode::BadRequest, "GET must not carry a body"));
     }
     let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
     let query: Vec<(String, String)> = qs
@@ -345,15 +380,50 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
                 Value::String(s) => s.clone(),
                 other => serde_json::to_string_pretty(other).unwrap_or_default(),
             }).unwrap_or_default();
-
-            let combined = match (req_text.trim(), data_text.trim()) {
-                ("", "") => return (Err(CoreError::new(ErrorCode::BadRequest, "body needs 'request', 'text', or 'data'")), false),
-                ("", d) => d.to_string(),
-                (r, "") => r.to_string(),
-                (r, d) => format!("{r}\n\n{d}"),
-            };
-            Ok(engine.ask(&combined))
+            let conversation = req.body.get("conversation").and_then(Value::as_str);
+            // Several files: `files: [{name, base64|text}]` (the console reads binary files
+            // as base64; text files may be sent as `text`). The legacy `data`/`file_name`
+            // pair below stays for one text file.
+            let mut files: Vec<AttachmentInput> = Vec::new();
+            if let Some(arr) = req.body.get("files").and_then(Value::as_array) {
+                if arr.len() > MAX_FILES {
+                    return (Err(CoreError::new(ErrorCode::BadRequest, format!("at most {MAX_FILES} files per request"))), false);
+                }
+                for f in arr {
+                    let name = f.get("name").and_then(Value::as_str).unwrap_or("attachment");
+                    let bytes = if let Some(t) = f.get("text").and_then(Value::as_str) {
+                        t.as_bytes().to_vec()
+                    } else if let Some(b) = f.get("base64").and_then(Value::as_str) {
+                        match decode_base64(b) {
+                            Ok(v) => v,
+                            Err(e) => return (Err(e), false),
+                        }
+                    } else if let Some(d) = f.get("data").and_then(Value::as_str) {
+                        d.as_bytes().to_vec()
+                    } else {
+                        continue;
+                    };
+                    if bytes.len() > MAX_FILE_BYTES {
+                        return (Err(CoreError::new(ErrorCode::BadRequest, format!("file '{name}' is larger than 24 MB"))), false);
+                    }
+                    files.push(AttachmentInput { name: name.to_string(), bytes });
+                }
+            }
+            if !files.is_empty() {
+                return (Ok(engine.ask_with_attachments(req_text, &files, conversation)), false);
+            }
+            if req_text.trim().is_empty() && data_text.trim().is_empty() {
+                return (Err(CoreError::new(ErrorCode::BadRequest, "body needs 'request', 'text', 'data' or 'files'")), false);
+            }
+            // The attachment is answered over but never decides the route (see `ask_full`).
+            // The console sends the attached file's name so it is saved under it.
+            let file_name = req.body.get("file_name").and_then(Value::as_str)
+                .or_else(|| req.body.get("file").and_then(|f| f.get("name")).and_then(Value::as_str));
+            Ok(engine.ask_full(req_text, &data_text, conversation, file_name))
         }
+        ("GET", ["v1", "conversations"]) => Ok(engine.conversations()),
+        ("GET", ["v1", "conversations", id]) => engine.conversation(id),
+        ("DELETE", ["v1", "conversations", id]) => engine.clear_conversation(id),
         ("POST", ["v1", "invoke"]) => body_str(req, "capability").and_then(|c| {
             engine.invoke(c, req.body.get("input").unwrap_or(&Value::Null), req.body.get("component").and_then(Value::as_str))
         }),
@@ -513,6 +583,14 @@ mod tests {
             content_type: ct.map(String::from),
             authorization: None,
         }
+    }
+
+    #[test]
+    fn base64_decodes_attachments() {
+        assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(decode_base64("aGVs\nbG8=").unwrap(), b"hello");
+        assert!(decode_base64("").unwrap().is_empty());
+        assert!(decode_base64("!!!").is_err());
     }
 
     #[test]
@@ -691,10 +769,10 @@ mod tests {
     /// Sends only the request head, with a large Content-Length and no body, and returns the
     /// status. The server must answer 401 without waiting for the body: authentication happens
     /// before any body byte is read.
-    fn http_head_only(port: u16, path: &str, content_length: usize) -> u16 {
+    fn http_head_only(port: u16, method: &str, path: &str, content_length: usize) -> u16 {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let raw = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {content_length}\r\n\r\n");
+        let raw = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {content_length}\r\n\r\n");
         s.write_all(raw.as_bytes()).unwrap();
         let mut resp = String::new();
         s.read_to_string(&mut resp).unwrap();
@@ -859,7 +937,10 @@ mod tests {
         assert_eq!(st_shut_bad, 401);
 
         // The head alone is enough to get 401: the 4 MiB body is never read.
-        assert_eq!(http_head_only(port, "/v1/ask", 4 * 1024 * 1024), 401);
+        assert_eq!(http_head_only(port, "POST", "/v1/ask", 4 * 1024 * 1024), 401);
+
+        // A public read route cannot be used to make the server buffer a 32 MiB body either.
+        assert_eq!(http_head_only(port, "GET", "/v1/health", 32 * 1024 * 1024), 400);
         let (st_shut_ok, _, _) = http_call(port, "POST", "/v1/shutdown", Some("Bearer loopback-secret-42"), Some("{}"));
         assert_eq!(st_shut_ok, 200);
         srv.join().unwrap().unwrap();

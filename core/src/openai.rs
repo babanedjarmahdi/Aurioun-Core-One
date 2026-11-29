@@ -38,6 +38,33 @@ pub fn last_user_text(body: &Value) -> Option<String> {
         .filter(|t| !t.trim().is_empty())
 }
 
+/// The user/assistant messages before the last user message, as conversation turns.
+/// System, developer and tool messages are not conversation and are dropped.
+pub fn history_before_last_user(body: &Value) -> Vec<crate::conversation::Turn> {
+    let Some(all) = body.get("messages").and_then(Value::as_array) else { return Vec::new() };
+    let last_user = all.iter().rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    let Some(last_user) = last_user else { return Vec::new() };
+    let mut out: Vec<crate::conversation::Turn> = all[..last_user]
+        .iter()
+        .filter_map(|m| {
+            let role = match m.get("role").and_then(Value::as_str)? {
+                "user" => "user",
+                "assistant" => "core",
+                _ => return None,
+            };
+            let text = text_of(m.get("content").unwrap_or(&Value::Null));
+            (!text.trim().is_empty()).then(|| crate::conversation::Turn { at: 0, role: role.to_string(), text: crate::conversation::clip(&text) })
+        })
+        .collect();
+    if out.len() > 12 {
+        out.drain(..out.len() - 12);
+    }
+    while out.iter().map(|t| t.text.chars().count()).sum::<usize>() > 4_000 {
+        out.remove(0);
+    }
+    out
+}
+
 fn scalar(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -242,7 +269,10 @@ pub fn complete(engine: &Engine, body: &Value) -> Result<Completion, String> {
         // Troubleshooting only: keep the last request body (it may contain the user's text).
         let _ = std::fs::write(path, serde_json::to_string_pretty(body).unwrap_or_default());
     }
-    let reply = if is_title_request(body) { title_for(&text) } else { render(&engine.ask(&text)) };
+    // Chat clients send the whole conversation each turn: give the earlier user/assistant
+    // messages to the Core so a follow-up ("and the second one?") keeps its context.
+    let history = history_before_last_user(body);
+    let reply = if is_title_request(body) { title_for(&text) } else { render(&engine.ask_with_history(&text, &history)) };
     let id = format!(
         "chatcmpl-{}",
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
@@ -281,6 +311,25 @@ mod tests {
         assert_eq!(last_user_text(&b).unwrap(), "second\npart");
         assert!(last_user_text(&json!({"messages": [{"role": "user", "content": "  "}]})).is_none());
         assert!(last_user_text(&json!({})).is_none());
+    }
+
+    #[test]
+    fn history_before_the_last_user_message_drops_system_and_tool_messages() {
+        let b = json!({"messages": [
+            {"role": "system", "content": "be nice"},
+            {"role": "user", "content": "premier"},
+            {"role": "assistant", "content": "réponse"},
+            {"role": "tool", "content": "tool output"},
+            {"role": "user", "content": "et ensuite ?"}
+        ]});
+        let h = history_before_last_user(&b);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].role, "user");
+        assert_eq!(h[0].text, "premier");
+        assert_eq!(h[1].role, "core");
+        assert_eq!(h[1].text, "réponse");
+        assert!(history_before_last_user(&json!({"messages": [{"role": "user", "content": "seul"}]})).is_empty());
+        assert!(history_before_last_user(&json!({})).is_empty());
     }
 
     #[test]

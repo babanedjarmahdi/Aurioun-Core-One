@@ -1,0 +1,411 @@
+{
+  "name": "algerian-property-types",
+  "version": "0.1.0",
+  "updated": "2026-11-23",
+  "description": "Property types of the Algerian market as the agency uses them, with their spellings (Arabic, Darija, French) and the relations between them. Data only: rules, search and matching read it; no code holds this vocabulary.",
+  "principles": [
+    "The type is the word the record uses; it is never inferred from the deed (deed and property type are separate fields).",
+    "Land kinds (أرض, جنان, مستثمرة, استصلاح فلاحي, مزرعة) stay as written; they are all land through is_a.",
+    "Construction stages are types of their own: أرض -> بلاطفورم -> كركاس -> سومي فيني -> سومي فيني افونسي -> منزل.",
+    "A composite type names every unit sold together; كراج + شقة only when the apartment is said to be above the garage (or named literally), otherwise منزل + كراج.",
+    "weak_variants (دار, حوش, فيني, قطعة) count only when no other type word is present: they also name parts of a house (وسط الدار, حوش) or of anything."
+  ],
+  "types": [
+    {
+      "id": "land",
+      "label": "أرض",
+      "variants": [
+        "أرض",
+        "ارض",
+        "ارص",
+        "رض",
+        "قطعة أرض",
+        "قطعة ارض",
+        "بلان",
+        "بلانات",
+        "lot",
+        "terrain"
+      ],
+      "group": "land",
+      "weak_variants": [
+        "قطعة",
+        "قطعتين"
+      ]
+    },
+    {
+      "id": "garden",
+      "label": "جنان",
+      "variants": [
+        "جنان",
+        "terrain agricole planté"
+      ],
+      "group": "land",
+      "note": "planted land, usually palms and citrus"
+    },
+    {
+      "id": "farm_holding",
+      "label": "مستثمرة",
+      "variants": [
+        "مستثمرة",
+        "مستثمرة فلاحية",
+        "exploitation agricole"
+      ],
+      "group": "land"
+    },
+    {
+      "id": "reclamation",
+      "label": "استصلاح فلاحي",
+      "variants": [
+        "استصلاح فلاحي",
+        "استصلاح",
+        "mise en valeur"
+      ],
+      "group": "land"
+    },
+    {
+      "id": "farm",
+      "label": "مزرعة",
+      "variants": [
+        "مزرعة",
+        "ferme"
+      ],
+      "group": "land"
+    },
+    {
+      "id": "platform",
+      "label": "بلاطفورم",
+      "variants": [
+        "بلاطفورم",
+        "بلاط فورم",
+        "بلاتفورم",
+        "بلط فورم",
+        "ضالة",
+        "plateforme",
+        "dalle"
+      ],
+      "group": "land",
+      "note": "slab or foundation with pillars only; closer to land than to كركاس"
+    },
+    {
+      "id": "carcass",
+      "label": "كركاس",
+      "variants": [
+        "كركاس",
+        "كركاسة",
+        "كاركاس",
+        "carcasse"
+      ],
+      "group": "house",
+      "note": "structure built, not finished; sold as such"
+    },
+    {
+      "id": "semi_finished",
+      "label": "سومي فيني",
+      "variants": [
+        "سومي فيني",
+        "semi fini",
+        "semi-fini"
+      ],
+      "group": "house",
+      "note": "structure plus some finishing (rendered walls, ground slab, ...)"
+    },
+    {
+      "id": "semi_finished_advanced",
+      "label": "سومي فيني افونسي",
+      "variants": [
+        "سومي فيني افونسي",
+        "semi fini avancé",
+        "semi-fini avancé"
+      ],
+      "group": "house",
+      "note": "almost ready to live in"
+    },
+    {
+      "id": "house",
+      "label": "منزل",
+      "variants": [
+        "منزل",
+        "منزلين",
+        "منازل",
+        "maison"
+      ],
+      "group": "house",
+      "note": "finished house",
+      "weak_variants": [
+        "دار",
+        "حوش",
+        "فيني"
+      ]
+    },
+    {
+      "id": "villa",
+      "label": "فيلا",
+      "variants": [
+        "فيلا",
+        "villa"
+      ],
+      "group": "house"
+    },
+    {
+      "id": "apartment",
+      "label": "شقة",
+      "variants": [
+        "شقة",
+        "شقق",
+        "ابارتمون",
+        "ابارتمو",
+        "أبارتمون",
+        "ابارتمان",
+        "appartement",
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5",
+        "سيبر بوزي",
+        "سيبربوزي",
+        "superposé"
+      ],
+      "group": "apartment",
+      "note": "includes an apartment that belongs to a house (F3 انديفيديال) and the upper unit of a superposé house"
+    },
+    {
+      "id": "studio",
+      "label": "ستوديو",
+      "variants": [
+        "ستوديو",
+        "استيديو",
+        "studio"
+      ],
+      "group": "apartment"
+    },
+    {
+      "id": "garage",
+      "label": "كراج",
+      "variants": [
+        "كراج",
+        "قراج",
+        "غراج",
+        "كراجات",
+        "قراجات",
+        "garage"
+      ],
+      "group": "commercial"
+    },
+    {
+      "id": "shop",
+      "label": "محل تجاري",
+      "variants": [
+        "محل",
+        "محل تجاري",
+        "محلين",
+        "حانوت",
+        "local",
+        "local commercial"
+      ],
+      "group": "commercial"
+    },
+    {
+      "id": "warehouse",
+      "label": "مستودع",
+      "variants": [
+        "مستودع",
+        "هنقار",
+        "hangar",
+        "dépôt"
+      ],
+      "group": "commercial",
+      "note": "no example in the real data yet"
+    },
+    {
+      "id": "building",
+      "label": "عمارة",
+      "variants": [
+        "عمارة",
+        "immeuble"
+      ],
+      "group": "building",
+      "note": "no example in the real data yet"
+    }
+  ],
+  "composites": [
+    {
+      "label": "كراج + شقة",
+      "parts": [
+        "garage",
+        "apartment"
+      ],
+      "variants": [
+        "قراج وابارتمون",
+        "غراج + ابارتمان",
+        "قراج+ أبارتمون"
+      ]
+    },
+    {
+      "label": "منزل + كراج",
+      "parts": [
+        "house",
+        "garage"
+      ],
+      "variants": [
+        "منزل + غراج"
+      ]
+    },
+    {
+      "label": "منزل + محل تجاري",
+      "parts": [
+        "house",
+        "shop"
+      ],
+      "variants": [
+        "محل + منزل",
+        "منازل + محل"
+      ]
+    },
+    {
+      "label": "محل تجاري + شقة",
+      "parts": [
+        "shop",
+        "apartment"
+      ],
+      "variants": [
+        "محل + f3",
+        "محل + ابارتمون"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "garden",
+      "rel": "is_a",
+      "to": "land"
+    },
+    {
+      "from": "farm_holding",
+      "rel": "is_a",
+      "to": "land"
+    },
+    {
+      "from": "reclamation",
+      "rel": "is_a",
+      "to": "land"
+    },
+    {
+      "from": "farm",
+      "rel": "is_a",
+      "to": "land"
+    },
+    {
+      "from": "platform",
+      "rel": "near",
+      "to": "land"
+    },
+    {
+      "from": "villa",
+      "rel": "is_a",
+      "to": "house"
+    },
+    {
+      "from": "studio",
+      "rel": "near",
+      "to": "apartment"
+    },
+    {
+      "from": "land",
+      "rel": "stage_next",
+      "to": "platform"
+    },
+    {
+      "from": "platform",
+      "rel": "stage_next",
+      "to": "carcass"
+    },
+    {
+      "from": "carcass",
+      "rel": "stage_next",
+      "to": "semi_finished"
+    },
+    {
+      "from": "semi_finished",
+      "rel": "stage_next",
+      "to": "semi_finished_advanced"
+    },
+    {
+      "from": "semi_finished_advanced",
+      "rel": "stage_next",
+      "to": "house"
+    },
+    {
+      "from": "apartment",
+      "rel": "part_of",
+      "to": "house",
+      "note": "an apartment can belong to a house"
+    },
+    {
+      "from": "garage",
+      "rel": "part_of",
+      "to": "house"
+    },
+    {
+      "from": "apartment",
+      "rel": "part_of",
+      "to": "building"
+    },
+    {
+      "from": "shop",
+      "rel": "part_of",
+      "to": "building"
+    }
+  ],
+  "search": {
+    "rule": "A request for type X matches X, every type that is_a X, and every composite with X as a part. Types one stage_next step away and 'near' types are offered as alternatives with a lower score.",
+    "examples": [
+      {
+        "request": "أرض",
+        "matches": [
+          "أرض",
+          "جنان",
+          "مستثمرة",
+          "استصلاح فلاحي",
+          "مزرعة"
+        ],
+        "alternatives": [
+          "بلاطفورم"
+        ]
+      },
+      {
+        "request": "منزل",
+        "matches": [
+          "منزل",
+          "فيلا",
+          "منزل + كراج",
+          "منزل + محل تجاري"
+        ],
+        "alternatives": [
+          "سومي فيني افونسي"
+        ]
+      },
+      {
+        "request": "كركاس",
+        "matches": [
+          "كركاس"
+        ],
+        "alternatives": [
+          "بلاطفورم",
+          "سومي فيني"
+        ]
+      },
+      {
+        "request": "شقة",
+        "matches": [
+          "شقة",
+          "كراج + شقة",
+          "محل تجاري + شقة"
+        ],
+        "alternatives": [
+          "ستوديو"
+        ]
+      }
+    ]
+  }
+}

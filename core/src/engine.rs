@@ -3,6 +3,7 @@
 //! are thin layers over this type, so a GUI built on the API can do anything the CLI can.
 
 use crate::config::Config;
+use crate::conversation::{self, Conversations, Turn};
 use crate::error::{err, CoreError, ErrorCode, Result};
 use crate::logic;
 use crate::memory::{FileMemory, MemoryFilter, MemoryProvider, MemoryScope};
@@ -26,22 +27,166 @@ pub struct Engine {
     /// Taken by `attach`, which starts the event bus.
     event_rx: Mutex<Option<std::sync::mpsc::Receiver<Value>>>,
     memory: Box<dyn MemoryProvider>,
+    /// Conversation turns kept between requests (`data/conversations`).
+    pub conversations: Conversations,
     started: Instant,
     /// Routing-by-meaning index of the installed capabilities' examples (built on first
     /// use, cached in `data/routing-index.json`, rebuilt when components change).
     semantic: Mutex<Option<Arc<router::Index>>>,
 }
 
+/// Turns of the conversation given to the language model, newest last.
+const HISTORY_TURNS: usize = 12;
+/// Characters of conversation given to the language model (a small local context).
+const HISTORY_CHARS: usize = 4_000;
+
+/// A file the user attached to a request. It is written under `data/files/uploads` so an
+/// Expert can read it as a file (the console sends its bytes inline).
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub path: std::path::PathBuf,
+    pub name: String,
+}
+
+/// A file as the API/console sent it, before it is written on disk.
+#[derive(Debug, Clone)]
+pub struct AttachmentInput {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The Desktop folder this user actually sees (OneDrive redirects it on many machines).
+fn desktop_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from)?;
+    let redirected = home.join("OneDrive").join("Desktop");
+    if redirected.is_dir() {
+        return Some(redirected);
+    }
+    let plain = home.join("Desktop");
+    plain.is_dir().then_some(plain)
+}
+
+/// One harmless file name (no separators, no traversal, no control characters).
+fn safe_file_name(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control())
+        .take(100)
+        .collect();
+    s = s.trim().trim_matches('.').trim().to_string();
+    if s.is_empty() {
+        s = "attachment".into();
+    }
+    // A Windows device name (CON, NUL, COM1 …) is the device even inside a directory and with
+    // an extension, so `CON.txt` would block on console input. Never let a caller pick one.
+    if core_is_reserved_name(&s) {
+        s = format!("_{s}");
+    }
+    s
+}
+
+/// True for the Win32 device names, compared on the stem before the first dot.
+fn core_is_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches([' ', '.']).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit())
+}
+
+/// The extension to give an attachment the console did not name.
+fn attachment_ext(text: &str) -> &'static str {
+    let head = text.trim_start();
+    if head.starts_with("<?xml") || head.starts_with("<kml") {
+        return if text.contains("<Placemark") { "kml" } else { "xml" };
+    }
+    if head.starts_with('{') || head.starts_with('[') {
+        return "json";
+    }
+    let first = text.lines().next().unwrap_or("");
+    if first.matches('\t').count() >= 1 {
+        return "tsv";
+    }
+    if first.matches(',').count() >= 1 || first.matches(';').count() >= 2 {
+        return "csv";
+    }
+    "txt"
+}
+
+
+/// Characters of conversation plus request given to the local model in one fallback turn.
+/// The installed models hold a 4,096-token context and Arabic runs at roughly two
+/// characters per token, so 6,000 characters leave room for the system prompt and the
+/// answer. Without this, a pasted 25 KB file was refused with "exceeds the available
+/// context size" instead of being read as far as it fits.
+const FALLBACK_PROMPT_CHARS: usize = 6_000;
+/// Space always kept for the request itself, even when the conversation is long.
+const FALLBACK_MIN_ASKED_CHARS: usize = 1_500;
+
+/// The newest turns that fit in `total - min_asked` characters (oldest first), and how many
+/// characters are left for the request.
+fn fit_history<'a>(history: &'a [Turn], total: usize, min_asked: usize) -> (Vec<&'a Turn>, usize) {
+    let mut used = 0usize;
+    let mut kept = Vec::new();
+    for t in history.iter().rev() {
+        let n = t.text.chars().count();
+        if used + n > total.saturating_sub(min_asked) {
+            break;
+        }
+        used += n;
+        kept.push(t);
+    }
+    kept.reverse();
+    (kept, total - used)
+}
+
+/// `text` cut to at most `max` characters, on a character boundary, marked with `…`.
+fn fit_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// The text that decides routing: what the user asked, never the attachment they sent.
+/// With no request of its own (the console allows a bare file), the attachment is all the
+/// user gave and is routed on.
+fn routing_text<'a>(request: &'a str, combined: &'a str) -> &'a str {
+    if request.trim().is_empty() {
+        combined
+    } else {
+        request.trim()
+    }
+}
+
 fn ms(t: Instant) -> f64 {
     (t.elapsed().as_secs_f64() * 1000.0 * 1000.0).round() / 1000.0
 }
 
-fn fill_template(t: &Value, text: &str) -> Value {
+fn fill_template(t: &Value, text: &str, attachments: &[Attachment]) -> Value {
     match t {
         Value::String(s) if s == "$TEXT" => Value::String(text.to_string()),
-        Value::String(s) => Value::String(s.replace("$TEXT", text)),
-        Value::Array(a) => Value::Array(a.iter().map(|v| fill_template(v, text)).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), fill_template(v, text))).collect()),
+        // A whole value: the list of files, usable as a JSON array in an input template.
+        Value::String(s) if s == "$ATTACHMENTS" => Value::Array(
+            attachments.iter().map(|a| json!({"path": a.path.display().to_string(), "name": a.name})).collect(),
+        ),
+        Value::String(s) if s == "$ATTACHMENT_PATHS" => {
+            Value::Array(attachments.iter().map(|a| json!(a.path.display().to_string())).collect())
+        }
+        Value::String(s) if s == "$ATTACHMENT_NAMES" => Value::Array(attachments.iter().map(|a| json!(a.name)).collect()),
+        Value::String(s) => {
+            let mut out = s.replace("$TEXT", text);
+            if let Some(a) = attachments.first() {
+                // Longest name first: `$ATTACHMENT_NAME` contains `$ATTACHMENT`.
+                out = out.replace("$ATTACHMENT_NAME", &a.name).replace("$ATTACHMENT", &a.path.display().to_string());
+            }
+            if let Some(d) = desktop_dir() {
+                out = out.replace("$DESKTOP", &d.display().to_string());
+            }
+            Value::String(out)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(|v| fill_template(v, text, attachments)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), fill_template(v, text, attachments))).collect()),
         other => other.clone(),
     }
 }
@@ -119,7 +264,8 @@ impl Engine {
         let supervisor = Supervisor::new(cfg.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         supervisor.set_event_sink(tx);
-        Ok(Engine { supervisor, cfg, entries, recent_events: Arc::default(), event_rx: Mutex::new(Some(rx)), memory, started: Instant::now(), semantic: Mutex::new(None) })
+        let conversations = Conversations::new(&cfg.data_dir);
+        Ok(Engine { supervisor, cfg, entries, recent_events: Arc::default(), event_rx: Mutex::new(Some(rx)), memory, conversations, started: Instant::now(), semantic: Mutex::new(None) })
     }
 
     /// Re-read the registry from disk (after any administrative change).
@@ -151,30 +297,181 @@ impl Engine {
         self.ask_ctx(text, 0, &[])
     }
 
+    /// A request that carries an attachment (the web console sends the file inline).
+    ///
+    /// The attachment is part of what is answered over, but it never decides *which*
+    /// Expert answers: routing — including an Expert that declares `exclusive` routing and
+    /// takes the request whole — is judged on what the user asked. Before this split,
+    /// 25 KB of KML matched the order-list pattern of the commerce Expert and the whole
+    /// request was handed to it, which then timed out.
+    ///
+    /// With a `conversation` id the previous turns of that conversation are read first and
+    /// the new turn is stored afterwards.
+    pub fn ask_full(&self, request: &str, attachment: &str, conversation_id: Option<&str>, attachment_name: Option<&str>) -> Value {
+        let files = if attachment.trim().is_empty() {
+            Vec::new()
+        } else {
+            let name = attachment_name
+                .map(safe_file_name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("attachment.{}", attachment_ext(attachment)));
+            vec![AttachmentInput { name, bytes: attachment.as_bytes().to_vec() }]
+        };
+        self.ask_with_attachments(request, &files, conversation_id)
+    }
+
+    /// A request that carries one or more files (the console sends their bytes inline,
+    /// base64 for binary files). Every file is written under `data/files/uploads` and an
+    /// Expert reads it with its own fs grant; the request alone decides the route.
+    pub fn ask_with_attachments(&self, request: &str, files: &[AttachmentInput], conversation_id: Option<&str>) -> Value {
+        let saved = self.save_attachments(files);
+        let combined = if saved.is_empty() { request.to_string() } else { self.combine_with_files(request, &saved) };
+        let asked = if request.trim().is_empty() { combined.clone() } else { request.to_string() };
+        let routing = routing_text(&asked, &combined).to_string();
+        let Some(id) = conversation_id.and_then(conversation::clean_id) else {
+            return self.ask_routed(&combined, &routing, &[], &saved, 0, &[]);
+        };
+        let history = self.conversations.recent(&id, HISTORY_TURNS, HISTORY_CHARS);
+        let mut out = self.ask_routed(&combined, &routing, &history, &saved, 0, &[]);
+        let said = if request.trim().is_empty() { combined.as_str() } else { request };
+        let _ = self.conversations.append(&id, "user", said);
+        let _ = self.conversations.append(&id, "core", &crate::openai::render(&out));
+        out["conversation"] = json!({"id": id, "context_turns": history.len(), "stored_turns": history.len() + 2});
+        out
+    }
+
+    /// The request plus a short, bounded view of the files for the language-model fallback
+    /// and for `request.text`. Text files are included (up to 16 000 characters in total);
+    /// binary files contribute only their name and size.
+    fn combine_with_files(&self, request: &str, saved: &[Attachment]) -> String {
+        let mut out = request.trim().to_string();
+        let mut budget = 16_000usize;
+        for a in saved {
+            let ext = a.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let text = matches!(ext.as_str(), "txt" | "md" | "csv" | "tsv" | "json" | "jsonl" | "kml" | "xml" | "html" | "htm" | "log")
+                .then(|| std::fs::read_to_string(&a.path).ok().filter(|t| !t.contains('\0')))
+                .flatten();
+            match text {
+                Some(t) => {
+                    let take: String = t.chars().take(budget).collect();
+                    if !out.is_empty() {
+                        out.push_str("\n\n");
+                    }
+                    out.push_str(&format!("[file: {}]\n{}", a.name, take));
+                    budget = budget.saturating_sub(take.chars().count());
+                }
+                None => {
+                    let n = std::fs::metadata(&a.path).map(|m| m.len()).unwrap_or(0);
+                    if !out.is_empty() {
+                        out.push_str("\n\n");
+                    }
+                    out.push_str(&format!("[file: {} ({} bytes, binary)]", a.name, n));
+                }
+            }
+            if budget == 0 {
+                out.push_str("\n\n[more files attached]");
+                break;
+            }
+        }
+        out
+    }
+
+    /// Write every attachment under `data/files/uploads`; returns what was written.
+    fn save_attachments(&self, files: &[AttachmentInput]) -> Vec<Attachment> {
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        // One folder per request: each file keeps its own name, so an Expert sees
+        // `.../uploads/<stamp>/listings.csv` and not a timestamped file name.
+        // `create_dir`, not `create_dir_all`: it fails when the directory already exists, so two
+        // requests in the same millisecond cannot share a folder and read each other's bytes.
+        let base = self.cfg.data_dir.join("files").join("uploads");
+        let mut stamp: u128 = stamp;
+        let dir = loop {
+            let d = base.join(stamp.to_string());
+            match std::fs::create_dir(&d) {
+                Ok(()) => break d,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && stamp < u128::MAX => stamp += 1,
+                Err(_) => return Vec::new(),
+            }
+        };
+        let mut out = Vec::new();
+        for f in files.iter().take(32) {
+            let mut name = safe_file_name(&f.name);
+            if std::path::Path::new(&name).extension().is_none() {
+                let ext = match std::str::from_utf8(&f.bytes) {
+                    Ok(t) => attachment_ext(t),
+                    Err(_) => "bin",
+                };
+                name = format!("{name}.{ext}");
+            }
+            let mut path = dir.join(&name);
+            // Two attachments with the same name: keep both.
+            let mut n = 2;
+            while path.exists() {
+                let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| name.clone());
+                let ext = std::path::Path::new(&name).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+                path = dir.join(if ext.is_empty() { format!("{stem}-{n}") } else { format!("{stem}-{n}.{ext}") });
+                n += 1;
+            }
+            if std::fs::write(&path, &f.bytes).is_ok() {
+                out.push(Attachment { path, name });
+            }
+        }
+        out
+    }
+
+    /// Answer `text` with `history` as context, without keeping anything on disk (the
+    /// OpenAI-compatible endpoint carries the messages per request).
+    pub fn ask_with_history(&self, text: &str, history: &[Turn]) -> Value {
+        self.ask_routed(text, text, history, &[], 0, &[])
+    }
+
     pub(crate) fn ask_ctx(&self, text: &str, depth: u32, stack: &[String]) -> Value {
+        self.ask_routed(text, text, &[], &[], depth, stack)
+    }
+
+    fn ask_routed(&self, text: &str, routing: &str, history: &[Turn], attachments: &[Attachment], depth: u32, stack: &[String]) -> Value {
         let t0 = Instant::now();
         let entries = self.entries();
-        let norm = crate::text::normalize(understand::strip_quotes(text));
+        let norm = crate::text::normalize(understand::strip_quotes(routing));
         // A request an Expert takes whole (exclusive routing) is never split by the planner.
         let whole = understand::exclusive_route(&norm, &entries).is_some();
         let vocab = planner::Vocab::from_entries(&entries);
-        let clauses = if whole { vec![text.to_string()] } else { planner::split_with(understand::strip_quotes(text), &vocab) };
+        // With an attachment, `text` is the request plus the file and `routing` is the request
+        // alone. Splitting the combined text would let file content become its own clause and
+        // choose the Expert (a "remember …" line in a CSV became a memory write); so an
+        // attached request is never planned.
+        let clauses = if whole || text != routing { vec![text.to_string()] } else { planner::split_with(understand::strip_quotes(text), &vocab) };
         if clauses.len() < 2 {
-            let u = self.understand_ctx(text, &entries, depth, stack);
+            let u = self.understand_ctx(text, routing, &entries, depth, stack);
             let t_understand = ms(t0);
-            return self.answer_ctx(text, &u, &entries, t0, t_understand, depth, stack);
+            return self.answer_ctx(text, &u, &entries, t0, t_understand, history, attachments, depth, stack);
         }
-        self.ask_plan_ctx(text, &clauses, t0, depth, stack)
+        self.ask_plan_ctx(text, &clauses, t0, history, attachments, depth, stack)
     }
 
     /// Rules first, then the `text.intent` Expert when the rules do not decide.
-    fn understand_ctx(&self, text: &str, entries: &[Entry], depth: u32, stack: &[String]) -> Understanding {
-        let mut u = understand::understand(text, entries);
+    fn understand_ctx(&self, text: &str, routing: &str, entries: &[Entry], depth: u32, stack: &[String]) -> Understanding {
+        let mut u = understand::understand_routed(text, routing, entries);
+        // Learned layers see what the user asked, never the attachment's bytes.
+        let asked = if text == routing { text } else { routing };
         if u.needs_model(entries) {
-            if let Some((ranked, embedding)) = self.model_intent_ctx(understand::strip_quotes(text), depth, stack) {
+            if let Some((ranked, embedding)) = self.model_intent_ctx(understand::strip_quotes(asked), depth, stack) {
                 u.apply_ranked(&ranked, entries);
                 if let Some(ix) = embedding.and_then(|e| self.semantic_index_ctx(entries, depth, stack).map(|ix| ix.score(&e))) {
                     u.apply_semantic(&ix, entries);
+                }
+            }
+        } else if matches!(u.intent, understand::Intent::Instruct) && router::has_examples_only(entries) {
+            // "قم بتفريغ الملف…" is read as a general instruction by the prefix rules.
+            // A capability declared by examples alone (which the intent model cannot know)
+            // gets the encoder's embedding instead; without a close match the instruction
+            // stays with the language model.
+            if let Some(embedding) = self.embed_ctx(understand::strip_quotes(asked), depth, stack) {
+                if let Some(ix) = self.semantic_index_ctx(entries, depth, stack) {
+                    u.apply_semantic(&ix.score(&embedding), entries);
                 }
             }
         }
@@ -220,7 +517,7 @@ impl Engine {
         Some(ix)
     }
 
-    fn answer_ctx(&self, text: &str, u: &Understanding, entries: &[Entry], t0: Instant, t_understand: f64, depth: u32, stack: &[String]) -> Value {
+    fn answer_ctx(&self, text: &str, u: &Understanding, entries: &[Entry], t0: Instant, t_understand: f64, history: &[Turn], attachments: &[Attachment], depth: u32, stack: &[String]) -> Value {
         let mut out = json!({"request": {"text": text}, "understanding": u.to_json()});
         let (status, answer, extra) = match &u.intent {
             Intent::Calculate { expression } => match logic::evaluate(expression) {
@@ -238,7 +535,7 @@ impl Engine {
             },
             Intent::Capabilities => ("ok".to_string(), self.capabilities(), Value::Null),
             Intent::Delegate { routes } => {
-                let (s, a, x) = self.delegate_ctx(understand::strip_quotes(text), routes, entries, depth, stack);
+                let (s, a, x) = self.delegate_ctx(understand::strip_quotes(text), routes, entries, attachments, depth, stack);
                 // Reached by meaning, and every Expert declined: answer as decided before
                 // routing by meaning (a capability's examples can be close to a request it
                 // cannot serve; the Expert knows better).
@@ -250,7 +547,7 @@ impl Engine {
                         back.intent = intent;
                         back.source = source;
                         back.before_meaning = None;
-                        let mut out = self.answer_ctx(text, &back, entries, t0, t_understand, depth, stack);
+                        let mut out = self.answer_ctx(text, &back, entries, t0, t_understand, history, attachments, depth, stack);
                         out["understanding"]["meaning_declined"] = json!(routes.iter().map(|r| format!("{}:{}", r.component, r.capability)).collect::<Vec<_>>());
                         return out;
                     }
@@ -259,10 +556,10 @@ impl Engine {
             }
             Intent::Handoff { route } => self.handoff_ctx(understand::strip_quotes(text), route, entries, depth, stack),
             Intent::Greeting => ("ok".to_string(), json!({"greeting": greeting(u.language)}), Value::Null),
-            Intent::Instruct => self.generate_fallback_ctx(text, u.language, "this is a task for the language model", depth, stack),
+            Intent::Instruct => self.generate_fallback_ctx(text, u.language, "this is a task for the language model", history, depth, stack),
             Intent::Unknown => {
                 let reason = if u.source == "model" { "this request is outside what Aurioun Core One handles" } else { "no built-in skill or installed Expert matches this request" };
-                self.generate_fallback_ctx(text, u.language, reason, depth, stack)
+                self.generate_fallback_ctx(text, u.language, reason, history, depth, stack)
             }
         };
         out["status"] = json!(status);
@@ -278,10 +575,10 @@ impl Engine {
 
     /// Several requests in one: understand each clause (in parallel), build the dependency
     /// plan, then run it level by level; steps of one level run in parallel.
-    fn ask_plan_ctx(&self, text: &str, clauses: &[String], t0: Instant, depth: u32, stack: &[String]) -> Value {
+    fn ask_plan_ctx(&self, text: &str, clauses: &[String], t0: Instant, history: &[Turn], attachments: &[Attachment], depth: u32, stack: &[String]) -> Value {
         let entries = self.entries();
         let us: Vec<Understanding> = std::thread::scope(|s| {
-            let hs: Vec<_> = clauses.iter().map(|c| s.spawn(|| self.understand_ctx(c, &entries, depth, stack))).collect();
+            let hs: Vec<_> = clauses.iter().map(|c| s.spawn(|| self.understand_ctx(c, c, &entries, depth, stack))).collect();
             hs.into_iter().map(|h| h.join().expect("understanding thread")).collect()
         });
         let kinds: Vec<&str> = us.iter().map(Understanding::kind).collect();
@@ -300,7 +597,7 @@ impl Engine {
                     .map(|st| {
                         let u = &us[st.index];
                         let entries = &entries;
-                        s.spawn(move || (st.index, self.run_step_ctx(st, u, done, entries, depth, stack)))
+                        s.spawn(move || (st.index, self.run_step_ctx(st, u, done, entries, history, attachments, depth, stack)))
                     })
                     .collect();
                 hs.into_iter().map(|h| h.join().expect("step thread")).collect()
@@ -339,10 +636,10 @@ impl Engine {
         })
     }
 
-    fn run_step_ctx(&self, st: &planner::Step, u: &Understanding, done: &[Value], entries: &[Entry], depth: u32, stack: &[String]) -> Value {
+    fn run_step_ctx(&self, st: &planner::Step, u: &Understanding, done: &[Value], entries: &[Entry], history: &[Turn], attachments: &[Attachment], depth: u32, stack: &[String]) -> Value {
         let t0 = Instant::now();
         if st.kind == planner::StepKind::Ask {
-            return self.answer_ctx(&st.text, u, entries, t0, 0.0, depth, stack);
+            return self.answer_ctx(&st.text, u, entries, t0, 0.0, history, attachments, depth, stack);
         }
         let out = json!({"request": {"text": st.text}});
         let finish = |mut out: Value, intent: Value, status: &str, answer: Value, reason: Option<String>| {
@@ -412,14 +709,39 @@ impl Engine {
     }
 
     /// Run every routed capability in parallel, verify outputs, reconcile.
-    fn delegate_ctx(&self, text: &str, routes: &[Route], entries: &[Entry], depth: u32, stack: &[String]) -> (String, Value, Value) {
+    fn delegate_ctx(&self, text: &str, routes: &[Route], entries: &[Entry], attachments: &[Attachment], depth: u32, stack: &[String]) -> (String, Value, Value) {
         let results: Vec<Value> = std::thread::scope(|s| {
             let handles: Vec<_> = routes
                 .iter()
-                .map(|r| s.spawn(move || self.run_route_ctx(text, r, entries, depth, stack)))
+                .map(|r| s.spawn(move || self.run_route_ctx(text, r, entries, attachments, depth, stack)))
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| json!({"ok": false, "error": {"code": "INTERNAL", "message": "worker panicked"}}))).collect()
         });
+        // A single capability with an empty `output_path` is a tool, not a panel of fields
+        // to reconcile: its output is the answer (a file list, a path, an approval plan).
+        // Flattening would drop arrays and nested objects (e.g. `files`, `sheets`, `plan`).
+        if routes.len() == 1 {
+            if let Some(r) = results.first().filter(|r| r["ok"] == json!(true)) {
+                let (comp, cap) = (r["component"].as_str().unwrap_or("?"), r["capability"].as_str().unwrap_or(""));
+                let direct = entries
+                    .iter()
+                    .find(|e| e.id == comp)
+                    .and_then(|e| e.manifest.as_ref())
+                    .and_then(|m| m.capabilities.iter().find(|c| c.name == cap))
+                    .and_then(|c| c.routing.as_ref())
+                    .is_some_and(|rt| rt.output_path.is_empty());
+                if direct {
+                    let output = &r["answer"];
+                    let status = output["status"].as_str().unwrap_or("ok").to_string();
+                    let plan = vec![json!({"step": format!("{comp}:{cap}"), "depends_on": [], "parallel": true})];
+                    return (
+                        status,
+                        output.clone(),
+                        json!({"plan": plan, "steps": results, "source": format!("{}@{}", comp, r["version"].as_str().unwrap_or("?"))}),
+                    );
+                }
+            }
+        }
         let answers: Vec<orchestrator::Answer> = results
             .iter()
             .filter(|r| r["ok"] == json!(true))
@@ -453,7 +775,7 @@ impl Engine {
         (status, merged, json!({"plan": plan, "steps": results, "reconciliation": report}))
     }
 
-    fn run_route_ctx(&self, text: &str, r: &Route, entries: &[Entry], depth: u32, stack: &[String]) -> Value {
+    fn run_route_ctx(&self, text: &str, r: &Route, entries: &[Entry], attachments: &[Attachment], depth: u32, stack: &[String]) -> Value {
         let base = json!({"component": r.component, "capability": r.capability});
         let fail = |e: CoreError| {
             let mut b = base.clone();
@@ -467,7 +789,7 @@ impl Engine {
         let cap = entry.manifest.as_ref().and_then(|m| m.capabilities.iter().find(|c| c.name == r.capability)).cloned();
         let Some(cap) = cap else { return fail(CoreError::new(ErrorCode::UnknownCapability, "capability vanished")) };
         let Some(routing) = &cap.routing else { return fail(CoreError::new(ErrorCode::Internal, "no routing")) };
-        let input = fill_template(&routing.input_template, text);
+        let input = fill_template(&routing.input_template, text, attachments);
         let caller = crate::runtime::Caller { component: None, provider: Some(&entry.id), depth, approved: false, stack };
         match crate::runtime::run(&self.cfg, &self.supervisor, entries, &cap.name, &input, &caller) {
             Err(e) => fail(e),
@@ -685,6 +1007,27 @@ impl Engine {
         json!({"events": r.iter().rev().take(limit).cloned().collect::<Vec<_>>(), "rules": self.cfg.events.rules.len()})
     }
 
+    // ---- conversations ----------------------------------------------------------------
+
+    /// Every conversation kept on disk, most recently updated first.
+    pub fn conversations(&self) -> Value {
+        json!({"conversations": self.conversations.list(), "dir": self.conversations.dir().display().to_string()})
+    }
+
+    /// The turns of one conversation.
+    pub fn conversation(&self, id: &str) -> Result<Value> {
+        let id = conversation::clean_id(id).ok_or_else(|| CoreError::new(ErrorCode::BadRequest, "bad conversation id"))?;
+        let turns: Vec<Value> = self.conversations.get(&id).iter().map(Turn::json).collect();
+        Ok(json!({"id": id, "turns": turns}))
+    }
+
+    /// Forget a conversation (its turns stop being given to the language model).
+    pub fn clear_conversation(&self, id: &str) -> Result<Value> {
+        let id = conversation::clean_id(id).ok_or_else(|| CoreError::new(ErrorCode::BadRequest, "bad conversation id"))?;
+        let removed = self.conversations.clear(&id).map_err(|e| CoreError::new(ErrorCode::Internal, e.to_string()))?;
+        Ok(json!({"cleared": id, "removed_turns": removed}))
+    }
+
     /// Start every usable persistent component (event sources). Returns what started.
     pub fn start_persistent(&self) -> Value {
         let mut out = Vec::new();
@@ -805,7 +1148,7 @@ impl Engine {
         let template = entries.iter().find(|e| e.id == route.component).and_then(|e| e.manifest.as_ref())
             .and_then(|m| m.capabilities.iter().find(|c| c.name == route.capability)).and_then(|c| c.routing.as_ref()).map(|r| r.input_template.clone())
             .unwrap_or(json!({"text": "$TEXT"}));
-        match self.invoke_ctx(&route.capability, &fill_template(&template, text), Some(&route.component), depth, stack) {
+        match self.invoke_ctx(&route.capability, &fill_template(&template, text, &[]), Some(&route.component), depth, stack) {
             Ok(r) => {
                 let mut out = r["output"].clone();
                 let status = out["status"].as_str().unwrap_or("ok").to_string();
@@ -949,7 +1292,7 @@ impl Engine {
     /// Nothing understood the request: ask the local language model, if one is installed
     /// and `language_model.fallback` is on. Its answer is marked unverified (no Expert
     /// checked it). Without a model the request is abstained, as before.
-    fn generate_fallback_ctx(&self, text: &str, language: &str, reason: &str, depth: u32, stack: &[String]) -> (String, Value, Value) {
+    fn generate_fallback_ctx(&self, text: &str, language: &str, reason: &str, history: &[Turn], depth: u32, stack: &[String]) -> (String, Value, Value) {
         let lm = &self.cfg.language_model;
         let abstain = |extra: Option<String>| {
             let mut x = json!({"reason": reason});
@@ -979,16 +1322,33 @@ impl Engine {
             "You are the language model inside Aurioun Core One, a local assistant with {tools_summary}. \
              Answer briefly and plainly in {lang}. If you do not know, say so; never invent facts, figures or laws."
         );
-        let input = json!({"messages": [{"role": "system", "content": system}, {"role": "user", "content": understand::strip_quotes(text)}],
-                           "max_tokens": 384, "temperature": 0.3});
+        // Earlier turns of the conversation, so a follow-up ("and add a column", "نفس
+        // الشيء بصيغة أخرى") is answered with the messages before it. The whole prompt is
+        // held to what the local model's context can take: a pasted file is cut, and the
+        // answer says so, instead of the model refusing with "exceeds the context size".
+        let asked = understand::strip_quotes(text);
+        let (kept, asked_budget) = fit_history(history, FALLBACK_PROMPT_CHARS, FALLBACK_MIN_ASKED_CHARS);
+        let mut messages = vec![json!({"role": "system", "content": system})];
+        for t in &kept {
+            let role = if t.role == "core" { "assistant" } else { "user" };
+            messages.push(json!({"role": role, "content": t.text}));
+        }
+        let cut = fit_chars(&asked, asked_budget);
+        let truncated = cut.chars().count() < asked.chars().count();
+        messages.push(json!({"role": "user", "content": cut}));
+        let input = json!({"messages": messages, "max_tokens": 384, "temperature": 0.3});
         match self.invoke_ctx("text.generate", &input, None, depth, stack) {
             Ok(r) => {
                 let out = &r["output"];
+                let mut note = "generated by the local language model; no Expert checked this answer".to_string();
+                if truncated {
+                    note.push_str("; the request was cut to fit the local model's context");
+                }
                 (
                     "ok".to_string(),
-                    json!({"generated": out["text"], "model": out["model"], "tokens_per_s": out["tokens_per_s"]}),
+                    json!({"generated": out["text"], "model": out["model"], "tokens_per_s": out["tokens_per_s"], "truncated": truncated}),
                     json!({"verified": false, "source": format!("{}@{}", r["component"].as_str().unwrap_or("?"), r["version"].as_str().unwrap_or("?")),
-                           "note": "generated by the local language model; no Expert checked this answer"}),
+                           "note": note}),
                 )
             }
             Err(e) => abstain(Some(format!("{}: {}", e.code.as_str(), e.message))),
@@ -1179,6 +1539,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_fallback_prompt_fits_the_local_context() {
+        let turn = |role: &str, text: &str| Turn { at: 0, role: role.into(), text: text.into() };
+        let long = "x".repeat(4_000);
+        // The newest turns are kept, oldest first, and the request always keeps its space.
+        let turns = [turn("user", &long), turn("core", &long), turn("user", &long)];
+        let (kept, budget) = fit_history(&turns, 6_000, 1_500);
+        assert_eq!(kept.len(), 1, "only the newest turn fits");
+        assert_eq!(budget, 2_000);
+        // A 25 KB attachment is cut, not refused by the model.
+        let asked = fit_chars(&"a".repeat(25_000), budget);
+        assert_eq!(asked.chars().count(), 2_000);
+        assert!(asked.ends_with('…'));
+        assert_eq!(fit_chars("short", 100), "short");
+    }
+
+    #[test]
+    fn attachment_templates_fill_every_file() {
+        let a = Attachment { path: std::path::PathBuf::from("C:/x/first.kml"), name: "first.kml".into() };
+        let b = Attachment { path: std::path::PathBuf::from("C:/x/second.csv"), name: "second.csv".into() };
+        let t = json!({
+            "files": "$ATTACHMENTS",
+            "paths": "$ATTACHMENT_PATHS",
+            "names": "$ATTACHMENT_NAMES",
+            "one": "$ATTACHMENT",
+            "label": "$ATTACHMENT_NAME",
+            "dest": "$DESKTOP"
+        });
+        let v = fill_template(&t, "the request", &[a, b]);
+        assert_eq!(v["files"][0]["name"], "first.kml");
+        assert_eq!(v["files"][1]["path"], "C:/x/second.csv");
+        assert_eq!(v["paths"][1], "C:/x/second.csv");
+        assert_eq!(v["names"][0], "first.kml");
+        assert_eq!(v["one"], "C:/x/first.kml");
+        assert_eq!(v["label"], "first.kml");
+        assert!(v["dest"].as_str().unwrap().ends_with("Desktop"));
+        // No file: the list is empty, not the literal variable.
+        let none = fill_template(&json!({"files": "$ATTACHMENTS"}), "x", &[]);
+        assert_eq!(none["files"], json!([]));
+    }
+
+    #[test]
+    fn an_attachment_never_decides_the_route() {
+        // 25 KB of KML matched the order-list pattern of the commerce Expert once, and the
+        // whole request was handed to it. Routing is judged on the request, not the file.
+        let kml = "<kml>Order 1 karim 2 phones</kml> … Order 2 sara 3 phones";
+        let combined = format!("Analyse ce fichier et fais un Excel\n\n{kml}");
+        assert_eq!(routing_text("Analyse ce fichier et fais un Excel", &combined), "Analyse ce fichier et fais un Excel");
+        assert!(!routing_text("Analyse ce fichier", &combined).contains("Order"));
+        // A bare file (no request) is still routed on its own text.
+        assert_eq!(routing_text("   ", &combined), combined.as_str());
+    }
+
+    #[test]
     fn substitute_derived_respects_identifier_boundaries() {
         let fields = json!({"price": 1000, "price_per_m2": 50, "area_m2": 200});
         let (expr, inputs) = substitute_derived("price + price_per_m2 * 2 / area_m2", &fields).unwrap();
@@ -1187,5 +1600,16 @@ mod tests {
         assert_eq!(inputs["price_per_m2"], 50);
         assert_eq!(inputs["area_m2"], 200);
         assert_eq!(substitute_derived("price + missing_field", &fields).unwrap_err(), "missing_field");
+    }
+
+    #[test]
+    fn attachment_names_cannot_be_windows_devices_or_escape_the_folder() {
+        // `CON`, `NUL`, `COM1` … are devices even inside a directory and with an extension.
+        for (raw, want) in [("CON", "_CON"), ("nul", "_nul"), ("COM1.txt", "_COM1.txt"), ("LPT9", "_LPT9"), ("report.csv", "report.csv")] {
+            assert_eq!(safe_file_name(raw), want, "{raw:?}");
+        }
+        assert_eq!(safe_file_name("  "), "attachment");
+        assert_eq!(safe_file_name("../../x"), "x");
+        assert!(!safe_file_name("a\\b/c").contains(['/', '\\']));
     }
 }

@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod config;
+pub mod conversation;
 pub mod engine;
 pub mod error;
 pub mod hw;

@@ -1,7 +1,7 @@
 {
   "id": "tools",
   "version": "1.0.0",
-  "kind": "tool",
+  "kind": "expert",
   "description": "Deterministic tools: spoken dates in Darija, Arabic, French and English; tables (CSV, JSON, XLSX) from the folders granted for reading; JSON schema validation with repair of model output. Native Rust, no model, no network.",
   "protocol": 1,
   "entrypoint": {
@@ -99,6 +99,106 @@
           "valid",
           "errors"
         ]
+      }
+    },
+    {
+      "name": "file.extract",
+      "description": "Extract the text and, for tables, the columns/rows of one or more files: TXT, MD, CSV, TSV, JSON, JSONL, KML, XML, HTML, DOCX and XLSX. Deterministic, no model, no network; reads only inside the folders granted for reading.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "files"
+        ]
+      },
+      "routing": {
+        "keywords": [],
+        "examples": [
+          "استخرج لي محتوى الملفات المرفقة",
+          "اقرأ محتوى هذا الملف",
+          "استخرج النص من الملف",
+          "ماذا يوجد داخل هذه الملفات",
+          "اقرأ لي هذا الملف",
+          "extract the text from these files",
+          "read the contents of this file",
+          "what is inside this file",
+          "qu'est-ce qu'il y a dans ce fichier",
+          "extrais le texte de ces fichiers",
+          "lis le contenu de ce fichier"
+        ],
+        "input_template": {
+          "paths": "$ATTACHMENT_PATHS"
+        },
+        "output_path": ""
+      }
+    },
+    {
+      "name": "file.info",
+      "description": "Describe files: name, extension, size and whether they can be read. Deterministic and read-only.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "files"
+        ]
+      },
+      "routing": {
+        "keywords": [],
+        "examples": [
+          "ما نوع هذه الملفات",
+          "أعطني معلومات عن الملفات المرفقة",
+          "ما حجم هذه الملفات",
+          "معلومات عن هذا الملف",
+          "what are these files",
+          "give me the details of these files",
+          "how big are these files",
+          "file information",
+          "donne-moi des informations sur ces fichiers",
+          "quels sont ces fichiers"
+        ],
+        "input_template": {
+          "paths": "$ATTACHMENT_PATHS"
+        },
+        "output_path": ""
       }
     }
   ],

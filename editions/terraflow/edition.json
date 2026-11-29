@@ -13,7 +13,8 @@
     "real-estate": "active",
     "units": "active",
     "reason": "active",
-    "tools": "active"
+    "tools": "active",
+    "llm-local": "active"
   },
   "excluded": {
     "db": "TerraFlow data is reached through the TerraFlow API, never by direct database access",
@@ -22,15 +23,14 @@
     "fs": "not a CRM function",
     "web": "no internet access in the CRM edition",
     "telegram-pc": "personal PC agent, not a CRM function",
-    "commerce": "not a CRM function",
-    "llm-local": "no CRM route calls text.generate; real-estate's listing.read stays declared but abstains without a model"
+    "commerce": "not a CRM function"
   },
   "config": {
     "edition": "terraflow",
     "api_port": 7312,
     "data_dir": "data",
     "language_model": {
-      "model": "none",
+      "model": "granite-3.1-1b-a400m",
       "fallback": false
     },
     "permissions": {
@@ -65,12 +65,13 @@
     }
   },
   "gateway": {
-    "note": "What a remote caller (the CRM API) may call through tools/edition/gateway.mjs. Everything else, management, /v1/ask and memory included, stays local.",
+    "note": "What a remote caller (the CRM API) may call through tools/edition/gateway.mjs. Everything else, management, /v1/ask and memory included, stays local. listing.read is the real-estate Expert reading a listing itself (local LoRA); the Core still never routes to the language model because language_model.fallback is false.",
     "capabilities": [
       "listing.extract",
       "listing.classify",
       "listing.feedback",
-      "text.embed"
+      "text.embed",
+      "listing.read"
     ]
   }
 }

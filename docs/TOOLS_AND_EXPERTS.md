@@ -30,7 +30,7 @@ Rules that keep this clean:
 
 | Component | Capabilities | Permission |
 | --- | --- | --- |
-| `tools` | `datetime.resolve`, `table.read`, `json.validate` | fs.read |
+| `tools` | `datetime.resolve`, `table.read`, `file.extract` (TXT/CSV/JSON/KML/XML/HTML/DOCX/XLSX → text or rows), `file.info`, `json.validate` | fs.read |
 | `fs` | `fs.list`, `fs.read`, `fs.search` (fast regex/text search), `fs.diff` (compare files or texts), `fs.write`, `fs.edit` (exact replace), `fs.watch` (events) | fs.read, fs.write |
 | `web` | `web.search` (keyless providers, pluggable), `web.fetch` (page → readable text), `knowledge.lookup` (Wikipedia / Wiktionary), `api.call` (HTTP JSON), `url.watch` (events) | net |
 | `db` | `db.query` (SQLite, PostgreSQL; read-only unless granted), `db.watch` (events) | db |
@@ -113,8 +113,8 @@ Configuration (`config/aurioun.json`, key `permissions`):
 | `db` | tool | db.tables, db.query, db.watch / unwatch / watches | db, `runtimes.psql`; persistent |
 | `reason` | tool | reason.decide, reason.rules, reason.compare | — |
 | `desktop` | tool | desktop.screenshot, click, move, scroll, type, keys, windows, focus, open_app, open_url, ui_elements, click_text, system.status | desktop |
-| `tools` | tool | datetime.resolve, table.read, json.validate | fs.read |
-| `real-estate` | expert | listing.price (routed like listings), property.search (exclusive) | — |
+| `tools` | expert (routed by examples) | datetime.resolve, table.read, file.extract, file.info, json.validate | fs.read |
+| `real-estate` | expert | listing.price (routed like listings), property.search (exclusive), listing.export (one or more files → one Excel workbook, a sheet per file or a merged sheet, routed by embeddings, approval required) | fs.read, fs.write |
 | `commerce` | expert | orders.allocate (exclusive) | — |
 | `telegram-pc` | expert | telegram.handle, telegram.send, telegram.notify_approval, telegram.check | net; persistent |
 

@@ -150,6 +150,7 @@ dependencies = [
  "listing-rules-native",
  "regex",
  "serde_json",
+ "tools-native",
 ]
 
 [[package]]

@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use tools::{datetime, jsonv, table};
 
 const COMPONENT: &str = "tools";
-const CAPS: &[&str] = &["datetime.resolve", "table.read", "json.validate"];
+const CAPS: &[&str] = &["datetime.resolve", "table.read", "json.validate", "file.extract", "file.info"];
 
 fn component_version() -> String {
     std::fs::read_to_string("component.json")
@@ -19,6 +19,24 @@ fn component_version() -> String {
 fn texts(input: &Value) -> Result<Vec<String>, (&'static str, String)> {
     let a = input.get("texts").and_then(Value::as_array).ok_or(("INVALID_INPUT", "'texts' must be an array of strings".to_string()))?;
     a.iter().map(|t| t.as_str().map(String::from).ok_or(("INVALID_INPUT", "'texts' must contain strings".to_string()))).collect()
+}
+
+/// One path (`path`) or several (`paths`), bounded.
+fn input_paths(input: &Value) -> Result<Vec<String>, (&'static str, String)> {
+    if let Some(a) = input.get("paths").and_then(Value::as_array) {
+        if a.len() > 64 {
+            return Err(("INVALID_INPUT", "'paths' must contain at most 64 files".to_string()));
+        }
+        return a
+            .iter()
+            .map(|p| p.as_str().map(String::from).ok_or(("INVALID_INPUT", "'paths' must contain strings".to_string())))
+            .collect();
+    }
+    input
+        .get("path")
+        .and_then(Value::as_str)
+        .map(|p| vec![p.to_string()])
+        .ok_or(("INVALID_INPUT", "'path' or 'paths' is required".to_string()))
 }
 
 fn invoke(cap: &str, input: &Value) -> Result<Value, (&'static str, String)> {
@@ -35,6 +53,41 @@ fn invoke(cap: &str, input: &Value) -> Result<Value, (&'static str, String)> {
             table::read(&p, input.get("sheet").and_then(Value::as_str), limit).map_err(|e| ("INVALID_INPUT", e))
         }
         "json.validate" => jsonv::run(input).map_err(|e| ("INVALID_INPUT", e)),
+        "file.extract" => {
+            let grant = acp::Grant::from_env();
+            let paths = input_paths(input)?;
+            let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(20_000).clamp(1, 200_000) as usize;
+            let mut out = Vec::new();
+            for p in paths {
+                let resolved = grant.readable(&p).map_err(|e| ("INVALID_INPUT", e.message))?;
+                let mut v = table::extract(&resolved, limit).map_err(|e| ("INVALID_INPUT", e))?;
+                v["name"] = json!(resolved.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.clone()));
+                v["source"] = json!(p);
+                out.push(v);
+            }
+            Ok(json!({"files": out}))
+        }
+        "file.info" => {
+            let grant = acp::Grant::from_env();
+            let mut out = Vec::new();
+            for p in input_paths(input)? {
+                match grant.readable(&p) {
+                    Ok(resolved) => {
+                        let md = std::fs::metadata(&resolved).map_err(|e| ("INVALID_INPUT", e.to_string()))?;
+                        out.push(json!({
+                            "name": resolved.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.clone()),
+                            "source": p,
+                            "path": resolved.display().to_string(),
+                            "extension": resolved.extension().map(|e| e.to_string_lossy().to_lowercase()),
+                            "bytes": md.len(),
+                            "readable": true
+                        }));
+                    }
+                    Err(e) => out.push(json!({"name": p, "readable": false, "error": e.message})),
+                }
+            }
+            Ok(json!({"files": out}))
+        }
         other => Err(("UNKNOWN_CAPABILITY", format!("unknown capability '{other}'"))),
     }
 }

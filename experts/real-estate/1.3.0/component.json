@@ -1,0 +1,521 @@
+{
+ "id": "real-estate",
+ "version": "1.3.0",
+ "kind": "expert",
+ "description": "Real-estate domain knowledge outside the Core: Algerian asking prices (مليار / مليون / per m² and the agency's unitless shorthand, checked against the area), reconciled with the listing Experts; and property searches (what the person wants, via the listing Experts, plus related notes in memory). listing.read: the local model with the agency LoRA as a fallback reader. 1.1.0: one price reader for the system (listing-rules price.rs under the agency price words, model/prices.json); listing.price reports under detail only, so it no longer votes next to listing-rules with the same code. 1.2.0: listing.feedback records a person's corrections of the readers (a settled conflict, a changed field) under <data>/feedback/listing-corrections.jsonl for training/learn_from_feedback.py.",
+ "protocol": 1,
+ "entrypoint": {
+  "command": "bin/real-estate",
+  "args": []
+ },
+ "capabilities": [
+  {
+   "name": "listing.price",
+   "description": "Price reading for listing texts, by the same reader as listing-rules (price.rs + agency price words): under detail, price_in_million, price_per_meter_da (DA per m²), price_kind (final/asking/stated/offered), price_notes and plausible. No top-level fields: reconciliation takes the price from listing-rules.",
+   "languages": [
+    "ar",
+    "fr",
+    "en"
+   ],
+   "input_schema": {
+    "type": "object",
+    "required": [
+     "texts"
+    ],
+    "properties": {
+     "texts": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+       "type": "string"
+      }
+     },
+     "property_type": {
+      "type": "string"
+     }
+    }
+   },
+   "output_schema": {
+    "type": "object",
+    "required": [
+     "prices"
+    ],
+    "properties": {
+     "prices": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     }
+    }
+   },
+   "routing": {
+    "keywords": [
+     "فيلا",
+     "شقة",
+     "شقق",
+     "أرض",
+     "ارض",
+     "قطعة أرض",
+     "منزل",
+     "دار",
+     "حوش",
+     "محل تجاري",
+     "محل",
+     "كراج",
+     "كركاس",
+     "مزرعة",
+     "جنان",
+     "للبيع",
+     "للكراء",
+     "للإيجار",
+     "للمبادلة",
+     "متر",
+     "م²",
+     "عقد",
+     "دفتر عقاري",
+     "مليون",
+     "مليار",
+     "appartement",
+     "villa",
+     "terrain",
+     "maison",
+     "local commercial",
+     "garage",
+     "à louer",
+     "a louer",
+     "à vendre",
+     "a vendre",
+     "f2",
+     "f3",
+     "f4",
+     "f5",
+     "duplex",
+     "studio",
+     "m2",
+     "apartment",
+     "house",
+     "land",
+     "for sale",
+     "for rent"
+    ],
+    "min_hits": 2,
+    "examples": [
+     "فيلا للبيع في وهران 300 متر عقد موثق السعر 4 ملايير",
+     "شقة F3 للكراء وسط المدينة الطابق الثاني",
+     "قطعة أرض 500م للبيع دفتر عقاري",
+     "عندي دار نبيعها 120 متر في الحي الجديد",
+     "محل تجاري للكراء 40 متر على الطريق",
+     "كركاس R+1 للبيع 200م شهادة حيازة",
+     "مزرعة 3 هكتار فيها بئر للبيع",
+     "نكري شقة F2 مفروشة بالشهر",
+     "ارض ناحية الطريق الوطني 400م العقد عرفي طالب 600 مليون",
+     "منزل للبيع 2 طوابق 5 غرف وحوش",
+     "Vends villa R+2 400 m² avec jardin, acte notarié",
+     "Appartement F4 à louer, 3ème étage, ascenseur",
+     "Terrain 600 m² à vendre, livret foncier, prix 3 milliards",
+     "Local commercial à louer 60 m² centre-ville",
+     "Maison à vendre 180 m², 4 chambres, garage",
+     "Duplex à vendre quartier calme, 220 m²",
+     "Villa for sale 350 m2, garden and pool, notarized deed",
+     "Two-bedroom apartment for rent near the university",
+     "Plot of land for sale 800 m2 with title deed",
+     "Shop for rent 50 m2 on the main street",
+     "House for sale, 3 floors, 6 rooms, price negotiable",
+     "Farm for sale, 2 hectares, olive trees and a well"
+    ],
+    "input_template": {
+     "texts": [
+      "$TEXT"
+     ]
+    },
+    "output_path": "/prices/0",
+    "quantity_units": [
+     "م",
+     "م2",
+     "م²",
+     "m",
+     "m2",
+     "m²",
+     "ha",
+     "da",
+     "dzd",
+     "sqm",
+     "دج"
+    ],
+    "quantity_prefixes": [
+     "متر",
+     "امتار",
+     "هكتار",
+     "مليون",
+     "ملايين",
+     "مليار",
+     "ملايير",
+     "ملاير",
+     "hectare",
+     "million",
+     "milliard",
+     "billion",
+     "دينار"
+    ]
+   }
+  },
+  {
+   "name": "property.search",
+   "description": "Someone looking for a property: the criteria (type, place, budget) and related notes in memory.",
+   "languages": [
+    "ar",
+    "fr",
+    "en"
+   ],
+   "input_schema": {
+    "type": "object",
+    "required": [
+     "text"
+    ],
+    "properties": {
+     "text": {
+      "type": "string"
+     }
+    }
+   },
+   "output_schema": {
+    "type": "object"
+   },
+   "routing": {
+    "patterns": [
+     "^(i am looking for|i'm looking for|im looking for|looking for|i want to buy|i want to rent|we are looking for|je cherche|on cherche|nous cherchons|je recherche|je veux acheter|je veux louer|راني نحوس علي|راني نحوس|نحوس علي|نحوس|راني حاب نشري|راني حاب نكري|حاب نشري|حاب نكري|نبحث عن|ابحث عن|اريد شراء|اريد كراء|اريد استيجار) \\S"
+    ],
+    "intents": [
+     "property.search"
+    ],
+    "exclusive": true,
+    "input_template": {
+     "text": "$TEXT"
+    },
+    "output_path": ""
+   }
+  },
+  {
+   "name": "listing.read",
+   "description": "The real-estate Expert reads a listing itself: the local language model with the agency LoRA v3 (2026-11-29, trained on 487 agency placemarks + 300 hand-labelled records) answers the full schema — type, status, deeds with their areas, total area, asking / bargain / estimated prices, exchange with top-up, utilities, place, phone. Routed through the Core; the Core never falls back to the model for other requests (language_model.fallback is false).",
+   "languages": [
+    "ar",
+    "fr",
+    "en"
+   ],
+   "input_schema": {
+    "type": "object",
+    "required": [
+     "texts"
+    ],
+    "properties": {
+     "texts": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+       "type": "string"
+      }
+     },
+     "property_type": {
+      "type": "string"
+     }
+    }
+   },
+   "output_schema": {
+    "type": "object",
+    "required": [
+     "readings"
+    ],
+    "properties": {
+     "readings": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "listing.feedback",
+   "description": "Record a person's corrections of what the listing readers found: the listing text and, per field, the value chosen and the readers' values. Append-only, in this Expert's data folder; used to evaluate and retrain the readers. Not routed from free text.",
+   "languages": [
+    "ar",
+    "fr"
+   ],
+   "input_schema": {
+    "type": "object",
+    "required": [
+     "text",
+     "corrections"
+    ],
+    "properties": {
+     "text": {
+      "type": "string",
+      "maxLength": 5000
+     },
+     "source": {
+      "type": "string"
+     },
+     "corrections": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+       "type": "object",
+       "required": [
+        "field",
+        "chosen"
+       ],
+       "properties": {
+        "field": {
+         "type": "string",
+         "enum": [
+          "property_type",
+          "deed_type",
+          "status",
+          "area_m2",
+          "price_in_million",
+          "price_per_meter",
+          "location"
+         ]
+        },
+        "chosen": {
+         "type": [
+          "string",
+          "number",
+          "null"
+         ]
+        },
+        "suggested": {},
+        "options": {
+         "type": "array"
+        },
+        "reason": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   },
+   "output_schema": {
+    "type": "object",
+    "required": [
+     "recorded"
+    ],
+    "properties": {
+     "recorded": {
+      "type": "integer"
+     },
+     "file": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "listing.export",
+   "description": "Dump one or more files (KML placemarks, CSV, TSV, TXT, JSON, JSONL, XLSX, DOCX/HTML text) into one Excel workbook: a sheet per file, or a single merged sheet with a Source column. Deterministic: no language model, no network. Writes only inside a folder granted for writing, and always waits for the owner's approval. The request that reaches this capability is routed by the encoder's embeddings (the examples below), not by keywords.",
+   "languages": [
+    "ar",
+    "fr",
+    "en"
+   ],
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "files": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "source": {
+      "type": "string"
+     },
+     "dest": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "merge": {
+      "type": "boolean"
+     }
+    }
+   },
+   "output_schema": {
+    "type": "object"
+   },
+   "routing": {
+    "keywords": [],
+    "intents": [
+     "listing.export"
+    ],
+    "examples": [
+     "قم بتفريغ الملف في ملف اكسل وضعه على سطح المكتب",
+     "فرّغ هذا الملف في ملف Excel على سطح المكتب",
+     "فرغ لي الملف في جدول اكسل",
+     "حوّل هذا الملف إلى ملف اكسل",
+     "حوّل الملف إلى جدول اكسل على سطح المكتب",
+     "صدّر الملف إلى ملف اكسل",
+     "استخرج بيانات الملف في ملف اكسل",
+     "ضع محتوى الملف في ملف اكسل على الديسكتوب",
+     "convert this file to Excel and put it on the Desktop",
+     "dump the file into an Excel workbook on the desktop",
+     "export this file to an Excel spreadsheet",
+     "turn this KML file into an Excel table",
+     "save the contents of this file as an xlsx on the Desktop",
+     "exporte ce fichier en Excel sur le Bureau",
+     "convertir ce fichier en tableau Excel",
+     "mets le contenu de ce fichier dans un fichier Excel sur le Bureau",
+     "ضع هذه الملفات في ملف اكسل واحد على سطح المكتب",
+     "اجمع هذه الملفات في ملف اكسل",
+     "حوّل كل هذه الملفات إلى ملف اكسل",
+     "استخرج بيانات هذه الملفات وضعها في Excel",
+     "فرّغ الملفات المرفقة في جدول اكسل على الديسكتوب",
+     "put these files into one Excel workbook on the Desktop",
+     "combine these files into an Excel workbook",
+     "export all these files to Excel",
+     "extract the data from these files into one spreadsheet",
+     "mets tous ces fichiers dans un seul classeur Excel",
+     "combine ces fichiers dans un tableau Excel",
+     "استخرج بيانات هذه الملفات وضعها في ملف اكسل على سطح المكتب",
+     "خذ البيانات من هذه الملفات وضعها في Excel",
+     "اقرأ هذه الملفات وضعها في ملف اكسل",
+     "extract the data from these files into one Excel workbook",
+     "read these files and put them in Excel",
+     "prends les données de ces fichiers et mets-les dans Excel"
+    ],
+    "input_template": {
+     "files": "$ATTACHMENTS",
+     "dest": "$DESKTOP",
+     "merge": false
+    },
+    "output_path": ""
+   }
+  }
+ ],
+ "dependencies": {
+  "components": [
+   "listing-rules"
+  ],
+  "packages": []
+ },
+ "runtime": {
+  "language": "rust",
+  "requires": "native"
+ },
+ "hardware": {
+  "arch": [
+   "x86_64"
+  ],
+  "cpu_features": [
+   "sse2"
+  ],
+  "gpu": "none"
+ },
+ "memory": {
+  "idle_mb": 3,
+  "loaded_mb": 8,
+  "measured": false
+ },
+ "execution_modes": [
+  "process"
+ ],
+ "concurrency": 1,
+ "compatibility": {
+  "core": ">=0.1",
+  "os": [
+   "windows"
+  ]
+ },
+ "health": {
+  "startup_timeout_ms": 5000,
+  "invoke_timeout_ms": 120000,
+  "idle_unload_s": 900
+ },
+ "errors": {
+  "on_crash": "restart",
+  "max_restarts": 3
+ },
+ "permissions": [
+  "fs.read",
+  "fs.write"
+ ],
+ "persistent": false,
+ "fields_pointer": "/looking_for",
+ "empty_markers": [
+  "non_specifie"
+ ],
+ "follow_phrases": [
+  "remember that listing",
+  "remember this listing",
+  "save this listing",
+  "سجل هذا الإعلان",
+  "احفظ هذا الإعلان",
+  "سجل الإعلان",
+  "احفظ الإعلان"
+ ],
+ "non_starter_compounds": {
+  "سجل": [
+   "عقاري",
+   "تجاري",
+   "العقاري",
+   "التجاري",
+   "مدني",
+   "المدني"
+  ]
+ },
+ "derived": [
+  {
+   "name": "price_per_m2",
+   "expression": "price_in_million * 10000 / area_m2",
+   "unit": "DA/m²",
+   "phrases": [
+    "price per m2",
+    "price per m²",
+    "price per square meter",
+    "price per square metre",
+    "price per meter",
+    "price per metre",
+    "prix au m2",
+    "prix au m²",
+    "prix du m2",
+    "prix du m²",
+    "prix au metre",
+    "prix au mètre",
+    "prix du metre",
+    "prix du mètre",
+    "prix par m2",
+    "prix par m²",
+    "سعر المتر",
+    "ثمن المتر",
+    "سعر المتر المربع"
+   ]
+  }
+ ],
+ "field_words": {
+  "price": "price_in_million",
+  "prix": "price_in_million",
+  "السعر": "price_in_million",
+  "سعر": "price_in_million",
+  "الثمن": "price_in_million",
+  "ثمن": "price_in_million",
+  "area": "area_m2",
+  "surface": "area_m2",
+  "superficie": "area_m2",
+  "المساحة": "area_m2",
+  "مساحة": "area_m2"
+ }
+}

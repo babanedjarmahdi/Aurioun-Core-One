@@ -119,10 +119,22 @@ pub fn strip_quotes(text_: &str) -> &str {
 }
 
 pub fn understand(text_: &str, entries: &[Entry]) -> Understanding {
-    let core = strip_quotes(text_);
-    let normalized = text::normalize(core);
-    let language = text::detect_language(core);
-    let intent = classify(core, &normalized, entries);
+    understand_routed(text_, text_, entries)
+}
+
+/// `routing` decides an Expert that takes the request whole (manifest `exclusive` routing);
+/// `text_` is the whole request, attachment included. The two differ when the web console
+/// inlines an attached file: the file is answered over, but only what the user asked may
+/// hand the request to an Expert that accepts nothing else.
+pub fn understand_routed(text_: &str, routing: &str, entries: &[Entry]) -> Understanding {
+    // What the user asked decides everything the Core understands (prefixes, keywords,
+    // calculations, language). The full text is kept only for the answer and the fallback.
+    // Before this, a CSV's "فيلا / أرض" words chose the listing Experts for a request that
+    // only said "put this file in Excel".
+    let asked = strip_quotes(routing);
+    let normalized = text::normalize(asked);
+    let language = text::detect_language(asked);
+    let intent = classify(asked, &normalized, &normalized, entries);
     let source = match intent {
         Intent::Delegate { .. } => "keywords",
         Intent::Unknown => "none",
@@ -180,6 +192,10 @@ impl Understanding {
         let overridable = match self.intent {
             Intent::Delegate { .. } | Intent::Unknown | Intent::Handoff { .. } if self.source == "model" => meaning_only(&routes[0]),
             Intent::Delegate { .. } | Intent::Unknown => true,
+            // A general instruction ("قم …", "extract …") is the language model's job
+            // unless an Expert declares exactly this request by examples alone: the prefix
+            // rule cannot know capabilities installed after it, the encoder can.
+            Intent::Instruct => meaning_only(&routes[0]),
             _ => false,
         };
         if !overridable {
@@ -363,7 +379,7 @@ pub fn all_routes(entries: &[Entry]) -> Vec<Route> {
     out
 }
 
-fn classify(original: &str, normalized: &str, entries: &[Entry]) -> Intent {
+fn classify(original: &str, normalized: &str, routing_norm: &str, entries: &[Entry]) -> Intent {
     if normalized.is_empty() {
         return Intent::Unknown;
     }
@@ -392,7 +408,7 @@ fn classify(original: &str, normalized: &str, entries: &[Entry]) -> Intent {
             return Intent::Calculate { expression: expr };
         }
     }
-    if let Some(route) = exclusive_route(normalized, entries) {
+    if let Some(route) = exclusive_route(routing_norm, entries) {
         return Intent::Handoff { route };
     }
     if strip_prefix(original, normalized, INSTRUCT_PREFIXES).is_some_and(|rest| !rest.trim().is_empty()) {
@@ -598,6 +614,47 @@ mod tests {
             assert_eq!(understand(t, &[]).intent, Intent::Unknown, "without the Expert the Core knows nothing of searches: {t}");
         }
         assert_eq!(understand("نحوس", &e).intent, Intent::Unknown, "a bare verb is not a search");
+    }
+
+    /// The commerce Expert: any text holding two numbered orders, anywhere, is taken whole.
+    fn order_entry() -> Entry {
+        let m: crate::manifest::Manifest = serde_json::from_value(json!({
+            "id": "commerce", "version": "1.0.0", "kind": "expert", "protocol": 1, "entrypoint": {"command": "x", "args": []},
+            "capabilities": [{"name": "orders.allocate", "description": "", "input_schema": {}, "output_schema": {},
+                "routing": {"patterns": ["(?s)(order|طلب|request)\\s*#?\\d+\\b.*(order|طلب|request)\\s*#?\\d+\\b"], "exclusive": true,
+                            "input_template": {"text": "$TEXT"}, "output_path": ""}}],
+            "dependencies": {"components": [], "packages": []}, "runtime": {"language": "rust", "requires": "native"},
+            "hardware": {"cpu_features": [], "gpu": "none"}, "memory": {"idle_mb": 1, "loaded_mb": 1}, "execution_modes": ["process"],
+            "compatibility": {"core": "*", "os": ["windows"]}, "health": {"startup_timeout_ms": 1, "invoke_timeout_ms": 1}, "errors": {"on_crash": "restart", "max_restarts": 1}})).unwrap();
+        Entry { id: "commerce".into(), dir: Default::default(), versions: vec!["1.0.0".into()], active: Some("1.0.0".into()), enabled: true, manifest: Some(m), problems: vec![] }
+    }
+
+    #[test]
+    fn an_attached_table_does_not_choose_the_listing_experts() {
+        // The file contains "فيلا / أرض"; the request only says "put this file in Excel".
+        let mut e = domain_entry();
+        e.manifest.as_mut().unwrap().capabilities[0].routing.as_mut().unwrap().keywords = vec!["فيلا".into(), "أرض".into()];
+        let entries = [e];
+        let request = "ضع هذا الملف في ملف اكسل على سطح المكتب";
+        let combined = format!("{request}\n\n[file: listings.csv]\ntype,area,price\nفيلا,300,1200\nأرض,500,");
+        assert!(matches!(understand(&combined, &entries).intent, Intent::Delegate { .. }), "the file alone matches the keywords");
+        assert!(!matches!(understand_routed(&combined, request, &entries).intent, Intent::Delegate { .. }), "the request decides, not the file");
+        assert!(!understand_routed(&combined, request, &entries).normalized.contains("فيلا"));
+    }
+
+    #[test]
+    fn an_attachment_cannot_hand_the_request_to_an_exclusive_expert() {
+        // A 25 KB KML was once handed to commerce because its order-list pattern matched
+        // inside the file; the request itself never mentioned orders.
+        let e = [order_entry()];
+        let file = "<kml><Placemark>Order 1 — Karim 2 phones</Placemark> … <Placemark>Order 2 — Sarah 3 phones</Placemark></kml>";
+        let request = "Analyse ce fichier et fais un tableur";
+        let combined = format!("{request}\n\n{file}");
+        assert!(matches!(understand(&combined, &e).intent, Intent::Handoff { .. }), "the file alone does match the pattern");
+        assert!(!matches!(understand_routed(&combined, request, &e).intent, Intent::Handoff { .. }), "the request decides, not the file");
+        // A bare order list (no attachment) is still taken whole.
+        let orders = "Order 1 — Karim: 2 phones\nOrder 2 — Sarah: 3 phones";
+        assert!(matches!(understand(orders, &e).intent, Intent::Handoff { .. }));
     }
 
     #[test]

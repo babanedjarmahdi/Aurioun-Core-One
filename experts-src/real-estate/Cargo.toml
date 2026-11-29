@@ -14,3 +14,5 @@ regex = { workspace = true }
 acp = { path = "../acp" }
 # the one price reader (price.rs) and the agency vocabulary, shared with listing-rules
 listing-rules-native = { path = "../listing-rules-native" }
+# deterministic table reading/writing (CSV, JSON, XLSX, KML) for the Excel export
+tools = { package = "tools-native", path = "../tools-native" }

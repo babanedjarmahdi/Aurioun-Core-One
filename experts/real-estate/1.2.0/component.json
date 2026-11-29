@@ -130,8 +130,34 @@
           ]
         },
         "output_path": "/prices/0",
-        "quantity_units": ["م", "م2", "م²", "m", "m2", "m²", "ha", "da", "dzd", "sqm", "دج"],
-        "quantity_prefixes": ["متر", "امتار", "هكتار", "مليون", "ملايين", "مليار", "ملايير", "ملاير", "hectare", "million", "milliard", "billion", "دينار"]
+        "quantity_units": [
+          "م",
+          "م2",
+          "م²",
+          "m",
+          "m2",
+          "m²",
+          "ha",
+          "da",
+          "dzd",
+          "sqm",
+          "دج"
+        ],
+        "quantity_prefixes": [
+          "متر",
+          "امتار",
+          "هكتار",
+          "مليون",
+          "ملايين",
+          "مليار",
+          "ملايير",
+          "ملاير",
+          "hectare",
+          "million",
+          "milliard",
+          "billion",
+          "دينار"
+        ]
       }
     },
     {
@@ -288,6 +314,96 @@
           }
         }
       }
+    },
+    {
+      "name": "listing.export",
+      "description": "Dump one or more files (KML placemarks, CSV, TSV, TXT, JSON, JSONL, XLSX, DOCX/HTML text) into one Excel workbook: a sheet per file, or a single merged sheet with a Source column. Deterministic: no language model, no network. Writes only inside a folder granted for writing, and always waits for the owner's approval. The request that reaches this capability is routed by the encoder's embeddings (the examples below), not by keywords.",
+      "languages": [
+        "ar",
+        "fr",
+        "en"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "source": {
+            "type": "string"
+          },
+          "dest": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "merge": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "routing": {
+        "keywords": [],
+        "intents": [
+          "listing.export"
+        ],
+        "examples": [
+          "قم بتفريغ الملف في ملف اكسل وضعه على سطح المكتب",
+          "فرّغ هذا الملف في ملف Excel على سطح المكتب",
+          "فرغ لي الملف في جدول اكسل",
+          "حوّل هذا الملف إلى ملف اكسل",
+          "حوّل الملف إلى جدول اكسل على سطح المكتب",
+          "صدّر الملف إلى ملف اكسل",
+          "استخرج بيانات الملف في ملف اكسل",
+          "ضع محتوى الملف في ملف اكسل على الديسكتوب",
+          "convert this file to Excel and put it on the Desktop",
+          "dump the file into an Excel workbook on the desktop",
+          "export this file to an Excel spreadsheet",
+          "turn this KML file into an Excel table",
+          "save the contents of this file as an xlsx on the Desktop",
+          "exporte ce fichier en Excel sur le Bureau",
+          "convertir ce fichier en tableau Excel",
+          "mets le contenu de ce fichier dans un fichier Excel sur le Bureau",
+          "ضع هذه الملفات في ملف اكسل واحد على سطح المكتب",
+          "اجمع هذه الملفات في ملف اكسل",
+          "حوّل كل هذه الملفات إلى ملف اكسل",
+          "استخرج بيانات هذه الملفات وضعها في Excel",
+          "فرّغ الملفات المرفقة في جدول اكسل على الديسكتوب",
+          "put these files into one Excel workbook on the Desktop",
+          "combine these files into an Excel workbook",
+          "export all these files to Excel",
+          "extract the data from these files into one spreadsheet",
+          "mets tous ces fichiers dans un seul classeur Excel",
+          "combine ces fichiers dans un tableau Excel",
+          "استخرج بيانات هذه الملفات وضعها في ملف اكسل على سطح المكتب",
+          "خذ البيانات من هذه الملفات وضعها في Excel",
+          "اقرأ هذه الملفات وضعها في ملف اكسل",
+          "extract the data from these files into one Excel workbook",
+          "read these files and put them in Excel",
+          "prends les données de ces fichiers et mets-les dans Excel"
+        ],
+        "input_template": {
+          "files": "$ATTACHMENTS",
+          "dest": "$DESKTOP",
+          "merge": false
+        },
+        "output_path": ""
+      }
     }
   ],
   "dependencies": {
@@ -333,10 +449,15 @@
     "on_crash": "restart",
     "max_restarts": 3
   },
-  "permissions": [],
+  "permissions": [
+    "fs.read",
+    "fs.write"
+  ],
   "persistent": false,
   "fields_pointer": "/looking_for",
-  "empty_markers": ["non_specifie"],
+  "empty_markers": [
+    "non_specifie"
+  ],
   "follow_phrases": [
     "remember that listing",
     "remember this listing",

@@ -1,0 +1,532 @@
+{
+ "label": "review-2026-11-29",
+ "date": "2026-11-29 14:01",
+ "hardware": {
+  "arch": "x86_64",
+  "core_rss_mb": 12.8,
+  "cpu_features": [
+   "sse2",
+   "sse3",
+   "ssse3",
+   "sse4.1",
+   "sse4.2",
+   "popcnt",
+   "avx",
+   "f16c",
+   "fma",
+   "avx2"
+  ],
+  "logical_cpus": 12,
+  "os": "windows",
+  "ram_available_mb": 2583.0,
+  "ram_total_mb": 16237.0
+ },
+ "components": {
+  "commerce": "1.0.0",
+  "db": "1.0.0",
+  "desktop": "1.0.0",
+  "exec": "1.0.0",
+  "fs": "1.0.0",
+  "listing-classifier": "2.1.1",
+  "listing-rules": "2.6.0",
+  "llm-local": "1.0.0",
+  "real-estate": "1.3.0",
+  "reason": "1.0.0",
+  "telegram-pc": "1.0.0",
+  "text-encoder": "1.1.0",
+  "tools": "1.0.0",
+  "units": "1.0.0",
+  "web": "1.0.0"
+ },
+ "suites": {
+  "retrieval": {
+   "component": "text-encoder@1.1.0",
+   "all": {
+    "n": 36,
+    "recall@1": 0.333,
+    "recall@5": 0.764,
+    "recall@10": 0.847,
+    "mrr": 0.51,
+    "ndcg@10": 0.579
+   },
+   "by_kind": {
+    "cross": {
+     "n": 27,
+     "recall@1": 0.296,
+     "recall@5": 0.759,
+     "recall@10": 0.87,
+     "mrr": 0.493,
+     "ndcg@10": 0.571
+    },
+    "same": {
+     "n": 9,
+     "recall@1": 0.444,
+     "recall@5": 0.778,
+     "recall@10": 0.778,
+     "mrr": 0.562,
+     "ndcg@10": 0.601
+    }
+   },
+   "by_lang": {
+    "ar": {
+     "n": 6,
+     "recall@1": 0.667,
+     "recall@5": 0.833,
+     "recall@10": 0.833,
+     "mrr": 0.711,
+     "ndcg@10": 0.731
+    },
+    "ar-dz": {
+     "n": 13,
+     "recall@1": 0.154,
+     "recall@5": 0.654,
+     "recall@10": 0.731,
+     "mrr": 0.374,
+     "ndcg@10": 0.445
+    },
+    "en": {
+     "n": 4,
+     "recall@1": 0.75,
+     "recall@5": 0.75,
+     "recall@10": 1.0,
+     "mrr": 0.786,
+     "ndcg@10": 0.813
+    },
+    "fr": {
+     "n": 13,
+     "recall@1": 0.231,
+     "recall@5": 0.846,
+     "recall@10": 0.923,
+     "mrr": 0.468,
+     "ndcg@10": 0.57
+    }
+   },
+   "ms_per_text": {
+    "documents": 19.83,
+    "queries": 6.42
+   },
+   "misses_at_1": [
+    {
+     "id": "q02",
+     "relevant": [
+      "d03",
+      "d34"
+     ],
+     "top3": [
+      "d26",
+      "d19",
+      "d32"
+     ]
+    },
+    {
+     "id": "q04",
+     "relevant": [
+      "d04"
+     ],
+     "top3": [
+      "d11",
+      "d34",
+      "d32"
+     ]
+    },
+    {
+     "id": "q05",
+     "relevant": [
+      "d05"
+     ],
+     "top3": [
+      "d15",
+      "d22",
+      "d26"
+     ]
+    },
+    {
+     "id": "q07",
+     "relevant": [
+      "d07"
+     ],
+     "top3": [
+      "d15",
+      "d35",
+      "d26"
+     ]
+    },
+    {
+     "id": "q09",
+     "relevant": [
+      "d09"
+     ],
+     "top3": [
+      "d15",
+      "d09",
+      "d31"
+     ]
+    },
+    {
+     "id": "q10",
+     "relevant": [
+      "d10"
+     ],
+     "top3": [
+      "d01",
+      "d10",
+      "d32"
+     ]
+    },
+    {
+     "id": "q12",
+     "relevant": [
+      "d12"
+     ],
+     "top3": [
+      "d21",
+      "d11",
+      "d13"
+     ]
+    },
+    {
+     "id": "q13",
+     "relevant": [
+      "d13"
+     ],
+     "top3": [
+      "d31",
+      "d13",
+      "d11"
+     ]
+    },
+    {
+     "id": "q15",
+     "relevant": [
+      "d15"
+     ],
+     "top3": [
+      "d31",
+      "d04",
+      "d08"
+     ]
+    },
+    {
+     "id": "q16",
+     "relevant": [
+      "d17"
+     ],
+     "top3": [
+      "d29",
+      "d18",
+      "d01"
+     ]
+    },
+    {
+     "id": "q18",
+     "relevant": [
+      "d19"
+     ],
+     "top3": [
+      "d36",
+      "d12",
+      "d19"
+     ]
+    },
+    {
+     "id": "q19",
+     "relevant": [
+      "d20"
+     ],
+     "top3": [
+      "d29",
+      "d15",
+      "d18"
+     ]
+    },
+    {
+     "id": "q22",
+     "relevant": [
+      "d23"
+     ],
+     "top3": [
+      "d26",
+      "d23",
+      "d15"
+     ]
+    },
+    {
+     "id": "q23",
+     "relevant": [
+      "d24"
+     ],
+     "top3": [
+      "d19",
+      "d22",
+      "d24"
+     ]
+    },
+    {
+     "id": "q24",
+     "relevant": [
+      "d25"
+     ],
+     "top3": [
+      "d21",
+      "d25",
+      "d35"
+     ]
+    },
+    {
+     "id": "q25",
+     "relevant": [
+      "d26"
+     ],
+     "top3": [
+      "d35",
+      "d26",
+      "d22"
+     ]
+    },
+    {
+     "id": "q26",
+     "relevant": [
+      "d27"
+     ],
+     "top3": [
+      "d26",
+      "d15",
+      "d35"
+     ]
+    },
+    {
+     "id": "q28",
+     "relevant": [
+      "d29"
+     ],
+     "top3": [
+      "d35",
+      "d01",
+      "d08"
+     ]
+    },
+    {
+     "id": "q29",
+     "relevant": [
+      "d36"
+     ],
+     "top3": [
+      "d35",
+      "d23",
+      "d31"
+     ]
+    },
+    {
+     "id": "q30",
+     "relevant": [
+      "d33"
+     ],
+     "top3": [
+      "d06",
+      "d16",
+      "d13"
+     ]
+    },
+    {
+     "id": "q33",
+     "relevant": [
+      "d35"
+     ],
+     "top3": [
+      "d15",
+      "d35",
+      "d26"
+     ]
+    },
+    {
+     "id": "q34",
+     "relevant": [
+      "d07"
+     ],
+     "top3": [
+      "d13",
+      "d08",
+      "d32"
+     ]
+    },
+    {
+     "id": "q35",
+     "relevant": [
+      "d20"
+     ],
+     "top3": [
+      "d13",
+      "d33",
+      "d11"
+     ]
+    },
+    {
+     "id": "q36",
+     "relevant": [
+      "d24"
+     ],
+     "top3": [
+      "d19",
+      "d22",
+      "d10"
+     ]
+    }
+   ],
+   "seconds": 1.0
+  },
+  "intents": {
+   "intent_test_handwritten.jsonl": {
+    "n": 56,
+    "accuracy": 0.893,
+    "by_lang": {
+     "ar": "15/20",
+     "en": "18/18",
+     "fr": "17/18"
+    },
+    "errors": [
+     {
+      "text": "واحد صاحبي يحوس على دار صغيرة في الغابة ما تفوتش 800 مليون",
+      "expected": "property.search",
+      "got": "listing.analyze",
+      "source": "keywords"
+     },
+     {
+      "text": "زبونة تريد فيلا بمسبح في حيدرة ميزانيتها مفتوحة",
+      "expected": "property.search",
+      "got": "memory.remember",
+      "source": "model"
+     },
+     {
+      "text": "احسب لي ثمن 120 متر إذا كان المتر بـ 25000",
+      "expected": "calculate",
+      "got": "listing.analyze",
+      "source": "model"
+     },
+     {
+      "text": "شنو الحوايج اللي تعرف تديرها؟",
+      "expected": "help",
+      "got": "property.search",
+      "source": "model"
+     },
+     {
+      "text": "Tu sers à quoi exactement ?",
+      "expected": "help",
+      "got": "greeting",
+      "source": "model"
+     },
+     {
+      "text": "اقترح علي وصفة حلويات للعيد",
+      "expected": "out_of_scope",
+      "got": "instruct",
+      "source": "rules"
+     }
+    ]
+   },
+   "intent_test2_frozen.jsonl": {
+    "n": 40,
+    "accuracy": 0.95,
+    "by_lang": {
+     "ar": "19/20",
+     "en": "9/10",
+     "fr": "10/10"
+    },
+    "errors": [
+     {
+      "text": "شكون الممثل اللي لعب في هذا الفيلم؟",
+      "expected": "out_of_scope",
+      "got": "memory.recall",
+      "source": "model"
+     },
+     {
+      "text": "Explain quantum physics in simple words",
+      "expected": "out_of_scope",
+      "got": "instruct",
+      "source": "rules"
+     }
+    ]
+   },
+   "intent_test3_questions.jsonl": {
+    "n": 33,
+    "accuracy": 0.848,
+    "by_lang": {
+     "ar": "9/11",
+     "en": "10/11",
+     "fr": "9/11"
+    },
+    "errors": [
+     {
+      "text": "Quel est le budget de la famille Haddad déjà ?",
+      "expected": "memory.recall",
+      "got": "property.search",
+      "source": "model"
+     },
+     {
+      "text": "Which client wanted a garden?",
+      "expected": "memory.recall",
+      "got": "out_of_scope",
+      "source": "none"
+     },
+     {
+      "text": "واش البايع تاع تيبازة مستعجل؟",
+      "expected": "memory.recall",
+      "got": "out_of_scope",
+      "source": "none"
+     },
+     {
+      "text": "واش كاين شي فيلا للكراء في سطيف؟",
+      "expected": "property.search",
+      "got": "memory.recall",
+      "source": "model"
+     },
+     {
+      "text": "Quel est le meilleur restaurant d'Alger ?",
+      "expected": "out_of_scope",
+      "got": "property.search",
+      "source": "model"
+     }
+    ]
+   },
+   "seconds": 3.8
+  },
+  "routing": {
+   "n": 22,
+   "accuracy": 0.955,
+   "errors": [
+    {
+     "text": "شحال يجيو 4 هكتارات بالمتر المربع",
+     "expected": "units.convert",
+     "got": [
+      "listing.classify",
+      "listing.extract"
+     ]
+    }
+   ],
+   "seconds": 0.3
+  },
+  "quantities": {
+   "n": 40,
+   "rules_accuracy": 1.0,
+   "by_lang": {
+    "ar": "7/7",
+    "ar-dz": "21/21",
+    "en": "4/4",
+    "fr": "6/6",
+    "mixed": "2/2"
+   },
+   "model_accuracy": 1.0,
+   "model_n": 40,
+   "errors": [],
+   "model_errors": [],
+   "seconds": 13.0
+  },
+  "orders": {
+   "lists": 8,
+   "lists_exact": 8,
+   "orders": 25,
+   "orders_correct": 25,
+   "order_accuracy": 1.0,
+   "details": [],
+   "seconds": 3.7
+  }
+ }
+}

@@ -13,7 +13,7 @@ Then open **http://127.0.0.1:7311/**.
 
 | Page | What it does |
 | --- | --- |
-| Requests | Send a listing, a calculation or a note. Shows the status, each field with every Expert's value (conflicts highlighted, never resolved), each Expert's version and latency, and the full JSON |
+| Requests | Send a listing, a calculation or a note, with one or more attached files (text or binary; up to 12 in the console). Shows the status, each field with every Expert's value (conflicts highlighted, never resolved), each Expert's version and latency, and the full JSON |
 | Experts | Installed components: switch version, roll back, remove an inactive version, enable / disable, load / stop; install a new version from a folder |
 | Memory | Add a note, search notes |
 | System status | Core and whole-tree memory, budget, evictions, each running Expert, CPU features; one-click health check of every Expert; refreshes every 5 s |

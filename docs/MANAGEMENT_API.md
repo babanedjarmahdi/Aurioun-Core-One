@@ -43,7 +43,7 @@ Optional and off by default. Set `api_token` in `config/aurioun.json`, or export
 | DELETE | `/v1/components/{id}/versions/{v}` | | remove an inactive version |
 | POST | `/v1/diagnose` | | start, load and health-check every component |
 | POST | `/v1/refresh` | | re-read `experts/` from disk |
-| POST | `/v1/ask` | `{"text"}` | understand, plan, run, verify |
+| POST | `/v1/ask` | `{"request", "data"?, "file_name"?, "files"?, "conversation"?}` | understand, plan, run, verify |
 | POST | `/v1/invoke` | `{"capability", "input", "component"?}` | call one capability directly |
 | POST | `/v1/memory` | `{"text"}` | remember |
 | GET | `/v1/memory?q=...&k=5` | | recall |
@@ -53,6 +53,14 @@ Optional and off by default. Set `api_token` in `config/aurioun.json`, or export
 
 Setting `AURIOUN_DEBUG_CHAT=<file>` before `serve` writes the last chat request body to
 that file. It may contain the user's text, so use it for troubleshooting only.
+
+Attachments: `/v1/ask` accepts one legacy text file (`data` + `file_name`) or several
+files as `files: [{"name": s, "text": s} | {"name": s, "base64": s}]` (at most 32 files,
+32 MiB request body, 24 MiB per file). Every file is written under
+`data/files/uploads/<stamp>/<name>`; a capability input template can use
+`$ATTACHMENTS` (array of `{path, name}`), `$ATTACHMENT_PATHS`, `$ATTACHMENT_NAMES`,
+or the first file as `$ATTACHMENT` / `$ATTACHMENT_NAME`. The request alone decides the
+route; the files never do.
 
 Example `/v1/ask` response (trimmed):
 
