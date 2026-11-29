@@ -4,6 +4,17 @@ All changes applied cleanly during Phases 1–7 (`2026-11-26` through `2026-11-2
 
 ---
 
+## Round 3 — optional API bearer token (`2026-11-29`)
+
+Non-breaking per `DEC-017`: with no token configured the loopback API behaves exactly as before; mandatory enforcement remains behind `TG-4`.
+
+- **`api.rs`, `config.rs`, `engine.rs`, `supervisor.rs`, `core/web/index.html`:** optional `api_token` / `AURIOUN_API_TOKEN` bearer authentication on `/v1/*` and `/files/*` (`GET /`, `/index.html`, `/favicon.ico`, `/v1/health` stay public), constant-time comparison over SHA-256 digests, `ErrorCode::Unauthorized` with `401` + `WWW-Authenticate`, `"api_token": "***"` in `GET /v1/config`, and `AURIOUN_API_TOKEN` removed from every component's environment. The console prompts for the token, keeps it in `localStorage`, and retries a `401` once without re-sending the rejected token.
+- **Reviewer corrections after an independent security pass:** authentication now runs on the request head **before any body byte is read** (a caller could otherwise hold all 32 connection slots with a trickled 4 MiB body and never reach the check), with a regression test that sends the head alone; a configured token shorter than 16 characters is refused at startup (no failed-attempt throttling exists); `serve` prints the auth mode at startup; `docs/MANAGEMENT_API.md` states that a token in `config/aurioun.json` is readable by components, so the environment variable is preferred.
+- **`memory.rs`:** `fields_to_record()` extracted from `doc_to_record()` (behaviour-preserving).
+- **`build-edition.ps1`:** `-OutDir` to stage an Edition outside `dist/`.
+
+---
+
 ## Core (`core/src/` & `core/web/` & `core/tests/`)
 
 - **Domain Purge & Manifest-Driven Orchestration:** Removed hardcoded Algerian/French/English real-estate regexes, unit lists, compound non-starters, `"looking_for"`, `"non_specifie"`, and domain prompts from `core/src/{understand,planner,text,engine,mcp,openai}.rs`, driving them dynamically from `core/src/manifest.rs` routing metadata; replaced `openai.rs` domain formatters with generic `render_handoff_answer`.

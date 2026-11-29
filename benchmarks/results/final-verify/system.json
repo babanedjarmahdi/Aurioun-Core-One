@@ -1,0 +1,283 @@
+{
+ "label": "final-verify",
+ "when_utc": "2026-11-29T10:06:21Z",
+ "machine": {
+  "platform": "Windows-10-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 151 Stepping 2, GenuineIntel",
+  "cpu_count": 12
+ },
+ "binary_mb": 3.4,
+ "components": {
+  "commerce": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "db": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "desktop": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "exec": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "fs": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "listing-classifier": {
+   "active": "2.1.1",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "listing-rules": {
+   "active": "2.7.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "llm-local": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "real-estate": {
+   "active": "1.2.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "reason": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "telegram-pc": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "text-encoder": {
+   "active": "1.1.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "tools": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "units": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  },
+  "web": {
+   "active": "1.0.0",
+   "usable": true,
+   "runtime": "rust"
+  }
+ },
+ "startup": {
+  "process_to_listening_ms": 69.6,
+  "process_to_first_answer_ms": 78.5
+ },
+ "idle": {
+  "core_rss_mb": 9.5,
+  "cpu_percent_of_one_core": 0.0,
+  "components_running": 1
+ },
+ "isolation": {
+  "core_modules": [
+   "advapi32.dll",
+   "aurioun.exe",
+   "bcryptprimitives.dll",
+   "kernel32.dll",
+   "kernelbase.dll",
+   "msvcrt.dll",
+   "mswsock.dll",
+   "ntdll.dll",
+   "rpcrt4.dll",
+   "sechost.dll",
+   "ucrtbase.dll",
+   "windhawk.dll",
+   "ws2_32.dll"
+  ],
+  "module_count": 13,
+  "gpu_or_llm_or_python_modules": []
+ },
+ "first_listing_request": {
+  "ms": 228.1,
+  "status": "ok",
+  "steps": [
+   {
+    "component": "listing-classifier",
+    "version": "2.1.1",
+    "ok": true,
+    "cold_start": true,
+    "latency_ms": 61.249
+   },
+   {
+    "component": "listing-rules",
+    "version": "2.7.0",
+    "ok": true,
+    "cold_start": true,
+    "latency_ms": 186.999
+   },
+   {
+    "component": "real-estate",
+    "version": "1.2.0",
+    "ok": true,
+    "cold_start": true,
+    "latency_ms": 208.543
+   }
+  ],
+  "answer": {
+   "area_m2": 80,
+   "area_source": "text",
+   "basement": false,
+   "currency": "DZD",
+   "deed_type": "acte_notarie",
+   "phone": "0770123456",
+   "property_type": "شقة",
+   "rooms": 3,
+   "status": "للإيجار"
+  }
+ },
+ "latency_end_to_end": {
+  "listing": {
+   "n": 60,
+   "p50_ms": 3.684,
+   "p95_ms": 23.93,
+   "p99_ms": 27.376,
+   "mean_ms": 8.522,
+   "statuses": {
+    "ok": 60
+   }
+  },
+  "calculation": {
+   "n": 60,
+   "p50_ms": 2.262,
+   "p95_ms": 17.682,
+   "p99_ms": 22.838,
+   "mean_ms": 5.848,
+   "statuses": {
+    "ok": 60
+   }
+  },
+  "memory_recall": {
+   "n": 60,
+   "p50_ms": 9.29,
+   "p95_ms": 30.338,
+   "p99_ms": 31.62,
+   "mean_ms": 13.351,
+   "statuses": {
+    "ok": 60
+   }
+  }
+ },
+ "memory_after_warm": {
+  "core_rss_mb": 20.8,
+  "components": {
+   "fs": 12.7,
+   "listing-classifier": 37.3,
+   "text-encoder": 146.8,
+   "listing-rules": 30.6,
+   "real-estate": 29.7
+  },
+  "total_tree_rss_mb": 277.8
+ },
+ "concurrency": {
+  "1": {
+   "requests": 15,
+   "errors": 0,
+   "wall_s": 0.09,
+   "requests_per_s": 174.2,
+   "p95_ms": 15.789
+  },
+  "2": {
+   "requests": 30,
+   "errors": 0,
+   "wall_s": 0.09,
+   "requests_per_s": 324.1,
+   "p95_ms": 21.668
+  },
+  "4": {
+   "requests": 60,
+   "errors": 0,
+   "wall_s": 0.14,
+   "requests_per_s": 424.7,
+   "p95_ms": 24.938
+  },
+  "8": {
+   "requests": 120,
+   "errors": 0,
+   "wall_s": 0.18,
+   "requests_per_s": 678.4,
+   "p95_ms": 15.207
+  }
+ },
+ "crash_recovery": {
+  "note": "Expert process killed externally with taskkill /T /F",
+  "killed_pids": [
+   "27120"
+  ],
+  "next_requests": [
+   {
+    "status": "partial",
+    "ms": 13.7,
+    "classifier": "CRASHED"
+   },
+   {
+    "status": "ok",
+    "ms": 58.3,
+    "classifier": true
+   },
+   {
+    "status": "ok",
+    "ms": 3.4,
+    "classifier": true
+   }
+  ]
+ },
+ "soak": {
+  "requests": 400,
+  "failed": 0,
+  "seconds": 8.2,
+  "total_rss_mb_samples": [
+   278.4,
+   278.6,
+   279.3,
+   279.3,
+   279.3,
+   279.4,
+   279.3,
+   279.3,
+   279.4,
+   279.4
+  ]
+ },
+ "memory_pressure": {
+  "budget_mb": 35,
+  "declared_loaded_mb": {
+   "listing-rules": 13,
+   "listing-classifier": 30
+  },
+  "n": 20,
+  "p50_ms": 639.771,
+  "p95_ms": 1018.145,
+  "p99_ms": 1242.962,
+  "mean_ms": 640.272,
+  "statuses": {
+   "partial": 20
+  },
+  "evictions": 29,
+  "total_rss_mb": 89.5
+ }
+}

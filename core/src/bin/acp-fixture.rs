@@ -103,7 +103,8 @@ fn main() {
                     if mode == "garbage" {
                         writeln!(out, "this is not json").unwrap();
                     }
-                    serde_json::json!({"echo": req["input"], "pid": std::process::id()})
+                    let env_val = req["input"].get("env").and_then(|v| v.as_str()).and_then(|k| std::env::var(k).ok());
+                    serde_json::json!({"echo": req["input"], "env": env_val, "pid": std::process::id()})
                 }
             },
             _ => {

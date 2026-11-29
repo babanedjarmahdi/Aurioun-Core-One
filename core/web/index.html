@@ -107,7 +107,7 @@ h3 { font-size: var(--text-base); font-weight: 600; margin: 0 0 8px; }
 .btn.active { background: var(--brand-subtle); border-color: var(--brand); color: var(--brand); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .nav a:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-input[type=text], input[type=number], select, textarea { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-input); padding: 7px 10px; }
+input[type=text], input[type=password], input[type=number], select, textarea { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-input); padding: 7px 10px; }
 textarea { width: 100%; resize: vertical; min-height: 84px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
@@ -215,6 +215,7 @@ pre { background: var(--surface-sunken); border-radius: var(--radius-input); pad
     <div class="crumbs">Aurioun Core One <span class="muted">/</span> <b id="crumb"></b></div>
     <div class="spacer"></div>
     <span class="conn"><span class="dot" id="conn-dot"></span><span id="conn-text"></span></span>
+    <button class="icon-btn" id="token-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg></button>
     <button class="lang" id="lang-btn" type="button"></button>
     <button class="icon-btn" id="theme-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
   </header>
@@ -239,6 +240,13 @@ const T = {
     state: 'الحالة', id: 'المعرّف', active: 'النشط', versions: 'الإصدارات', version: 'الإصدار', runtime: 'البيئة',
     capabilities: 'القدرات', mem_decl: 'الذاكرة المعلنة', date: 'التاريخ', text: 'النص', latency: 'الزمن',
     healthy: 'سليم', unhealthy: 'غير سليم', s: 'ث', mb: 'م.ب',
+    api_token_title: 'رمز المصادقة (Bearer Token)',
+    api_token_msg: 'أدخل رمز الوصول الخاص بواجهة برمجة التطبيقات (api_token) للمتابعة:',
+    api_token_ph: 'Bearer token...',
+    api_token_invalid: 'الرمز غير صالح أو منتهي الصلاحية. يرجى المحاولة مجدداً.',
+    api_token_clear: 'مسح الرمز',
+    api_token_btn: 'رمز الوصول للواجهة',
+    api_token_saved: 'تم حفظ رمز الوصول.',
     
     // Dashboard
     dash_title: 'لوحة القيادة', dash_sub: 'نظرة شاملة على حالة النواة، الموارد، والأحداث الأخيرة',
@@ -360,6 +368,13 @@ const T = {
     state: 'State', id: 'ID', active: 'Active', versions: 'Versions', version: 'Version', runtime: 'Runtime',
     capabilities: 'Capabilities', mem_decl: 'Declared memory', date: 'Date', text: 'Text', latency: 'Latency',
     healthy: 'healthy', unhealthy: 'unhealthy', s: 's', mb: 'MB',
+    api_token_title: 'API Bearer Token',
+    api_token_msg: 'Authentication is enabled on this Core. Enter your API bearer token:',
+    api_token_ph: 'Bearer token...',
+    api_token_invalid: 'Unauthorized (401): token rejected. Please enter a valid token.',
+    api_token_clear: 'Clear token',
+    api_token_btn: 'API bearer token',
+    api_token_saved: 'API bearer token saved.',
     
     // Dashboard
     dash_title: 'Dashboard', dash_sub: 'Comprehensive overview of Core health, resources, and live activity',
@@ -557,16 +572,126 @@ function confirmModal({ title, message, confirmText, cancelText, danger = false,
   okBtn.focus();
 }
 
-// ---------------------------------------------------------------- API Client
-async function api(method, path, body) {
+// ---------------------------------------------------------------- API Client & Auth Token
+const API_TOKEN_KEY = 'aurioun.api_token';
+let tokenPromptPromise = null;
+let authPromptDismissed = false;
+
+function getApiToken() {
+  try { return (localStorage.getItem(API_TOKEN_KEY) || '').trim(); } catch { return ''; }
+}
+
+function setApiToken(tok) {
+  const clean = (tok || '').trim();
+  try {
+    if (clean) localStorage.setItem(API_TOKEN_KEY, clean);
+    else localStorage.removeItem(API_TOKEN_KEY);
+  } catch {}
+  return clean;
+}
+
+function promptApiToken({ invalid = false, force = false } = {}) {
+  if (!force && authPromptDismissed) return Promise.resolve(null);
+  if (tokenPromptPromise) return tokenPromptPromise;
+  tokenPromptPromise = new Promise((resolve) => {
+    const overlay = h('div', { class: 'modal-overlay' });
+    const box = h('div', { class: 'modal-box' });
+    const head = h('div', { class: 'modal-head' }, h('h2', {}, t('api_token_title')));
+    const inp = h('input', {
+      type: 'password',
+      placeholder: t('api_token_ph'),
+      value: force ? getApiToken() : '',
+      dir: 'ltr',
+      style: 'width:100%;margin-top:8px',
+      autocomplete: 'off',
+    });
+    const body = h(
+      'div',
+      { class: 'modal-body' },
+      invalid ? h('div', { class: 'notice bad' }, t('api_token_invalid')) : null,
+      h('p', { style: 'margin:0' }, t('api_token_msg')),
+      inp,
+    );
+    const clearBtn = h('button', { class: 'btn', type: 'button' }, t('api_token_clear'));
+    const cancelBtn = h('button', { class: 'btn', type: 'button' }, t('cancel'));
+    const saveBtn = h('button', { class: 'btn primary', type: 'button' }, t('save'));
+
+    const finish = (val) => {
+      overlay.remove();
+      window.removeEventListener('keydown', onKey);
+      tokenPromptPromise = null;
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        authPromptDismissed = true;
+        finish(null);
+      } else if (e.key === 'Enter') {
+        saveBtn.click();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) {
+        authPromptDismissed = true;
+        finish(null);
+      }
+    });
+    cancelBtn.addEventListener('click', () => {
+      authPromptDismissed = true;
+      finish(null);
+    });
+    clearBtn.addEventListener('click', () => {
+      setApiToken('');
+      inp.value = '';
+      authPromptDismissed = false;
+      toast(t('done'));
+      finish('');
+    });
+    saveBtn.addEventListener('click', () => {
+      const saved = setApiToken(inp.value);
+      if (!saved) {
+        inp.focus();
+        return;
+      }
+      authPromptDismissed = false;
+      toast(t('api_token_saved'));
+      finish(saved);
+    });
+
+    const actions = h('div', { class: 'modal-actions' }, getApiToken() ? clearBtn : null, cancelBtn, saveBtn);
+    box.append(head, body, actions);
+    overlay.append(box);
+    document.body.append(overlay);
+    inp.focus();
+  });
+  return tokenPromptPromise;
+}
+
+async function api(method, path, body, { allowPrompt = true } = {}) {
   const opt = { method, headers: {} };
+  const tok = getApiToken();
+  if (tok) {
+    opt.headers['Authorization'] = `Bearer ${tok}`;
+  }
   if (body !== undefined) {
     opt.headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
   }
   const r = await fetch(path, opt);
+  if (r.status === 401 && allowPrompt) {
+    const hadTok = Boolean(tok);
+    if (hadTok) setApiToken('');
+    const nextTok = await promptApiToken({ invalid: hadTok });
+    if (nextTok) {
+      return api(method, path, body, { allowPrompt: false });
+    }
+  }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((data.error && (data.error.message || data.error.code)) || `HTTP ${r.status}`);
+  if (!r.ok) {
+    if (r.status === 401 && tok) setApiToken('');
+    throw new Error((data.error && (data.error.message || data.error.code)) || `HTTP ${r.status}`);
+  }
   return data;
 }
 
@@ -650,6 +775,8 @@ function renderShell() {
   document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
   document.getElementById('lang-btn').textContent = lang === 'ar' ? 'English' : 'العربية';
+  document.getElementById('token-btn').setAttribute('aria-label', t('api_token_btn'));
+  document.getElementById('token-btn').title = t('api_token_btn');
   document.getElementById('theme-btn').setAttribute('aria-label', t('theme'));
   document.getElementById('theme-btn').title = t('theme');
   
@@ -695,7 +822,7 @@ async function checkConnection() {
   }
   
   try {
-    const appr = await api('GET', '/v1/approvals');
+    const appr = await api('GET', '/v1/approvals', undefined, { allowPrompt: false });
     pendingApprovalsCount = (appr.pending || []).length;
     renderShell();
   } catch {}
@@ -2904,6 +3031,33 @@ function resultCard({ text, prompt, file, r, err }) {
     const fileName = rawPath.split('/').pop() || 'screenshot.png';
     const dimText = r.answer.width && r.answer.height ? `${r.answer.width} × ${r.answer.height} px` : '';
     const screenText = r.answer.screen_width && r.answer.screen_height ? ` (Screen: ${r.answer.screen_width} × ${r.answer.screen_height})` : '';
+    const tok = getApiToken();
+    const imgEl = h('img', {
+      src: tok ? '' : fileUrl,
+      alt: 'Screenshot',
+      style: 'max-width:100%; max-height:450px; object-fit:contain; border-radius:4px; display:block; margin:0 auto;'
+    });
+    const imgLink = h('a', { href: fileUrl, target: '_blank', title: t('click_to_enlarge') }, imgEl);
+    const dlLink = h('a', { class: 'btn sm', href: fileUrl, target: '_blank', download: fileName, style: 'text-decoration:none; display:inline-flex; align-items:center; gap:4px;' },
+      icon('download'), t('open_image')
+    );
+    if (tok) {
+      fetch(fileUrl, { headers: { Authorization: `Bearer ${tok}` } })
+        .then(resp => resp.ok ? resp.blob() : null)
+        .then(blob => {
+          if (!blob) return;
+          const fr = new FileReader();
+          fr.onload = () => {
+            if (typeof fr.result === 'string') {
+              imgEl.src = fr.result;
+              imgLink.href = fr.result;
+              dlLink.href = fr.result;
+            }
+          };
+          fr.readAsDataURL(blob);
+        })
+        .catch(() => {});
+    }
 
     card.append(
       h('div', { style: 'margin-top:10px; display:flex; flex-direction:column; gap:10px;' },
@@ -2912,18 +3066,10 @@ function resultCard({ text, prompt, file, r, err }) {
             h('span', { class: 'pill ok' }, t('screenshot_captured')),
             h('span', { class: 'mono sub' }, dimText + screenText)
           ),
-          h('a', { class: 'btn sm', href: fileUrl, target: '_blank', download: fileName, style: 'text-decoration:none; display:inline-flex; align-items:center; gap:4px;' },
-            icon('download'), t('open_image')
-          )
+          dlLink
         ),
         h('div', { style: 'border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:#111; text-align:center; padding:4px;' },
-          h('a', { href: fileUrl, target: '_blank', title: t('click_to_enlarge') },
-            h('img', {
-              src: fileUrl,
-              alt: 'Screenshot',
-              style: 'max-width:100%; max-height:450px; object-fit:contain; border-radius:4px; display:block; margin:0 auto;'
-            })
-          )
+          imgLink
         ),
         h('div', { class: 'sub muted mono ltr', style: 'font-size:11px;' }, r.answer.path || '')
       )
@@ -3093,6 +3239,15 @@ function pageSystem(root) {
 }
 
 // ---------------------------------------------------------------- Boot
+document.getElementById('token-btn').addEventListener('click', async () => {
+  authPromptDismissed = false;
+  const res = await promptApiToken({ force: true });
+  if (res !== null) {
+    show(current, currentSub);
+    checkConnection();
+  }
+});
+
 document.getElementById('lang-btn').addEventListener('click', () => {
   lang = lang === 'ar' ? 'en' : 'ar';
   try { localStorage.setItem('aurioun.lang', lang); } catch {}

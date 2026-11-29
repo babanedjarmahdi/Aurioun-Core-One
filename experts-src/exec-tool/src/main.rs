@@ -401,6 +401,7 @@ impl Exec {
         })
     }
 
+    #[cfg(test)]
     fn allowed(&self, cmd: &str) -> bool {
         let trimmed = cmd.trim();
         if trimmed.is_empty() || has_forbidden_meta(trimmed) {

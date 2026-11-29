@@ -134,6 +134,7 @@ fn parse_url(url: &str) -> Result<ParsedUrl> {
     })
 }
 
+#[cfg(test)]
 fn host_of(url: &str) -> Option<String> {
     parse_url(url).ok().map(|p| p.host)
 }

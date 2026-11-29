@@ -2,16 +2,18 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools/edition/build-edition.ps1 -Edition terraflow
 #   powershell -ExecutionPolicy Bypass -File tools/edition/build-edition.ps1 -Edition terraflow -Zip
+#   powershell -ExecutionPolicy Bypass -File tools/edition/build-edition.ps1 -Edition terraflow -OutDir "$env:TEMP\aco-tf-stage" -Zip
 #
 # An edition is not a fork: it is the same Core and the same Experts, filtered by the
 # manifest. Run `build.ps1` first (so target\release and experts\*\*\bin are current), then
 # this script. Every ACO update reaches the edition on its next build; the manifest decides
 # which Experts (and which versions: "active" follows ACO, "x.y.z" pins) are in it.
 #
-# Output: dist\editions\<name>\ — a self-contained root (spec\PROTOCOL.md marks it), run with
+# Output: dist\editions\<name>\ (or -OutDir) — a self-contained root (spec\PROTOCOL.md marks it), run with
 #   dist\editions\<name>\aurioun.exe serve
 param(
   [Parameter(Mandatory = $true)][string]$Edition,
+  [string]$OutDir = "",
   [switch]$Zip
 )
 $ErrorActionPreference = 'Stop'
@@ -25,7 +27,8 @@ $manifest = Get-Content -Raw -Encoding UTF8 $manifestPath | ConvertFrom-Json
 $exe = 'target\release\aurioun.exe'
 if (-not (Test-Path $exe)) { throw "Missing ${exe}: run build.ps1 first" }
 
-$out = "dist\editions\$Edition"
+$out = if ($OutDir) { $OutDir } else { Join-Path $root "dist\editions\$Edition" }
+if (-not [IO.Path]::IsPathRooted($out)) { $out = Join-Path $root $out }
 # The edition's data (its gateway token, memory, feedback, logs) belongs to the running
 # installation, not to the build: keep it across rebuilds, or a rebuild would issue a new
 # token and lock out every caller configured with the old one.
@@ -62,7 +65,7 @@ foreach ($p in $manifest.experts.PSObject.Properties) {
   }
   New-Item -ItemType Directory -Force -Path "$out\experts\$id" | Out-Null
   Copy-Item -Recurse $src "$out\experts\$id\$version"
-  [IO.File]::WriteAllText((Join-Path $root "$out\experts\$id\ACTIVE"), $version)
+  [IO.File]::WriteAllText((Join-Path $out "experts\$id\ACTIVE"), $version)
   $stampExperts[$id] = $version
 }
 
@@ -75,7 +78,7 @@ if ($stampExperts.Contains('llm-local') -and $manifest.config.permissions.net -a
   Write-Host "Note: '$Edition' includes 'llm-local' with net.enabled=false; place downloaded GGUF models in $out\data\models\ for offline local LLM operation."
 }
 $cfgJson = $manifest.config | ConvertTo-Json -Depth 20
-[IO.File]::WriteAllText((Join-Path $root "$out\config\aurioun.json"), $cfgJson, (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText((Join-Path $out "config\aurioun.json"), $cfgJson, (New-Object Text.UTF8Encoding $false))
 
 # Stamp: which ACO commit and which Expert versions this build was made from.
 $commit = (git rev-parse --short HEAD 2>$null)
@@ -89,7 +92,7 @@ $stamp = [ordered]@{
   experts    = $stampExperts
 }
 if ($manifest.gateway) { $stamp['gateway'] = $manifest.gateway }
-[IO.File]::WriteAllText((Join-Path $root "$out\edition.json"), ($stamp | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText((Join-Path $out "edition.json"), ($stamp | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
 
 # Network access: the token gateway and a start script (tools/edition/gateway.mjs).
 if ($manifest.gateway) {
@@ -100,7 +103,9 @@ if ($manifest.gateway) {
 Write-Host ("Edition '{0}' built in {1} from ACO {2}{3}: {4}" -f $Edition, $out, $commit, $(if ($dirty) { ' (uncommitted changes)' } else { '' }), (($stampExperts.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '))
 
 if ($Zip) {
-  $zipPath = "dist\aurioun-$Edition.zip"
+  $distDir = Join-Path $root 'dist'
+  New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+  $zipPath = Join-Path $distDir "aurioun-$Edition.zip"
   if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
   # Stage a clean copy without the runtime data/ directory (data/gateway-token, data/logs/,
   # memory, feedback, runtime state) so the redistributable archive never leaks local secrets

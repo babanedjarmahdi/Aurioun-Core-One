@@ -561,6 +561,7 @@ impl Supervisor {
         cmd.args(&m.entrypoint.args)
             .current_dir(&slot.dir)
             .envs(&m.entrypoint.env)
+            .env_remove("AURIOUN_API_TOKEN")
             .env("AURIOUN_DATA_DIR", &self.cfg.data_dir)
             .env("AURIOUN_MODEL_STATE", crate::models::state_path(&self.cfg.language_model))
             .env("AURIOUN_PERMISSIONS", grant.to_string())

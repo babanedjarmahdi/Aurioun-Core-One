@@ -1,4 +1,5 @@
 {
+  "edition": "universal",
   "experts_dir": "experts",
   "data_dir": "data",
   "runtimes": {
@@ -9,6 +10,7 @@
   "min_free_ram_mb": 256,
   "max_concurrency": 0,
   "api_port": 7311,
+  "api_token": null,
   "sweep_interval_s": 5,
   "min_confidence": 0.6,
   "hard_memory_factor": 3.0,
@@ -27,5 +29,35 @@
     "context": 0,
     "threads": 0,
     "fallback": true
+  },
+  "permissions": {
+    "fs_read": [
+      "data/files"
+    ],
+    "fs_write": [
+      "data/files"
+    ],
+    "net": {
+      "enabled": false,
+      "hosts": []
+    },
+    "db": {
+      "enabled": false,
+      "connections": {},
+      "allow_writes": false
+    },
+    "exec": {
+      "enabled": false,
+      "commands": []
+    },
+    "desktop": {
+      "enabled": false,
+      "apps": []
+    },
+    "approvers": [],
+    "approval": "required"
+  },
+  "events": {
+    "rules": []
   }
 }

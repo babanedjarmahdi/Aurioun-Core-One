@@ -610,3 +610,35 @@ fn core_capability_acl_denies_unauthorized_approvals_events_and_cross_domain_rec
     assert!(events.contains(&"core.recall.denied"), "{events:?}");
     assert!(events.contains(&"core.remember.denied"), "{events:?}");
 }
+
+#[test]
+fn spawn_strips_api_token_from_child_env() {
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("AURIOUN_API_TOKEN", v),
+                None => std::env::remove_var("AURIOUN_API_TOKEN"),
+            }
+        }
+    }
+    let _restore = EnvRestore(std::env::var_os("AURIOUN_API_TOKEN"));
+    std::env::set_var("AURIOUN_API_TOKEN", "parent-secret-token");
+
+    let s = Sandbox::new("envstrip");
+    s.component("envprobe", "1.0.0", "ok", json!({
+        "entrypoint": {
+            "command": FIXTURE,
+            "args": [],
+            "env": {
+                "FIXTURE_MODE": "ok",
+                "FIXTURE_ID": "envprobe",
+                "FIXTURE_VERSION": "1.0.0",
+                "AURIOUN_API_TOKEN": "manifest-secret-token"
+            }
+        }
+    }));
+    let e = s.engine(|_| {});
+    let r = e.invoke("fixture.echo", &json!({"env": "AURIOUN_API_TOKEN"}), Some("envprobe")).unwrap();
+    assert_eq!(r["output"]["env"], serde_json::Value::Null);
+}

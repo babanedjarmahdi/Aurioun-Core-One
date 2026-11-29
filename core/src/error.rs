@@ -4,6 +4,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     BadRequest,
+    Unauthorized,
     UnknownCapability,
     InvalidInput,
     NotReady,
@@ -21,6 +22,7 @@ impl ErrorCode {
     pub fn as_str(self) -> &'static str {
         match self {
             ErrorCode::BadRequest => "BAD_REQUEST",
+            ErrorCode::Unauthorized => "UNAUTHORIZED",
             ErrorCode::UnknownCapability => "UNKNOWN_CAPABILITY",
             ErrorCode::InvalidInput => "INVALID_INPUT",
             ErrorCode::NotReady => "NOT_READY",
@@ -38,6 +40,7 @@ impl ErrorCode {
     pub fn from_wire(code: &str) -> ErrorCode {
         match code {
             "BAD_REQUEST" => ErrorCode::BadRequest,
+            "UNAUTHORIZED" => ErrorCode::Unauthorized,
             "UNKNOWN_CAPABILITY" => ErrorCode::UnknownCapability,
             "INVALID_INPUT" => ErrorCode::InvalidInput,
             "NOT_READY" => ErrorCode::NotReady,
@@ -56,6 +59,7 @@ impl ErrorCode {
     pub fn http_status(self) -> u16 {
         match self {
             ErrorCode::BadRequest | ErrorCode::InvalidInput => 400,
+            ErrorCode::Unauthorized => 401,
             ErrorCode::NotFound | ErrorCode::UnknownCapability => 404,
             ErrorCode::Conflict | ErrorCode::Incompatible => 409,
             ErrorCode::Timeout => 504,

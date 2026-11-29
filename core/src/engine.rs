@@ -936,6 +936,13 @@ impl Engine {
                 }
             }
         }
+        if let Some(obj) = v.as_object_mut() {
+            if self.cfg.effective_api_token().is_some() {
+                obj.insert("api_token".into(), json!("***"));
+            } else {
+                obj.remove("api_token");
+            }
+        }
         v
     }
 

@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// A configured API token shorter than this is refused at startup: there is no attempt
+/// throttling on the loopback API, so a guessable token is worse than a clear error.
+pub const MIN_API_TOKEN_LEN: usize = 16;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -26,6 +30,9 @@ pub struct Config {
     pub max_concurrency: usize,
     /// Management API port on 127.0.0.1.
     pub api_port: u16,
+    /// Optional bearer token protecting HTTP API routes when set (or via AURIOUN_API_TOKEN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_token: Option<String>,
     /// Seconds between idle / memory-pressure sweeps.
     pub sweep_interval_s: u64,
     /// Below this confidence an Expert answer is reported as uncertain.
@@ -213,6 +220,7 @@ impl Default for Config {
             min_free_ram_mb: 256.0,
             max_concurrency: 0,
             api_port: 7311,
+            api_token: None,
             sweep_interval_s: 5,
             min_confidence: 0.6,
             hard_memory_factor: 3.0,
@@ -225,6 +233,18 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Active bearer token (trimmed, non-empty), or `None` when unauthenticated loopback is used.
+    pub fn effective_api_token(&self) -> Option<&str> {
+        self.api_token.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    }
+
+    fn apply_api_token_env(&mut self, env_token: Option<&str>) {
+        if let Some(tok) = env_token.map(str::trim).filter(|t| !t.is_empty()) {
+            self.api_token = Some(tok.to_string());
+        }
+        self.api_token = self.effective_api_token().map(str::to_string);
+    }
+
     /// Load `path` if it exists, resolve relative paths against `root`.
     pub fn load(root: &Path, path: Option<&Path>) -> Result<Config> {
         let file = path.map(PathBuf::from).unwrap_or_else(|| root.join("config").join("aurioun.json"));
@@ -266,6 +286,14 @@ impl Config {
         if cfg.memory_budget_mb <= 0.0 {
             return err(ErrorCode::BadRequest, "memory_budget_mb must be positive");
         }
+        cfg.apply_api_token_env(std::env::var("AURIOUN_API_TOKEN").ok().as_deref());
+        // A short token is brute-forceable over loopback (no attempt throttling); refuse it at
+        // startup rather than silently protecting the API with something guessable.
+        if let Some(token) = cfg.effective_api_token() {
+            if token.chars().count() < MIN_API_TOKEN_LEN {
+                return err(ErrorCode::BadRequest, format!("api_token must be at least {MIN_API_TOKEN_LEN} characters"));
+            }
+        }
         Ok(cfg)
     }
 }
@@ -292,4 +320,48 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
         dir = d.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_token_defaults_env_and_example_config() {
+        let def = Config::default();
+        assert_eq!(def.api_token, None);
+        assert_eq!(def.effective_api_token(), None);
+        let serialized = serde_json::to_value(&def).unwrap();
+        assert!(serialized.get("api_token").is_none());
+
+        let mut cfg = Config::default();
+        cfg.api_token = Some("  ".into());
+        cfg.apply_api_token_env(None);
+        assert_eq!(cfg.api_token, None);
+
+        cfg.api_token = Some(" from-file ".into());
+        cfg.apply_api_token_env(Some("  "));
+        assert_eq!(cfg.effective_api_token(), Some("from-file"));
+
+        cfg.apply_api_token_env(Some(" from-env "));
+        assert_eq!(cfg.effective_api_token(), Some("from-env"));
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let ex_path = root.join("config").join("aurioun.example.json");
+        let ex = Config::load(&root, Some(&ex_path)).unwrap();
+        assert_eq!(ex.edition, "universal");
+        assert!(!ex.permissions.exec.enabled);
+        assert!(!ex.permissions.desktop.enabled);
+        assert!(!ex.permissions.net.enabled);
+        assert!(!ex.permissions.db.enabled);
+        assert_eq!(ex.permissions.approval, "required");
+
+        // A configured token shorter than MIN_API_TOKEN_LEN is refused at startup.
+        let short = std::env::temp_dir().join(format!("aco-cfg-short-token-{}", std::process::id()));
+        std::fs::create_dir_all(short.join("config")).unwrap();
+        std::fs::write(short.join("config").join("aurioun.json"), r#"{"api_token": "short"}"#).unwrap();
+        let refused = Config::load(&short, None).unwrap_err();
+        assert!(refused.message.contains("api_token must be at least"), "{refused:?}");
+        let _ = std::fs::remove_dir_all(&short);
+    }
 }

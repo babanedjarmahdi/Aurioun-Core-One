@@ -482,24 +482,28 @@ fn now_iso() -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-fn doc_to_record(doc: &DocRecord) -> Value {
+fn fields_to_record(id: u64, text: &str, source: &str, created: &str, scope: &MemoryScope, vec: Option<&[f32]>) -> Value {
     let mut rec = json!({
-        "id": doc.id,
-        "text": doc.text,
-        "source": doc.source,
-        "created": doc.created,
-        "tier": doc.scope.tier,
-        "edition": doc.scope.edition,
+        "id": id,
+        "text": text,
+        "source": source,
+        "created": created,
+        "tier": scope.tier,
+        "edition": scope.edition,
     });
-    if let Some(t) = &doc.scope.tenant_id { rec["tenant_id"] = json!(t); }
-    if let Some(u) = &doc.scope.user_id { rec["user_id"] = json!(u); }
-    if let Some(s) = &doc.scope.session_id { rec["session_id"] = json!(s); }
-    if let Some(d) = &doc.scope.domain { rec["domain"] = json!(d); }
-    if let Some(c) = &doc.scope.component { rec["component"] = json!(c); }
-    if let Some(v) = &doc.vec {
+    if let Some(t) = &scope.tenant_id { rec["tenant_id"] = json!(t); }
+    if let Some(u) = &scope.user_id { rec["user_id"] = json!(u); }
+    if let Some(s) = &scope.session_id { rec["session_id"] = json!(s); }
+    if let Some(d) = &scope.domain { rec["domain"] = json!(d); }
+    if let Some(c) = &scope.component { rec["component"] = json!(c); }
+    if let Some(v) = vec {
         rec["vec"] = round_vec_json(v);
     }
     rec
+}
+
+fn doc_to_record(doc: &DocRecord) -> Value {
+    fields_to_record(doc.id, &doc.text, &doc.source, &doc.created, &doc.scope, doc.vec.as_deref())
 }
 
 impl MemoryProvider for FileMemory {
@@ -560,18 +564,7 @@ impl MemoryProvider for FileMemory {
             }
             let id = loaded.idx.max_id + 1;
             let created = now_iso();
-            let doc = DocRecord {
-                id,
-                text: text_.to_string(),
-                norm_text,
-                source: source.to_string(),
-                created: created.clone(),
-                scope: scope.clone(),
-                vec: unit_vec.clone(),
-                tf: HashMap::new(),
-                len: 0,
-            };
-            let rec = doc_to_record(&doc);
+            let rec = fields_to_record(id, text_, source, &created, &scope, unit_vec.as_deref());
             let mut f = self.open_append_newline_safe()?;
             writeln!(f, "{}", serde_json::to_string(&rec)?)?;
             f.flush()?;

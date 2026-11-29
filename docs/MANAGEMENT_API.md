@@ -20,6 +20,11 @@ Optional and off by default. Set `api_token` in `config/aurioun.json`, or export
 - The Core removes `AURIOUN_API_TOKEN` from the environment of every component it starts, and a manifest
   cannot put it back, so Experts never inherit the token.
 - With no token configured the API is open on loopback exactly as before.
+- Prefer `AURIOUN_API_TOKEN` over the file: components run as the same OS user with advisory
+  (not OS-enforced) filesystem permissions, so one that wants the token can read
+  `config/aurioun.json`; only inheritance through the environment is blocked. A token shorter
+  than 16 characters is refused at startup, since the API does not throttle failed attempts.
+- Requests are authenticated from the request head, before the body is read.
 
 | Method | Path | Body | Purpose |
 | --- | --- | --- | --- |
