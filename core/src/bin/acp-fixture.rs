@@ -36,7 +36,13 @@ fn main() {
                 serde_json::json!({"component": who, "version": version, "protocol": proto, "capabilities": ["fixture.echo"]})
             }
             "health" => serde_json::json!({"status": "ready", "loaded": true, "rss_mb": null}),
-            "load" | "unload" | "shutdown" => serde_json::json!({}),
+            "load" => {
+                if mode == "fail-load" {
+                    std::process::exit(4);
+                }
+                serde_json::json!({})
+            }
+            "unload" | "shutdown" => serde_json::json!({}),
             "invoke" => match mode.as_str() {
                 "crash" => std::process::exit(3),
                 "hang" => loop {

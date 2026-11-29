@@ -84,6 +84,38 @@
         "intents": [
           "listing.analyze"
         ],
+        "statement_only": true,
+        "quantity_units": [
+          "م",
+          "م2",
+          "م²",
+          "m",
+          "m2",
+          "m²",
+          "ha",
+          "da",
+          "dzd",
+          "sqm",
+          "دج"
+        ],
+        "quantity_prefixes": [
+          "متر",
+          "امتار",
+          "هكتار",
+          "مليون",
+          "ملايين",
+          "مليار",
+          "ملايير",
+          "ملاير",
+          "hectare",
+          "million",
+          "milliard",
+          "billion",
+          "دينار"
+        ],
+        "record_patterns": [
+          "(?:\\+?213|0)[\\s.-]*[5-7](?:[\\s.-]*\\d){8}"
+        ],
         "keywords": [
           "فيلا",
           "شقة",
@@ -140,8 +172,6 @@
           ]
         },
         "output_path": "/predictions/0",
-        "quantity_units": ["م", "م2", "م²", "m", "m2", "m²", "ha", "da", "dzd", "sqm", "دج"],
-        "quantity_prefixes": ["متر", "امتار", "هكتار", "مليون", "ملايين", "مليار", "ملايير", "ملاير", "hectare", "million", "milliard", "billion", "دينار"],
         "examples": [
           "فيلا للبيع في وهران 300 متر عقد موثق السعر 4 ملايير",
           "شقة F3 للكراء وسط المدينة الطابق الثاني",

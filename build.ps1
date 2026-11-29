@@ -7,7 +7,7 @@
 # used to test the JavaScript rule Expert versions (1.x) kept installed for rollback.
 # The binaries target baseline x86-64 (SSE2); AVX/AVX2 code paths are selected at runtime
 # from CPUID, so the same build runs on a 2nd-generation Core i3 and on current CPUs.
-param([switch]$Package, [switch]$SkipTests)
+param([switch]$Package, [switch]$SkipTests, [switch]$AllVersions)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
@@ -16,17 +16,34 @@ if (-not $cargo) { $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
 & $cargo build --release --workspace
 if ($LASTEXITCODE) { throw 'cargo build failed' }
 
-# Install each native Expert binary next to every installed version whose manifest starts
-# it from bin\ (listing-classifier, listing-rules, text-encoder).
-Get-ChildItem -Path experts -Filter component.json -Recurse -Depth 2 | ForEach-Object {
-  $m = Get-Content -Raw -Encoding UTF8 $_.FullName | ConvertFrom-Json
-  $cmd = $m.entrypoint.command
-  if ($cmd -like 'bin/*') {
-    $exe = "target\release\$($cmd.Substring(4)).exe"
-    if (Test-Path $exe) {
-      $bin = Join-Path $_.DirectoryName 'bin'
-      New-Item -ItemType Directory -Force -Path $bin | Out-Null
-      Copy-Item -Force $exe $bin\
+# Install each compiled binary into the component's ACTIVE version directory only
+# (leaving older rollback versions immutable unless -AllVersions is explicitly passed).
+Get-ChildItem -Path experts -Directory | ForEach-Object {
+  $compDir = $_.FullName
+  $activeFile = Join-Path $compDir 'ACTIVE'
+  $targetDirs = @()
+  if ($AllVersions) {
+    $targetDirs = Get-ChildItem -Path $compDir -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'component.json') } | ForEach-Object { $_.FullName }
+  } elseif (Test-Path $activeFile) {
+    $ver = (Get-Content -Raw -Encoding UTF8 $activeFile).Trim()
+    $d = Join-Path $compDir $ver
+    if (Test-Path (Join-Path $d 'component.json')) { $targetDirs = @($d) }
+  } else {
+    $highest = Get-ChildItem -Path $compDir -Directory |
+      Where-Object { (Test-Path (Join-Path $_.FullName 'component.json')) -and ($_.Name -match '^\d+\.\d+\.\d+$') } |
+      Sort-Object { [version]$_.Name } | Select-Object -Last 1
+    if ($highest) { $targetDirs = @($highest.FullName) }
+  }
+  foreach ($verDir in $targetDirs) {
+    $m = Get-Content -Raw -Encoding UTF8 (Join-Path $verDir 'component.json') | ConvertFrom-Json
+    $cmd = $m.entrypoint.command
+    if ($cmd -like 'bin/*') {
+      $exe = "target\release\$($cmd.Substring(4)).exe"
+      if (Test-Path $exe) {
+        $bin = Join-Path $verDir 'bin'
+        New-Item -ItemType Directory -Force -Path $bin | Out-Null
+        Copy-Item -Force $exe $bin\
+      }
     }
   }
 }

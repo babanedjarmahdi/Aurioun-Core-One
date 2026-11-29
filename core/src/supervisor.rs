@@ -146,6 +146,8 @@ impl Proc {
 #[derive(Default)]
 struct SlotState {
     proc: Option<Proc>,
+    loaded: bool,
+    disabled: bool,
     consecutive_failures: u32,
     circuit_open_until: Option<Instant>,
     starts: u64,
@@ -162,11 +164,42 @@ struct Slot {
     state: Mutex<SlotState>,
     last_used: Mutex<Instant>,
     running: AtomicBool,
+    loaded: AtomicBool,
+    reserved_loaded: AtomicBool,
+    disabled: AtomicBool,
+    active_calls: AtomicU32,
     root_pid: AtomicU32,
     started_secs: AtomicU64,
     starts: AtomicU64,
     calls: AtomicU64,
     failures: AtomicU64,
+}
+
+struct CallGuard<'a>(&'a Slot);
+
+impl<'a> CallGuard<'a> {
+    fn enter(slot: &'a Slot) -> Self {
+        slot.active_calls.fetch_add(1, Ordering::Relaxed);
+        Self(slot)
+    }
+}
+
+impl Drop for CallGuard<'_> {
+    fn drop(&mut self) {
+        self.0.active_calls.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn lifecycle_state(running: bool, loaded: bool, active: bool) -> &'static str {
+    if !running {
+        "installed"
+    } else if active {
+        "active"
+    } else if loaded {
+        "loaded"
+    } else {
+        "started_idle"
+    }
 }
 
 /// Counting semaphore for the global concurrency limit.
@@ -179,9 +212,9 @@ struct Permit<'a>(&'a Gate);
 
 impl Gate {
     fn acquire(&self) -> Permit<'_> {
-        let mut free = self.free.lock().unwrap();
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
         while *free == 0 {
-            free = self.cv.wait(free).unwrap();
+            free = self.cv.wait(free).unwrap_or_else(|e| e.into_inner());
         }
         *free -= 1;
         Permit(self)
@@ -190,7 +223,7 @@ impl Gate {
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        *self.0.free.lock().unwrap() += 1;
+        *self.0.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.0.cv.notify_one();
     }
 }
@@ -257,6 +290,25 @@ impl Supervisor {
         self.slot_list().iter().filter(|s| s.running.load(Ordering::Relaxed)).map(|s| s.id.clone()).collect()
     }
 
+    pub fn is_running(&self, id: &str) -> bool {
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .is_some_and(|s| s.running.load(Ordering::Relaxed))
+    }
+
+    /// True if `id`'s circuit breaker is currently open or disabled (checked non-blocking).
+    pub fn is_circuit_open(&self, id: &str) -> bool {
+        // The map guard is held only for the lookup, and `try_lock` never waits, so this cannot
+        // block behind a component's call or deadlock against the per-slot state locks.
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(slot) = slots.get(id) else { return false };
+        // Bound to a local so the state guard drops before the map guard it borrows from.
+        let Ok(st) = slot.state.try_lock() else { return false };
+        st.disabled || st.circuit_open_until.is_some_and(|u| Instant::now() < u)
+    }
+
     /// Background thread: stop idle components and relieve memory pressure.
     pub fn start_sweeper(self: &Arc<Self>) {
         let me = Arc::clone(self);
@@ -272,12 +324,16 @@ impl Supervisor {
             .expect("spawn sweeper");
     }
 
-    /// One sweep: idle timeouts, then the free-RAM floor. Returns the ids stopped.
+    /// One sweep: idle soft-unloads / stops, then the free-RAM floor. Returns the ids stopped.
     pub fn sweep(&self) -> Vec<String> {
         let mut stopped = Vec::new();
         for slot in self.slot_list() {
             let idle = slot.manifest.health.idle_unload_s;
-            if idle > 0 && !slot.manifest.persistent && slot.running.load(Ordering::Relaxed) && slot.last_used.lock().unwrap().elapsed().as_secs() >= idle {
+            let elapsed = slot.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed().as_secs();
+            if idle > 0 && !slot.manifest.persistent && slot.running.load(Ordering::Relaxed) && elapsed >= idle {
+                if slot.loaded.load(Ordering::Relaxed) && self.try_unload_slot(&slot) {
+                    continue;
+                }
                 if self.try_stop_slot(&slot) {
                     stopped.push(slot.id.clone());
                 }
@@ -296,14 +352,14 @@ impl Supervisor {
     }
 
     fn slot_list(&self) -> Vec<Arc<Slot>> {
-        self.slots.lock().unwrap().values().cloned().collect()
+        self.slots.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
     }
 
     fn slot_for(&self, entry: &Entry) -> Result<Arc<Slot>> {
         let (Some(m), Some(version)) = (entry.manifest.clone(), entry.active.clone()) else {
             return err(ErrorCode::NotReady, format!("'{}' has no usable active version", entry.id));
         };
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = slots.get(&entry.id) {
             if s.version == version {
                 return Ok(Arc::clone(s));
@@ -312,7 +368,7 @@ impl Supervisor {
             let old = Arc::clone(s);
             drop(slots);
             self.stop_slot(&old);
-            slots = self.slots.lock().unwrap();
+            slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         }
         let slot = Arc::new(Slot {
             id: entry.id.clone(),
@@ -322,6 +378,10 @@ impl Supervisor {
             state: Mutex::new(SlotState::default()),
             last_used: Mutex::new(Instant::now()),
             running: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
+            reserved_loaded: AtomicBool::new(false),
+            disabled: AtomicBool::new(false),
+            active_calls: AtomicU32::new(0),
             root_pid: AtomicU32::new(0),
             started_secs: AtomicU64::new(0),
             starts: AtomicU64::new(0),
@@ -343,6 +403,16 @@ impl Supervisor {
         m.memory.loaded_mb
     }
 
+    fn slot_estimated_mb(&self, s: &Slot) -> f64 {
+        if !s.running.load(Ordering::Relaxed) {
+            0.0
+        } else if s.loaded.load(Ordering::Relaxed) {
+            self.need_mb(&s.manifest)
+        } else {
+            s.manifest.memory.idle_mb
+        }
+    }
+
     /// Memory held against `memory_budget_mb`. The language model is not counted: its size
     /// is bounded by `language_model.max_ram_mb` when it is chosen, and its admission checks
     /// free RAM instead (see `admit`).
@@ -350,18 +420,30 @@ impl Supervisor {
         self.slot_list()
             .iter()
             .filter(|s| s.id != except && s.running.load(Ordering::Relaxed) && s.manifest.kind != "language-model")
-            .map(|s| s.manifest.memory.loaded_mb)
+            .map(|s| {
+                if s.loaded.load(Ordering::Relaxed) || s.reserved_loaded.load(Ordering::Relaxed) {
+                    s.manifest.memory.loaded_mb
+                } else {
+                    s.manifest.memory.idle_mb
+                }
+            })
             .sum()
     }
 
-    /// Stop the least recently used running component that is not busy.
+    fn has_evictable_running(&self, except: &str) -> bool {
+        self.slot_list()
+            .iter()
+            .any(|s| s.id != except && s.running.load(Ordering::Relaxed) && s.manifest.kind != "language-model" && !s.manifest.persistent)
+    }
+
+    /// Stop the least recently used running component that is not busy (preferring already-unloaded `started_idle` slots first).
     fn evict_lru(&self, except: Option<&str>) -> Option<String> {
         let mut candidates: Vec<Arc<Slot>> = self
             .slot_list()
             .into_iter()
             .filter(|s| Some(s.id.as_str()) != except && s.running.load(Ordering::Relaxed) && !s.manifest.persistent)
             .collect();
-        candidates.sort_by_key(|s| *s.last_used.lock().unwrap());
+        candidates.sort_by_key(|s| (s.loaded.load(Ordering::Relaxed), *s.last_used.lock().unwrap_or_else(|e| e.into_inner())));
         for s in candidates {
             if self.try_stop_slot(&s) {
                 self.evictions.fetch_add(1, Ordering::Relaxed);
@@ -371,11 +453,34 @@ impl Supervisor {
         None
     }
 
+    fn try_unload_slot(&self, slot: &Slot) -> bool {
+        let Ok(mut st) = slot.state.try_lock() else { return false };
+        if !st.loaded {
+            return false;
+        }
+        let Some(p) = st.proc.as_mut() else { return false };
+        let timeout = Duration::from_millis(slot.manifest.health.invoke_timeout_ms.min(SHUTDOWN_GRACE.as_millis() as u64));
+        if p.request("unload", json!({}), timeout).is_ok() {
+            st.loaded = false;
+            slot.loaded.store(false, Ordering::Relaxed);
+            slot.reserved_loaded.store(false, Ordering::Relaxed);
+            if let Ok(mut lu) = slot.last_used.lock() {
+                *lu = Instant::now();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     fn try_stop_slot(&self, slot: &Slot) -> bool {
         let Ok(mut st) = slot.state.try_lock() else { return false }; // busy: leave it
         match st.proc.take() {
             Some(p) => {
                 p.stop();
+                st.loaded = false;
+                slot.loaded.store(false, Ordering::Relaxed);
+                slot.reserved_loaded.store(false, Ordering::Relaxed);
                 slot.running.store(false, Ordering::Relaxed);
                 slot.root_pid.store(0, Ordering::Relaxed);
                 slot.started_secs.store(0, Ordering::Relaxed);
@@ -390,6 +495,12 @@ impl Supervisor {
         if let Some(p) = st.proc.take() {
             p.stop();
         }
+        st.loaded = false;
+        st.disabled = false;
+        st.circuit_open_until = None;
+        slot.loaded.store(false, Ordering::Relaxed);
+        slot.reserved_loaded.store(false, Ordering::Relaxed);
+        slot.disabled.store(false, Ordering::Relaxed);
         slot.running.store(false, Ordering::Relaxed);
         slot.root_pid.store(0, Ordering::Relaxed);
         slot.started_secs.store(0, Ordering::Relaxed);
@@ -405,28 +516,36 @@ impl Supervisor {
             if self.evict_lru(Some(&slot.id)).is_some() {
                 continue;
             }
-            // Everything that could be stopped is busy: wait briefly for one to finish
-            // rather than exceeding the budget, then give up with a clear error.
-            if Instant::now() >= deadline {
+            // If no non-persistent component is running to evict (all remaining memory is
+            // held by persistent components or `need > memory_budget_mb`), fail immediately.
+            if !self.has_evictable_running(&slot.id) || Instant::now() >= deadline {
                 return err(
                     ErrorCode::ResourceExhausted,
                     format!(
-                        "starting '{}' needs {need} MB; {} MB of the {} MB budget is held by busy components",
+                        "starting '{}' needs {need} MB; {} MB of the {} MB budget is held",
                         slot.id,
                         self.committed_mb(&slot.id),
                         self.cfg.memory_budget_mb
                     ),
                 );
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(5));
         }
-        if let Some((_, avail)) = hw::memory_mb() {
-            while hw::memory_mb().map_or(false, |(_, a)| a < self.cfg.min_free_ram_mb + need) {
+        if self.cfg.min_free_ram_mb > 0.0 {
+            while let Some((_, avail)) = hw::memory_mb() {
+                if avail >= self.cfg.min_free_ram_mb + need {
+                    break;
+                }
                 if self.evict_lru(Some(&slot.id)).is_none() {
-                    break; // nothing left to free; try anyway, the OS decides
+                    return err(
+                        ErrorCode::ResourceExhausted,
+                        format!(
+                            "starting '{}' needs {need:.1} MB; only {avail:.1} MB RAM free (min_free_ram_mb {:.1} MB)",
+                            slot.id, self.cfg.min_free_ram_mb
+                        ),
+                    );
                 }
             }
-            let _ = avail;
         }
         Ok(())
     }
@@ -451,11 +570,7 @@ impl Supervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
+        crate::osproc::configure_command(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| CoreError::new(ErrorCode::NotReady, format!("cannot start {}: {e}", exe.display())))?;
@@ -551,6 +666,9 @@ impl Supervisor {
         let slot = self.slot_for(entry)?;
         let _permit = (depth == 0).then(|| self.gate.acquire());
         let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.disabled {
+            return err(ErrorCode::Unavailable, format!("'{}' is disabled after failing (errors.on_crash = disable)", slot.id));
+        }
         if let Some(until) = st.circuit_open_until {
             if Instant::now() < until {
                 return err(ErrorCode::Unavailable, format!("'{}' failed repeatedly; retrying after cool-down", slot.id));
@@ -559,11 +677,12 @@ impl Supervisor {
         }
         let t0 = Instant::now();
         let mut cold = false;
-        if st.proc.is_none() {
+        if st.proc.is_none() || !st.loaded {
             drop(st); // never wait for admission while holding this component's lock
             let admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
             self.admit(&slot)?;
             st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            slot.reserved_loaded.store(true, Ordering::Relaxed);
             if st.proc.is_none() {
                 cold = true;
                 st.starts += 1;
@@ -575,7 +694,10 @@ impl Supervisor {
                         slot.running.store(true, Ordering::Relaxed); // counted before admission is released
                         st.proc = Some(p);
                     }
-                    Err(e) => return Err(self.record_failure(&slot, &mut st, e)),
+                    Err(e) => {
+                        slot.reserved_loaded.store(false, Ordering::Relaxed);
+                        return Err(self.record_failure(&slot, &mut st, e));
+                    }
                 }
             }
             drop(admission);
@@ -585,10 +707,12 @@ impl Supervisor {
         slot.calls.fetch_add(1, Ordering::Relaxed);
         let mut next_stack = stack.to_vec();
         next_stack.push(slot.id.clone());
+        let _active = CallGuard::enter(&slot);
         let proc = st.proc.as_mut().expect("process present");
         proc.depth = depth;
         proc.call_stack = next_stack;
         let result = proc.request("invoke", json!({"capability": capability, "input": input, "deadline_ms": timeout.as_millis() as u64}), timeout);
+        drop(_active);
         if let Some(p) = st.proc.as_mut() {
             p.depth = 0;
             p.call_stack.clear();
@@ -599,6 +723,8 @@ impl Supervisor {
         match result {
             Ok(v) => {
                 st.consecutive_failures = 0;
+                st.loaded = true;
+                slot.loaded.store(true, Ordering::Relaxed);
                 Ok((v, CallInfo { component: slot.id.clone(), version: slot.version.clone(), cold_start: cold, latency_ms: t0.elapsed().as_secs_f64() * 1000.0 }))
             }
             Err(e) if matches!(e.code, ErrorCode::Timeout | ErrorCode::Crashed | ErrorCode::Internal) => {
@@ -606,6 +732,9 @@ impl Supervisor {
                     if let Some(mut p) = st.proc.take() {
                         p.kill();
                     }
+                    st.loaded = false;
+                    slot.loaded.store(false, Ordering::Relaxed);
+                    slot.reserved_loaded.store(false, Ordering::Relaxed);
                     slot.running.store(false, Ordering::Relaxed);
                     slot.root_pid.store(0, Ordering::Relaxed);
                     slot.started_secs.store(0, Ordering::Relaxed);
@@ -621,15 +750,37 @@ impl Supervisor {
         slot.failures.fetch_add(1, Ordering::Relaxed);
         st.consecutive_failures += 1;
         st.last_error = Some(e.to_string());
-        if st.consecutive_failures > slot.manifest.errors.max_restarts || slot.manifest.errors.on_crash == "disable" {
+        if slot.manifest.errors.on_crash == "disable" {
+            st.disabled = true;
+            slot.disabled.store(true, Ordering::Relaxed);
+            st.circuit_open_until = Some(Instant::now() + CIRCUIT_COOLDOWN);
+        } else if st.consecutive_failures > slot.manifest.errors.max_restarts {
             st.circuit_open_until = Some(Instant::now() + CIRCUIT_COOLDOWN);
         }
         e
     }
 
+    /// Soft unload: ask a running component to release its loaded model / watchers while keeping the process warm (`started_idle`).
+    pub fn soft_unload(&self, id: &str) -> Result<bool> {
+        let slot = self.slots.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
+        let Some(slot) = slot else { return Ok(false); };
+        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = st.proc.as_mut() else { return Ok(false); };
+        let timeout = Duration::from_millis(slot.manifest.health.invoke_timeout_ms.min(5000));
+        match p.request("unload", json!({}), timeout) {
+            Ok(_) => {
+                st.loaded = false;
+                slot.loaded.store(false, Ordering::Relaxed);
+                slot.reserved_loaded.store(false, Ordering::Relaxed);
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Explicit stop (management API "unload").
     pub fn stop(&self, id: &str) -> bool {
-        let slot = self.slots.lock().unwrap().get(id).cloned();
+        let slot = self.slots.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
         match slot {
             Some(s) => {
                 let was = s.running.load(Ordering::Relaxed);
@@ -642,14 +793,30 @@ impl Supervisor {
 
     /// Start a component and load its model without invoking it.
     pub fn preload(&self, entry: &Entry) -> Result<Value> {
+        if !entry.usable() {
+            return err(ErrorCode::NotReady, format!("'{}' is not usable: {}", entry.id, entry.problems.join("; ")));
+        }
         let slot = self.slot_for(entry)?;
+        let _permit = self.gate.acquire();
         let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.proc.is_none() {
+        if st.disabled {
+            return err(ErrorCode::Unavailable, format!("'{}' is disabled after failing (errors.on_crash = disable)", slot.id));
+        }
+        if let Some(until) = st.circuit_open_until {
+            if Instant::now() < until {
+                return err(ErrorCode::Unavailable, format!("'{}' failed repeatedly; retrying after cool-down", slot.id));
+            }
+            st.circuit_open_until = None;
+        }
+        let mut spawned_fresh = false;
+        if st.proc.is_none() || !st.loaded {
             drop(st);
             let admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
             self.admit(&slot)?;
             st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            slot.reserved_loaded.store(true, Ordering::Relaxed);
             if st.proc.is_none() {
+                spawned_fresh = true;
                 st.starts += 1;
                 slot.starts.fetch_add(1, Ordering::Relaxed);
                 match self.spawn(&slot) {
@@ -659,17 +826,44 @@ impl Supervisor {
                         slot.running.store(true, Ordering::Relaxed);
                         st.proc = Some(p);
                     }
-                    Err(e) => return Err(self.record_failure(&slot, &mut st, e)),
+                    Err(e) => {
+                        slot.reserved_loaded.store(false, Ordering::Relaxed);
+                        return Err(self.record_failure(&slot, &mut st, e));
+                    }
                 }
             }
             drop(admission);
         }
         let timeout = Duration::from_millis(slot.manifest.health.invoke_timeout_ms);
-        let r = st.proc.as_mut().unwrap().request("load", json!({}), timeout)?;
+        let _active = CallGuard::enter(&slot);
+        let res = st.proc.as_mut().expect("process present").request("load", json!({}), timeout);
+        drop(_active);
         if let Ok(mut lu) = slot.last_used.lock() {
             *lu = Instant::now();
         }
-        Ok(r)
+        match res {
+            Ok(r) => {
+                st.consecutive_failures = 0;
+                st.loaded = true;
+                slot.loaded.store(true, Ordering::Relaxed);
+                Ok(r)
+            }
+            Err(e) => {
+                if spawned_fresh || matches!(e.code, ErrorCode::Timeout | ErrorCode::Crashed | ErrorCode::Internal) {
+                    if let Some(mut p) = st.proc.take() {
+                        p.kill();
+                    }
+                    st.loaded = false;
+                    slot.loaded.store(false, Ordering::Relaxed);
+                    slot.reserved_loaded.store(false, Ordering::Relaxed);
+                    slot.running.store(false, Ordering::Relaxed);
+                    slot.root_pid.store(0, Ordering::Relaxed);
+                    slot.started_secs.store(0, Ordering::Relaxed);
+                    return Err(self.record_failure(&slot, &mut st, e));
+                }
+                Err(e)
+            }
+        }
     }
 
     pub fn stop_all(&self) {
@@ -685,26 +879,34 @@ impl Supervisor {
         let mut out = Vec::new();
         let mut total = 0.0;
         for s in self.slot_list() {
-            let (running, busy, rss, peak, uptime, starts, calls, failures, last_error, circuit) = match s.state.try_lock() {
-                Ok(st) => (
-                    st.proc.is_some(),
-                    false,
-                    st.proc.as_ref().and_then(|p| p.tree_rss_mb()),
-                    st.proc.as_ref().and_then(|p| p.iso.as_ref().and_then(|i| i.peak_mb())),
-                    st.proc.as_ref().map(|p| p.started.elapsed().as_secs()),
-                    st.starts,
-                    st.calls,
-                    st.failures,
-                    st.last_error.clone(),
-                    st.circuit_open_until.map_or(false, |u| Instant::now() < u),
-                ),
+            let (running, loaded, busy, disabled, rss, peak, uptime, starts, calls, failures, last_error, circuit) = match s.state.try_lock() {
+                Ok(st) => {
+                    let run = st.proc.is_some();
+                    (
+                        run,
+                        run && st.loaded,
+                        s.active_calls.load(Ordering::Relaxed) > 0,
+                        st.disabled,
+                        st.proc.as_ref().and_then(|p| p.tree_rss_mb()),
+                        st.proc.as_ref().and_then(|p| p.iso.as_ref().and_then(|i| i.peak_mb())),
+                        st.proc.as_ref().map(|p| p.started.elapsed().as_secs()),
+                        st.starts,
+                        st.calls,
+                        st.failures,
+                        st.last_error.clone(),
+                        st.disabled || st.circuit_open_until.is_some_and(|u| Instant::now() < u),
+                    )
+                }
                 Err(std::sync::TryLockError::WouldBlock) => {
                     let run = s.running.load(Ordering::Relaxed);
                     let pid = s.root_pid.load(Ordering::Relaxed);
                     let started = s.started_secs.load(Ordering::Relaxed);
+                    let dis = s.disabled.load(Ordering::Relaxed);
                     (
                         run,
+                        run && s.loaded.load(Ordering::Relaxed),
                         true,
+                        dis,
                         (run && pid > 0).then(|| crate::osproc::tree_rss_mb(pid)).flatten(),
                         None,
                         (run && started > 0).then(|| epoch_secs().saturating_sub(started)),
@@ -712,18 +914,30 @@ impl Supervisor {
                         s.calls.load(Ordering::Relaxed),
                         s.failures.load(Ordering::Relaxed),
                         None,
-                        false,
+                        dis,
                     )
                 }
-                Err(std::sync::TryLockError::Poisoned(_)) => (false, false, None, None, None, 0, 0, 0, Some("state poisoned".into()), true),
+                Err(std::sync::TryLockError::Poisoned(_)) => (false, false, false, false, None, None, None, 0, 0, 0, Some("state poisoned".into()), true),
             };
             total += rss.unwrap_or(0.0);
+            let est = self.slot_estimated_mb(&s);
             out.push(json!({
-                "id": s.id, "version": s.version, "running": running, "busy": busy,
+                "id": s.id,
+                "version": s.version,
+                "lifecycle": lifecycle_state(running, loaded, busy),
+                "running": running,
+                "loaded": loaded,
+                "busy": busy,
+                "disabled": disabled,
+                "estimated_mb": (est * 10.0).round() / 10.0,
                 "tree_rss_mb": rss.map(|r| (r * 10.0).round() / 10.0),
                 "peak_commit_mb": peak.map(|r| (r * 10.0).round() / 10.0),
-                "uptime_s": uptime, "starts": starts, "calls": calls, "failures": failures,
-                "last_error": last_error, "circuit_open": circuit,
+                "uptime_s": uptime,
+                "starts": starts,
+                "calls": calls,
+                "failures": failures,
+                "last_error": last_error,
+                "circuit_open": circuit,
                 "idle_s": s.last_used.try_lock().map(|t| t.elapsed().as_secs()).unwrap_or(0),
             }));
         }

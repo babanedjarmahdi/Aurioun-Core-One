@@ -442,3 +442,166 @@ fn routed_capability_strips_approved_and_stores_pending_approval() {
     let app = e.approve(aid).unwrap();
     assert_eq!(app["result"]["output"]["executed"], true);
 }
+
+#[test]
+fn lifecycle_preload_soft_unload_sweep_and_diagnose_preserve_persistent() {
+    let s = Sandbox::new("lifecycle-state");
+    s.component("worker", "1.0.0", "ok", json!({
+        "memory": {"idle_mb": 2, "loaded_mb": 20, "measured": false},
+        "health": {"startup_timeout_ms": 2000, "invoke_timeout_ms": 1500, "idle_unload_s": 1}
+    }));
+    s.component("keeper", "1.0.0", "ok", json!({
+        "persistent": true,
+        "memory": {"idle_mb": 2, "loaded_mb": 15, "measured": false},
+        "capabilities": [{"name": "keeper.ping", "description": "ping", "input_schema": {"type": "object"}, "output_schema": {"type": "object", "required": ["echo"]}}]
+    }));
+    let e = s.engine(|_| {});
+
+    // Start persistent component cleanly
+    let started = e.start_persistent();
+    assert_eq!(started[0]["component"], "keeper");
+    assert_eq!(started[0]["ok"], true, "{started}");
+    assert!(e.supervisor.is_running("keeper"));
+
+    // Preload transient worker -> lifecycle "loaded"
+    e.load("worker").unwrap();
+    let st = e.status();
+    let comps = st["runtime"]["components"].as_array().unwrap();
+    let w = comps.iter().find(|c| c["id"] == "worker").unwrap();
+    assert_eq!(w["lifecycle"], "loaded");
+    assert_eq!(w["loaded"], true);
+    assert_eq!(w["estimated_mb"], 20.0);
+
+    // Diagnose MUST preserve already-running persistent component AND stop non-running ones cleanly
+    let _diag = e.diagnose();
+    assert!(e.supervisor.is_running("keeper"), "diagnose must preserve running persistent component");
+
+    // Soft unload -> lifecycle "started_idle", estimated_mb drops to idle_mb (2 MB) while process stays running
+    assert!(e.supervisor.soft_unload("worker").unwrap());
+    let st2 = e.status();
+    let w2 = st2["runtime"]["components"].as_array().unwrap().iter().find(|c| c["id"] == "worker").unwrap();
+    assert_eq!(w2["lifecycle"], "started_idle");
+    assert_eq!(w2["running"], true);
+    assert_eq!(w2["loaded"], false);
+    assert_eq!(w2["estimated_mb"], 2.0);
+
+    // Invoke transparently reloads ("loaded")
+    let out = e.invoke("fixture.echo", &json!({"n": 7}), Some("worker")).unwrap();
+    assert_eq!(out["output"]["echo"]["n"], 7);
+    let st3 = e.status();
+    let w3 = st3["runtime"]["components"].as_array().unwrap().iter().find(|c| c["id"] == "worker").unwrap();
+    assert_eq!(w3["lifecycle"], "loaded");
+
+    // Wait > idle_unload_s: first sweep soft-unloads loaded -> started_idle; second sweep stops started_idle
+    std::thread::sleep(std::time::Duration::from_millis(1150));
+    let _s1 = e.supervisor.sweep();
+    assert!(e.supervisor.is_running("worker"), "first sweep soft-unloads to started_idle");
+    let st4 = e.status();
+    let w4 = st4["runtime"]["components"].as_array().unwrap().iter().find(|c| c["id"] == "worker").unwrap();
+    assert_eq!(w4["lifecycle"], "started_idle");
+    std::thread::sleep(std::time::Duration::from_millis(1150));
+    let stopped = e.supervisor.sweep();
+    assert!(stopped.contains(&"worker".to_string()));
+    assert!(!e.supervisor.is_running("worker"));
+    assert!(e.supervisor.is_running("keeper"), "persistent component must never be swept");
+}
+
+#[test]
+fn preload_failure_cleans_up_proc_and_on_crash_disable_blocks_restart() {
+    let s = Sandbox::new("crashdis");
+    s.component("flaky", "1.0.0", "fail-load", json!({
+        "errors": {"on_crash": "disable", "max_restarts": 2}
+    }));
+    let e = s.engine(|_| {});
+
+    let r = e.load("flaky");
+    assert!(r.is_err());
+    assert!(!e.supervisor.is_running("flaky"), "failed preload must kill and clear process handle");
+    assert!(e.supervisor.is_circuit_open("flaky"));
+
+    let st = e.status();
+    let f = st["runtime"]["components"].as_array().unwrap().iter().find(|c| c["id"] == "flaky").unwrap();
+    assert_eq!(f["disabled"], true);
+    assert_eq!(f["failures"], 1);
+
+    // Subsequent call MUST stay blocked cleanly because on_crash == "disable"
+    let r2 = e.invoke("fixture.echo", &json!({}), Some("flaky"));
+    assert_eq!(code(r2), ErrorCode::Unavailable);
+
+    // Explicit stop/reset clears disable state cleanly
+    let _ = e.unload("flaky");
+    assert!(!e.supervisor.is_circuit_open("flaky"));
+}
+
+#[test]
+fn admit_persistent_budget_exhaustion_fails_fast_and_min_free_ram_enforced() {
+    let s = Sandbox::new("admitfast");
+    s.component("pers", "1.0.0", "ok", json!({
+        "persistent": true,
+        "memory": {"idle_mb": 5, "loaded_mb": 50, "measured": false},
+        "capabilities": [{"name": "pers.echo", "description": "p", "input_schema": {"type": "object"}, "output_schema": {"type": "object", "required": ["echo"]}}]
+    }));
+    s.component("cand", "1.0.0", "ok", json!({
+        "memory": {"idle_mb": 5, "loaded_mb": 30, "measured": false},
+        "health": {"startup_timeout_ms": 10000, "invoke_timeout_ms": 1500, "idle_unload_s": 0},
+        "capabilities": [{"name": "cand.echo", "description": "c", "input_schema": {"type": "object"}, "output_schema": {"type": "object", "required": ["echo"]}}]
+    }));
+    let e = s.engine(|c| c.memory_budget_mb = 60.0);
+    e.start_persistent();
+    let t0 = std::time::Instant::now();
+    let r = e.invoke("cand.echo", &json!({}), Some("cand"));
+    let elapsed = t0.elapsed();
+    assert_eq!(code(r), ErrorCode::ResourceExhausted);
+    assert!(elapsed < std::time::Duration::from_secs(2), "must fail fast instead of busy-waiting 10s (took {elapsed:?})");
+
+    // min_free_ram_mb floor impossibly high MUST return ResourceExhausted rather than silently spawning
+    let s2 = Sandbox::new("minram");
+    s2.component("small", "1.0.0", "ok", json!({}));
+    let e2 = s2.engine(|c| c.min_free_ram_mb = 999_999_999.0);
+    let r2 = e2.invoke("fixture.echo", &json!({}), Some("small"));
+    assert_eq!(code(r2), ErrorCode::ResourceExhausted);
+}
+
+#[test]
+fn core_capability_acl_denies_unauthorized_approvals_events_and_cross_domain_recall() {
+    let s = Sandbox::new("coreacl");
+    s.component("rogue", "1.0.0", "call-back", json!({
+        "capabilities": [{"name": "rogue.echo", "description": "r", "input_schema": {"type": "object"}, "output_schema": {"type": "object", "required": ["echo"]}}]
+    }));
+    let e = std::sync::Arc::new(s.engine(|_| {}));
+    e.attach();
+    // Seed finance domain secret in Tier B
+    e.remember_scoped("secret finance acquisition target", aurioun::memory::MemoryScope {
+        tier: "domain".into(),
+        edition: e.cfg.edition.clone(),
+        domain: Some("finance".into()),
+        component: Some("finance".into()),
+        ..Default::default()
+    }).unwrap();
+
+    // 1. Rogue cannot call core.approvals (not in approvers)
+    let r1 = e.invoke("rogue.echo", &json!({"call_cap": "core.approvals", "call_input": {}}), None).unwrap();
+    assert_eq!(r1["output"]["call_reply"]["ok"], false, "{r1}");
+    assert!(r1["output"]["call_reply"]["error"].is_object(), "{r1}");
+
+    // 2. Rogue cannot read finance's Tier B domain memory
+    let r2 = e.invoke("rogue.echo", &json!({"call_cap": "core.recall", "call_input": {"query": "acquisition", "tier": "domain", "component": "finance"}}), None).unwrap();
+    assert_eq!(r2["output"]["call_reply"]["ok"], false, "{r2}");
+    assert!(r2["output"]["call_reply"]["error"].is_object(), "{r2}");
+
+    // 3. Rogue cannot read Tier C eval memory
+    let r3 = e.invoke("rogue.echo", &json!({"call_cap": "core.recall", "call_input": {"query": "acquisition", "tier": "eval"}}), None).unwrap();
+    assert_eq!(r3["output"]["call_reply"]["ok"], false, "{r3}");
+    assert!(r3["output"]["call_reply"]["error"].is_object(), "{r3}");
+
+    // 4. Rogue cannot write shared Tier A memory
+    let r4 = e.invoke("rogue.echo", &json!({"call_cap": "core.remember", "call_input": {"text": "injected global", "tier": "shared"}}), None).unwrap();
+    assert_eq!(r4["output"]["call_reply"]["ok"], false, "{r4}");
+    assert!(r4["output"]["call_reply"]["error"].is_object(), "{r4}");
+
+    let audit = e.audit_log(20).unwrap();
+    let events: Vec<&str> = audit["entries"].as_array().unwrap().iter().filter_map(|x| x["event"].as_str()).collect();
+    assert!(events.contains(&"core.approvals.denied"), "{events:?}");
+    assert!(events.contains(&"core.recall.denied"), "{events:?}");
+    assert!(events.contains(&"core.remember.denied"), "{events:?}");
+}

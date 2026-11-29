@@ -4,8 +4,8 @@
 
 Corrections come from the real-estate Expert's `listing.feedback` (TerraFlow CRM sends one
 when a person settles a disagreement between the readers or changes a suggested value
-before saving). Default inputs: every `feedback/listing-corrections.jsonl` under `data/`
-and `dist/editions/*/data/`.
+before saving). Default inputs: every `experts/real-estate/feedback.jsonl` and
+legacy `feedback/listing-corrections.jsonl` under `data/` and `dist/editions/*/data/`.
 
 Writes (local, git-ignored: the texts hold names and phone numbers):
   training/data/feedback/corrections.jsonl      one record per listing, latest value per field
@@ -94,7 +94,14 @@ def main():
     ap.add_argument("--feedback", nargs="*")
     ap.add_argument("--min-per-label", type=int, default=20, help="corrections per label before retraining the classifier is worth it")
     a = ap.parse_args()
-    paths = a.feedback or sorted(set(glob.glob("data/feedback/listing-corrections.jsonl") + glob.glob("dist/editions/*/data/feedback/listing-corrections.jsonl")))
+    paths = a.feedback or sorted(
+        set(
+            glob.glob("data/experts/real-estate/feedback.jsonl")
+            + glob.glob("dist/editions/*/data/experts/real-estate/feedback.jsonl")
+            + glob.glob("data/feedback/listing-corrections.jsonl")
+            + glob.glob("dist/editions/*/data/feedback/listing-corrections.jsonl")
+        )
+    )
     if not paths:
         print("no corrections yet (no feedback/listing-corrections.jsonl found)")
         return

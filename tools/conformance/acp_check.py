@@ -82,6 +82,7 @@ class Component:
         if os.name == "nt" and ("/" in cmd or "\\" in cmd) and not os.path.exists(cmd) and os.path.exists(cmd + ".exe"):
             cmd += ".exe"
         env = {**os.environ, **ep.get("env", {}), "PYTHONUTF8": "1", **runtimes.get("__env__", {})}
+        env.setdefault("AURIOUN_PERMISSIONS", json.dumps({"approval": "required"}))
         self.t_spawn = time.perf_counter()
         self.proc = subprocess.Popen([cmd, *ep["args"]], cwd=directory, env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -127,6 +128,36 @@ def pct(values, p):
     return round(values[min(len(values) - 1, int(round(p / 100 * (len(values) - 1))))], 3)
 
 
+def default_sample_for(manifest):
+    cid = manifest.get("id", "")
+    samples = {
+        "commerce": ("orders.allocate", {"text": "5 x widget A, 3 x widget B"}),
+        "reason": ("reason.compare", {"a": {"price": 100}, "b": {"price": 120}}),
+        "fs": ("fs.watches", {}),
+        "web": ("url.watches", {}),
+        "db": ("db.watches", {}),
+        "exec": ("system.info", {}),
+        "desktop": ("system.status", {}),
+        "telegram-pc": ("telegram.check", {}),
+        "llm-local": ("text.generate", {"prompt": "hi", "max_tokens": 2, "temperature": 0}),
+    }
+    return samples.get(cid)
+
+
+def bad_input_for(cap_spec):
+    schema = cap_spec.get("input_schema") or {}
+    props = schema.get("properties") or {}
+    req = schema.get("required") or []
+    if req:
+        first = req[0]
+        ftype = (props.get(first) or {}).get("type")
+        wrong = 123456 if ftype in ("string", "array", "boolean") else "not-valid-object"
+        return {first: wrong}
+    if "texts" in props:
+        return {"texts": "not a list"}
+    return {"_unexpected_invalid_probe": [1, 2, 3]}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("directory")
@@ -134,6 +165,7 @@ def main():
     ap.add_argument("--node", default="node")
     ap.add_argument("--iterations", type=int, default=200)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--input", default=None, help="JSON object override for non-texts sample invoke")
     ap.add_argument("--env", action="append", default=[], help="KEY=VALUE override for the component (repeatable)")
     args = ap.parse_args()
 
@@ -173,34 +205,62 @@ def main():
         check("malformed JSON -> BAD_REQUEST, process survives", r.get("ok") is False and r["error"]["code"] == "BAD_REQUEST", r)
         r, _ = comp.call("invoke", capability="no.such.capability", input={})
         check("unknown capability -> UNKNOWN_CAPABILITY", r.get("ok") is False and r["error"]["code"] == "UNKNOWN_CAPABILITY", r)
-        r, _ = comp.call("invoke", capability=caps[0], input={"texts": "not a list"})
-        check("bad input -> INVALID_INPUT", r.get("ok") is False and r["error"]["code"] == "INVALID_INPUT", r)
         r, _ = comp.call("health")
         check("errors did not load the model", r.get("ok") and r["result"].get("loaded") is False, r)
 
+        first_cap = manifest["capabilities"][0]
+        is_texts = "texts" in (first_cap.get("input_schema", {}).get("properties") or {})
+        r, _ = comp.call("invoke", capability=caps[0], input=bad_input_for(first_cap))
+        if first_cap.get("input_schema", {}).get("required") or is_texts:
+            expected_codes = ("INVALID_INPUT", "NOT_READY") if manifest.get("permissions") else ("INVALID_INPUT",)
+            check("bad input -> INVALID_INPUT", r.get("ok") is False and (r.get("error") or {}).get("code") in expected_codes, r)
+        else:
+            check("bad/probe input does not crash component", "ok" in r, r)
+
         r, ms = comp.call("load", timeout=120)
-        check("load succeeds", r.get("ok") and r["result"].get("loaded") is True, r)
+        if manifest.get("permissions"):
+            check("load succeeds (or NOT_READY without grant)",
+                  (r.get("ok") and r["result"].get("loaded") is True) or (r.get("error") or {}).get("code") == "NOT_READY", r)
+        else:
+            check("load succeeds", r.get("ok") and r["result"].get("loaded") is True, r)
         bench["load_ms"] = round(ms, 1)
 
-        r, ms = comp.call("invoke", capability=caps[0], input={"texts": SAMPLE_TEXTS})
-        check("invoke succeeds", r.get("ok"), r.get("error"))
-        out_key = manifest["capabilities"][0]["output_schema"]["required"][0]
-        rows = (r.get("result") or {}).get(out_key)
-        check("one output row per input, in order", isinstance(rows, list) and len(rows) == len(SAMPLE_TEXTS))
-        bench["first_invoke_batch8_ms"] = round(ms, 2)
-        bench["sample_output"] = rows[:2] if isinstance(rows, list) else None
-        r, _ = comp.call("invoke", capability=caps[0], input={"texts": []})
-        check("empty batch -> empty result", r.get("ok") and r["result"].get(out_key) == [], r)
+        if is_texts:
+            r, ms = comp.call("invoke", capability=caps[0], input={"texts": SAMPLE_TEXTS})
+            check("invoke succeeds", r.get("ok"), r.get("error"))
+            out_key = first_cap["output_schema"]["required"][0]
+            rows = (r.get("result") or {}).get(out_key)
+            check("one output row per input, in order", isinstance(rows, list) and len(rows) == len(SAMPLE_TEXTS))
+            bench["first_invoke_batch8_ms"] = round(ms, 2)
+            bench["sample_output"] = rows[:2] if isinstance(rows, list) else None
+            r, _ = comp.call("invoke", capability=caps[0], input={"texts": []})
+            check("empty batch -> empty result", r.get("ok") and r["result"].get(out_key) == [], r)
 
-        for label, batch in (("batch1", SAMPLE_TEXTS[:1]), ("batch8", SAMPLE_TEXTS), ("batch32", SAMPLE_TEXTS * 4)):
-            for _ in range(10):
-                comp.call("invoke", capability=caps[0], input={"texts": batch})
-            lat = [comp.call("invoke", capability=caps[0], input={"texts": batch})[1] for _ in range(args.iterations)]
-            bench[label] = {
-                "iterations": len(lat), "p50_ms": pct(lat, 50), "p95_ms": pct(lat, 95), "p99_ms": pct(lat, 99),
-                "mean_ms": round(statistics.fmean(lat), 3),
-                "texts_per_s": round(len(batch) * 1000 / statistics.fmean(lat), 1),
-            }
+            for label, batch in (("batch1", SAMPLE_TEXTS[:1]), ("batch8", SAMPLE_TEXTS), ("batch32", SAMPLE_TEXTS * 4)):
+                for _ in range(10):
+                    comp.call("invoke", capability=caps[0], input={"texts": batch})
+                lat = [comp.call("invoke", capability=caps[0], input={"texts": batch})[1] for _ in range(args.iterations)]
+                bench[label] = {
+                    "iterations": len(lat), "p50_ms": pct(lat, 50), "p95_ms": pct(lat, 95), "p99_ms": pct(lat, 99),
+                    "mean_ms": round(statistics.fmean(lat), 3),
+                    "texts_per_s": round(len(batch) * 1000 / statistics.fmean(lat), 1),
+                }
+            reload_cap, reload_in = caps[0], {"texts": SAMPLE_TEXTS[:1]}
+        else:
+            sample = (caps[0], json.loads(args.input)) if args.input else default_sample_for(manifest)
+            if sample is not None:
+                scap, sin = sample
+                r, ms = comp.call("invoke", capability=scap, input=sin, timeout=60)
+                if manifest.get("permissions"):
+                    # Privileged tools without configured grants may return NOT_READY cleanly instead of crashing.
+                    check("invoke answers cleanly (ok or NOT_READY without grant)",
+                          r.get("ok") or (r.get("error") or {}).get("code") == "NOT_READY", r)
+                else:
+                    check("invoke succeeds", r.get("ok"), r.get("error"))
+                bench["first_invoke_ms"] = round(ms, 2)
+                reload_cap, reload_in = scap, sin
+            else:
+                reload_cap, reload_in = None, None
         bench["rss_loaded_mb"] = component_rss(comp)
 
         r, ms = comp.call("unload")
@@ -208,9 +268,14 @@ def main():
         bench["unload_ms"] = round(ms, 2)
         time.sleep(0.3)
         bench["rss_after_unload_mb"] = component_rss(comp)
-        r, ms = comp.call("invoke", capability=caps[0], input={"texts": SAMPLE_TEXTS[:1]}, timeout=120)
-        check("invoke after unload reloads transparently", r.get("ok"), r.get("error"))
-        bench["reload_plus_invoke_ms"] = round(ms, 1)
+        if reload_cap is not None:
+            r, ms = comp.call("invoke", capability=reload_cap, input=reload_in, timeout=120)
+            if manifest.get("permissions"):
+                check("invoke after unload reloads cleanly",
+                      r.get("ok") or (r.get("error") or {}).get("code") == "NOT_READY", r)
+            else:
+                check("invoke after unload reloads transparently", r.get("ok"), r.get("error"))
+            bench["reload_plus_invoke_ms"] = round(ms, 1)
 
         r, _ = comp.call("shutdown")
         code = comp.proc.wait(timeout=10)

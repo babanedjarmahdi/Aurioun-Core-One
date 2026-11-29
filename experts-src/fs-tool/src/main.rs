@@ -9,7 +9,9 @@ use acp::{approved, backup, invalid, needs_approval, str_field, Component, Core,
 use regex::RegexBuilder;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_READ: usize = 2 << 20;
@@ -209,10 +211,120 @@ fn snapshot(w: &Watch) -> std::collections::HashMap<PathBuf, (u64, u64)> {
     files.into_iter().filter_map(|p| std::fs::metadata(&p).ok().map(|m| (p, (m.len(), secs(m.modified()).unwrap_or(0))))).collect()
 }
 
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
+    const STEP: Duration = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < total && !stop.load(Ordering::Acquire) {
+        let chunk = (total - elapsed).min(STEP);
+        std::thread::sleep(chunk);
+        elapsed += chunk;
+    }
+}
+
+#[derive(Default)]
+struct WatcherThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl WatcherThread {
+    fn is_running(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    #[cfg(test)]
+    fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    fn start<F>(&mut self, f: F)
+    where
+        F: FnOnce(Arc<AtomicBool>) + Send + 'static,
+    {
+        if self.handle.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        self.stop = stop;
+        self.handle = Some(std::thread::spawn(move || f(thread_stop)));
+    }
+
+    fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            // The worker checks `stop` only between polls, and one poll can be a 50k-entry walk
+            // (or a stat on a network share) that we cannot interrupt. Wait briefly for it to
+            // reach that check, then detach: the Core's unload deadline (1.5 s idle sweep, 5 s
+            // otherwise) is shorter than such a call, and a detached worker still exits on the
+            // next check because each start has its own stop flag.
+            let deadline = std::time::Instant::now() + Duration::from_millis(800);
+            while !handle.is_finished() {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for WatcherThread {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+fn watch_loop<E>(
+    watches: Arc<Mutex<Vec<Watch>>>,
+    stop: Arc<AtomicBool>,
+    poll_interval: Duration,
+    emit: E,
+) where
+    E: Fn(&str, Value),
+{
+    let mut last: std::collections::HashMap<String, std::collections::HashMap<PathBuf, (u64, u64)>> =
+        Default::default();
+    while !stop.load(Ordering::Acquire) {
+        let ws: Vec<Watch> = watches.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        last.retain(|id, _| ws.iter().any(|w| &w.id == id));
+        for w in ws {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            let now = snapshot(&w);
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(before) = last.get(&w.id) {
+                for (p, sig) in &now {
+                    match before.get(p) {
+                        None => emit("fs.changed", json!({"watch": w.id, "path": p, "change": "created"})),
+                        Some(b) if b != sig => emit("fs.changed", json!({"watch": w.id, "path": p, "change": "modified"})),
+                        _ => {}
+                    }
+                }
+                for p in before.keys().filter(|p| !now.contains_key(*p)) {
+                    emit("fs.changed", json!({"watch": w.id, "path": p, "change": "deleted"}));
+                }
+            }
+            last.insert(w.id.clone(), now);
+        }
+        sleep_interruptible(&stop, poll_interval);
+    }
+}
+
 struct Fs {
     grant: Grant,
     watches: Arc<Mutex<Vec<Watch>>>,
-    started: bool,
+    watcher: WatcherThread,
+}
+
+impl Drop for Fs {
+    fn drop(&mut self) {
+        self.watcher.stop_and_join();
+    }
 }
 
 impl Fs {
@@ -221,51 +333,41 @@ impl Fs {
     }
     fn save_watches(&self) {
         if let Some(f) = self.watches_file() {
-            let v: Vec<Value> = self.watches.lock().unwrap().iter().map(|w| json!({"id": w.id, "path": w.root, "glob": w.glob})).collect();
+            let v: Vec<Value> = self.watches.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|w| json!({"id": w.id, "path": w.root, "glob": w.glob})).collect();
             let payload = serde_json::to_string_pretty(&v).unwrap_or_default();
             let _ = atomic_write(&f, payload.as_bytes());
         }
     }
-    fn start_watcher(&mut self, out: &Out) {
-        if self.started {
-            return;
-        }
-        self.started = true;
+    fn load_saved_watches(&self) {
         if let Some(t) = self.watches_file().and_then(|f| std::fs::read_to_string(f).ok()) {
             let saved: Vec<Value> = serde_json::from_str(&t).unwrap_or_default();
-            let mut ws = self.watches.lock().unwrap();
+            let mut ws = self.watches.lock().unwrap_or_else(|e| e.into_inner());
             for w in saved {
                 if let (Some(id), Some(p)) = (w["id"].as_str(), w["path"].as_str()) {
                     if let Ok(canon) = check_readable(&self.grant, p) {
-                        ws.push(Watch { id: id.into(), root: canon, glob: w["glob"].as_str().map(String::from) });
+                        if !ws.iter().any(|existing| existing.id == id) {
+                            ws.push(Watch { id: id.into(), root: canon, glob: w["glob"].as_str().map(String::from) });
+                        }
                     }
                 }
             }
         }
-        let (watches, out) = (Arc::clone(&self.watches), out.clone());
-        std::thread::spawn(move || {
-            let mut last: std::collections::HashMap<String, std::collections::HashMap<PathBuf, (u64, u64)>> = Default::default();
-            loop {
-                let ws: Vec<Watch> = watches.lock().unwrap().clone();
-                last.retain(|id, _| ws.iter().any(|w| &w.id == id));
-                for w in ws {
-                    let now = snapshot(&w);
-                    if let Some(before) = last.get(&w.id) {
-                        for (p, sig) in &now {
-                            match before.get(p) {
-                                None => out.event("fs.changed", json!({"watch": w.id, "path": p, "change": "created"})),
-                                Some(b) if b != sig => out.event("fs.changed", json!({"watch": w.id, "path": p, "change": "modified"})),
-                                _ => {}
-                            }
-                        }
-                        for p in before.keys().filter(|p| !now.contains_key(*p)) {
-                            out.event("fs.changed", json!({"watch": w.id, "path": p, "change": "deleted"}));
-                        }
-                    }
-                    last.insert(w.id.clone(), now);
-                }
-                std::thread::sleep(Duration::from_secs(2));
-            }
+    }
+    fn start_watcher_with<E>(&mut self, poll_interval: Duration, emit: E)
+    where
+        E: Fn(&str, Value) + Send + 'static,
+    {
+        if self.watcher.is_running() {
+            return;
+        }
+        self.load_saved_watches();
+        let watches = Arc::clone(&self.watches);
+        self.watcher.start(move |stop| watch_loop(watches, stop, poll_interval, emit));
+    }
+    fn start_watcher(&mut self, out: &Out) {
+        let out = out.clone();
+        self.start_watcher_with(Duration::from_secs(2), move |kind, data| {
+            out.event(kind, data);
         });
     }
 }
@@ -280,6 +382,9 @@ impl Component for Fs {
     fn load(&mut self, out: &Out) -> Result<()> {
         self.start_watcher(out);
         Ok(())
+    }
+    fn unload(&mut self) {
+        self.watcher.stop_and_join();
     }
     fn invoke(&mut self, cap: &str, input: &Value, core: &mut Core) -> Result {
         let g = &self.grant;
@@ -413,13 +518,13 @@ impl Component for Fs {
 }
 
 fn main() {
-    acp::serve(Fs { grant: Grant::from_env(), watches: Arc::default(), started: false })
+    acp::serve(Fs { grant: Grant::from_env(), watches: Arc::default(), watcher: WatcherThread::default() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -570,7 +675,7 @@ mod tests {
                 root: root.clone(),
                 glob: Some("*.txt".into()),
             }])),
-            started: false,
+            watcher: WatcherThread::default(),
         };
         fs_comp.save_watches();
         let cfg = data.join("watches").join("fs.json");
@@ -596,5 +701,122 @@ mod tests {
         assert_eq!(entries, vec!["fs.json"]);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn watcher_start_unload_restart_is_clean_and_idempotent() {
+        let base = unique_temp_dir("lifecycle");
+        let root = base.join("watched");
+        let data = base.join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        let g = make_grant(vec![root.clone()], vec![], Some(data));
+        let mut fs_comp = Fs {
+            grant: g,
+            watches: Arc::new(Mutex::new(vec![Watch {
+                id: "w1".into(),
+                root: root.clone(),
+                glob: None,
+            }])),
+            watcher: WatcherThread::default(),
+        };
+        fs_comp.save_watches();
+        fs_comp.watches.lock().unwrap().clear();
+
+        let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let events_sink = Arc::clone(&events);
+        fs_comp.start_watcher_with(Duration::from_millis(20), move |kind, data| {
+            events_sink.lock().unwrap().push((kind.to_string(), data));
+        });
+        assert!(fs_comp.watcher.is_running());
+        let first_flag = fs_comp.watcher.stop_flag();
+        assert!(!first_flag.load(Ordering::Acquire));
+
+        // Duplicate start does not replace the active watcher thread.
+        fs_comp.start_watcher_with(Duration::from_millis(20), |_, _| {});
+        assert!(Arc::ptr_eq(&first_flag, &fs_comp.watcher.stop_flag()));
+        assert_eq!(fs_comp.watches.lock().unwrap().len(), 1);
+
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::write(root.join("new.txt"), "hello").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut seq = 0u32;
+        while events.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(30));
+            seq += 1;
+            if seq == 5 {
+                std::fs::write(root.join("new2.txt"), "hello2").unwrap();
+            }
+        }
+        assert!(!events.lock().unwrap().is_empty(), "expected watcher to emit fs.changed");
+
+        let t0 = std::time::Instant::now();
+        fs_comp.unload();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(!fs_comp.watcher.is_running());
+        assert!(first_flag.load(Ordering::Acquire));
+
+        // Idempotent second unload must not panic or block.
+        fs_comp.unload();
+        assert!(!fs_comp.watcher.is_running());
+
+        // Restarting after unload allocates a fresh running flag and avoids duplicate watches.
+        let events2 = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let events2_sink = Arc::clone(&events2);
+        fs_comp.start_watcher_with(Duration::from_millis(20), move |kind, data| {
+            events2_sink.lock().unwrap().push((kind.to_string(), data));
+        });
+        assert!(fs_comp.watcher.is_running());
+        let second_flag = fs_comp.watcher.stop_flag();
+        assert!(!second_flag.load(Ordering::Acquire));
+        assert!(!Arc::ptr_eq(&first_flag, &second_flag));
+        assert_eq!(fs_comp.watches.lock().unwrap().len(), 1);
+
+        fs_comp.unload();
+        assert!(!fs_comp.watcher.is_running());
+        assert!(second_flag.load(Ordering::Acquire));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn watcher_drop_and_idle_unload_join_cleanly() {
+        struct ExitGuard(Arc<AtomicBool>);
+        impl Drop for ExitGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        // Idle unload before any start must be harmless and leave restartable state.
+        let mut idle_fs = Fs {
+            grant: Grant::default(),
+            watches: Arc::default(),
+            watcher: WatcherThread::default(),
+        };
+        idle_fs.unload();
+        assert!(!idle_fs.watcher.is_running());
+        idle_fs.start_watcher_with(Duration::from_secs(10), |_, _| {});
+        assert!(idle_fs.watcher.is_running());
+        let running_flag = idle_fs.watcher.stop_flag();
+        assert!(!running_flag.load(Ordering::Acquire));
+        let drop_t0 = std::time::Instant::now();
+        drop(idle_fs);
+        assert!(drop_t0.elapsed() < Duration::from_secs(1));
+        assert!(running_flag.load(Ordering::Acquire));
+
+        // Dropping WatcherThread explicitly waits for thread exit even during a long sleep.
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_worker = Arc::clone(&exited);
+        let mut wt = WatcherThread::default();
+        wt.start(move |stop| {
+            let _guard = ExitGuard(exited_worker);
+            while !stop.load(Ordering::Acquire) {
+                sleep_interruptible(&stop, Duration::from_secs(30));
+            }
+        });
+        let wt_t0 = std::time::Instant::now();
+        drop(wt);
+        assert!(wt_t0.elapsed() < Duration::from_secs(1));
+        assert!(exited.load(Ordering::Acquire));
     }
 }

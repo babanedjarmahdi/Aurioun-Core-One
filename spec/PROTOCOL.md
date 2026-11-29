@@ -19,14 +19,21 @@ and latency-critical can later be linked in-process behind the same message shap
 
 ## Messages
 
-Request: `{"id": <int>, "op": "<name>", ...}`.
+Request (Core -> component): `{"id": <int>, "op": "<name>", ...}`.
 
-Response: `{"id": <int>, "ok": true, "result": {...}}` or
+Response (component -> Core): `{"id": <int>, "ok": true, "result": {...}}` or
 `{"id": <int>, "ok": false, "error": {"code": "<CODE>", "message": "...", "retryable": <bool>}}`.
+
+Reverse call while serving an `invoke` (component -> Core -> component):
+- Call: `{"call": <id>, "capability": "<name>", "input": {...}}` (Core enforces `MAX_CALL_DEPTH = 3`, re-entrant cycle prevention, and declared permissions).
+- Reply: `{"call": <id>, "ok": true, "result": {...}}` or `{"call": <id>, "ok": false, "error": {"code": "<CODE>", "message": "...", "retryable": <bool>}}`.
+
+Asynchronous event (component -> Core event bus):
+- Event: `{"event": {"type": "<name>", "data": {...}}}` (valid JSON object carrying an `"event"` key; Core tags `"source": "<component-id>"` via `serde_json` and dispatches matching event rules. `invoke.request` events run under the emitting component's caller identity and cannot call `core.*` privileges).
 
 | op | Request fields | Result |
 | --- | --- | --- |
-| `hello` | `protocol` (int) | `component`, `version`, `protocol`, `capabilities` (names) |
+| `hello` | `protocol` (int) | `component`, `version`, `protocol` (must equal `1`), `capabilities` (names) |
 | `health` | - | `status` (`ready`, `idle`, `degraded`), `loaded` (bool), `rss_mb` (number or null) |
 | `load` | - | `loaded: true`, `load_ms` |
 | `unload` | - | `loaded: false` |
@@ -35,12 +42,12 @@ Response: `{"id": <int>, "ok": true, "result": {...}}` or
 
 Rules:
 
-- `hello` must not load models. A component starts cheap and loads on the first `invoke`
+- `hello` must return `"protocol": 1` and must not load models. A component starts cheap and loads on the first `invoke`
   or an explicit `load` (lazy loading is a protocol guarantee, not a convention).
+- Every JSON request line must be a JSON object (`BAD_REQUEST` otherwise), and `invoke` must validate the capability name (`UNKNOWN_CAPABILITY`) *before* triggering model load.
 - `invoke` on an unloaded component loads it first.
-- `unload` releases model memory but keeps the process alive.
-- A component that cannot answer must return an error. It must never substitute a default
-  prediction.
+- `unload` releases model memory and cancels background watchers, keeping the process alive with `loaded: false`.
+- A component that cannot answer must return an error or explicit `"abstain": true`. It must never substitute a default prediction.
 
 ## Error codes
 

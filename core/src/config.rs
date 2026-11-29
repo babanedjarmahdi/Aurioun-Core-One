@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Edition identifier (`"universal"` by default, or e.g. `"terraflow"`).
+    pub edition: String,
     /// Directory holding `<id>/<version>/component.json`.
     pub experts_dir: PathBuf,
     /// Directory for memory, logs and other mutable state.
@@ -203,6 +205,7 @@ impl Default for Config {
         );
         runtimes.insert("node".into(), "node".into());
         Config {
+            edition: "universal".into(),
             experts_dir: "experts".into(),
             data_dir: "data".into(),
             runtimes,
@@ -257,11 +260,18 @@ impl Config {
             // laptop never runs more than 2 Experts at once.
             cfg.max_concurrency = (logical / 2).clamp(1, 4);
         }
+        if !valid_edition(&cfg.edition) {
+            return err(ErrorCode::BadRequest, format!("invalid edition '{}': use ASCII letters, digits, '-' or '_'", cfg.edition));
+        }
         if cfg.memory_budget_mb <= 0.0 {
             return err(ErrorCode::BadRequest, "memory_budget_mb must be positive");
         }
         Ok(cfg)
     }
+}
+
+fn valid_edition(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn resolve(root: &Path, p: &Path) -> PathBuf {

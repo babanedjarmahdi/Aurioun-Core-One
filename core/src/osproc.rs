@@ -4,7 +4,10 @@
 //! component kills its whole tree, including interpreter launchers that spawn the real
 //! interpreter as a grandchild), DIE_ON_UNHANDLED_EXCEPTION (a crash never blocks on an
 //! error dialog) and an optional hard memory ceiling. Memory is measured over the whole
-//! process tree. Other OSes: kill the direct child only and read its RSS (not yet tested).
+//! process tree.
+//! Unix: children are placed in their own process group via `process_group(0)` so
+//! termination kills the whole process group cleanly without external C crates, and
+//! `/proc` descendant RSS is summed where available.
 
 #[cfg(windows)]
 mod imp {
@@ -94,6 +97,11 @@ mod imp {
     pub struct Isolation {
         job: Handle,
         root_pid: u32,
+    }
+
+    pub fn configure_command(cmd: &mut std::process::Command) {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 
     // SAFETY: the job handle is an owned kernel handle; Windows handles are usable from any thread.
@@ -255,18 +263,35 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use std::process::Child;
+    use std::process::{Child, Command};
 
     pub struct Isolation {
         root_pid: u32,
     }
+
+    #[cfg(unix)]
+    pub fn configure_command(cmd: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    #[cfg(not(unix))]
+    pub fn configure_command(_cmd: &mut Command) {}
 
     impl Isolation {
         pub fn attach(child: &Child, _memory_limit_mb: Option<f64>) -> std::io::Result<Isolation> {
             Ok(Isolation { root_pid: child.id() })
         }
         pub fn kill_tree(&self) {
-            let _ = std::process::Command::new("kill").arg("-9").arg(self.root_pid.to_string()).status();
+            if self.root_pid == 0 {
+                return;
+            }
+            // Negative pid targets the entire process group created via `process_group(0)`.
+            let pgid = format!("-{}", self.root_pid);
+            let _ = Command::new("kill").args(["-TERM", &pgid]).status();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let _ = Command::new("kill").args(["-KILL", &pgid]).status();
+            let _ = Command::new("kill").args(["-9", &self.root_pid.to_string()]).status();
         }
         pub fn peak_mb(&self) -> Option<f64> {
             None
@@ -277,7 +302,34 @@ mod imp {
     }
 
     pub fn descendants(root: u32) -> Vec<u32> {
-        vec![root]
+        let mut pairs = Vec::new();
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(Ok(pid)) = name.to_str().map(str::parse::<u32>) else { continue };
+                let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+                // `/proc/<pid>/stat`: pid (comm with spaces) state ppid ...
+                if let Some(rparen) = stat.rfind(')') {
+                    let mut fields = stat[rparen + 1..].split_whitespace();
+                    let _state = fields.next();
+                    if let Some(Ok(ppid)) = fields.next().map(str::parse::<u32>) {
+                        pairs.push((pid, ppid));
+                    }
+                }
+            }
+        }
+        let mut seen = vec![root];
+        let mut i = 0;
+        while i < seen.len() {
+            let cur = seen[i];
+            i += 1;
+            for &(pid, ppid) in &pairs {
+                if ppid == cur && !seen.contains(&pid) {
+                    seen.push(pid);
+                }
+            }
+        }
+        seen
     }
 
     pub fn pid_rss_mb(pid: u32) -> Option<f64> {
@@ -290,7 +342,15 @@ mod imp {
     }
 
     pub fn tree_rss_mb(root: u32) -> Option<f64> {
-        pid_rss_mb(root)
+        let mut any = false;
+        let mut sum = 0.0;
+        for pid in descendants(root) {
+            if let Some(mb) = pid_rss_mb(pid) {
+                any = true;
+                sum += mb;
+            }
+        }
+        any.then_some(sum)
     }
 }
 

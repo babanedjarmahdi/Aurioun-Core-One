@@ -251,11 +251,9 @@ impl Understanding {
         strip_quotes(&self.text).trim_end_matches(['.', ' ', '!']).ends_with(['?', '؟'])
     }
 
-    /// Refine with the model's ranked intents (best first). A listing or a "remember this"
-    /// is a statement, never a question to the assistant: for a question those two are
-    /// set aside and the best remaining intent is used, with its probability renormalised
-    /// over what is left. (On the question test set this turned 24/33 into 29/33 and
-    /// changed nothing on the other two sets.)
+    /// Refine with the model's ranked intents (best first). Statement-only intents
+    /// (`memory.remember` or manifest `statement_only: true`) are set aside for questions,
+    /// with probability renormalised over remaining candidates.
     pub fn apply_ranked(&mut self, ranked: &[(String, f64)], entries: &[Entry]) {
         let Some((top, top_p)) = ranked.first() else { return };
         let question = self.is_question();
@@ -272,7 +270,7 @@ impl Understanding {
             json!({"intent": label, "confidence": confidence})
         } else {
             json!({"intent": label, "confidence": (confidence * 1e4).round() / 1e4, "model_top": top, "model_top_confidence": top_p,
-                   "note": "a question cannot be a listing or a note to save"})
+                   "note": "a question cannot match a statement-only intent"})
         });
         if confidence < MODEL_MIN_CONFIDENCE {
             return; // not sure: keep whatever the keywords said
@@ -287,22 +285,8 @@ impl Understanding {
             "out_of_scope" if matches!(self.intent, Intent::Handoff { .. }) => None,
             "out_of_scope" if !matches!(self.intent, Intent::Delegate { .. }) || confidence >= MODEL_VETO_CONFIDENCE => Some(Intent::Unknown),
             "out_of_scope" => None,
-            // Any domain label is whatever an installed Expert claims (routing `intents`):
-            label => {
-                if let Some(intent) = intent_route(label, entries) {
-                    Some(intent)
-                } else if label == "listing.analyze" || label == "data.analyze" {
-                    match &self.intent {
-                        Intent::Delegate { routes } => Some(Intent::Delegate { routes: routes.clone() }),
-                        _ => {
-                            let routes = all_routes(entries);
-                            (!routes.is_empty()).then_some(Intent::Delegate { routes })
-                        }
-                    }
-                } else {
-                    None
-                }
-            }
+            // Any domain label is resolved strictly via Expert manifests (`routing.intents`):
+            label => intent_route(label, entries),
         };
         if let Some(i) = new {
             self.intent = i;
@@ -333,8 +317,7 @@ fn has_quantity_for(normalized: &str, routes: &[Route], entries: &[Entry]) -> bo
 }
 
 /// True if the (normalised) text has a number directly followed by one of `units` or by a
-/// word starting with one of `prefixes` (they also cover plurals and duals such as "مترين",
-/// "ملايين").
+/// word starting with one of `prefixes` (covering declared plurals/variants).
 fn has_quantity_with(normalized: &str, units: &[&str], prefixes: &[&str]) -> bool {
     let chars: Vec<char> = normalized.chars().collect();
     let mut i = 0;

@@ -120,7 +120,8 @@
     "max_restarts": 3
   },
   "permissions": [
-    "net"
+    "net",
+    "fs.read"
   ],
   "persistent": true
 }

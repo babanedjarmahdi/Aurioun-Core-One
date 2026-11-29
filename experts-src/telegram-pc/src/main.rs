@@ -22,9 +22,15 @@ use acp::{invalid, Component, Core, Grant, Out, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 const MAX_NOTIFIED_APPROVALS: usize = 512;
+const POLL_LONG_TIMEOUT_S: u64 = 1;
+const POLL_HTTP_TIMEOUT_S: u64 = 4;
+const POLL_ERR_BACKOFF: Duration = Duration::from_secs(10);
 
 fn err(code: &'static str, m: impl Into<String>) -> acp::Error {
     acp::Error { code, message: m.into() }
@@ -170,12 +176,130 @@ fn chunks(text: &str, n: usize) -> Vec<String> {
     chars.chunks(n).map(|c| c.iter().collect()).collect::<Vec<String>>().into_iter().filter(|s| !s.trim().is_empty()).collect()
 }
 
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
+    const STEP: Duration = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < total && !stop.load(Ordering::Acquire) {
+        let chunk = (total - elapsed).min(STEP);
+        std::thread::sleep(chunk);
+        elapsed += chunk;
+    }
+}
+
+#[derive(Default)]
+struct PollerThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl PollerThread {
+    fn is_running(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    #[cfg(test)]
+    fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    fn start<F>(&mut self, f: F)
+    where
+        F: FnOnce(Arc<AtomicBool>) + Send + 'static,
+    {
+        if self.handle.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        self.stop = stop;
+        self.handle = Some(std::thread::spawn(move || f(thread_stop)));
+    }
+
+    fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            // A poll in flight can take up to POLL_HTTP_TIMEOUT_S and cannot be interrupted;
+            // wait briefly for the worker to reach its stop check, then detach (the Core's
+            // unload deadline is 1.5 s on the idle sweep).
+            let deadline = std::time::Instant::now() + Duration::from_millis(800);
+            while !handle.is_finished() {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for PollerThread {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+fn poller_loop<F, E>(
+    owner: i64,
+    offset_file: Option<PathBuf>,
+    stop: Arc<AtomicBool>,
+    err_backoff: Duration,
+    poll: F,
+    emit: E,
+) where
+    F: Fn(&Value) -> Result<Value>,
+    E: Fn(&str, Value),
+{
+    let mut offset: i64 = offset_file
+        .as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+    while !stop.load(Ordering::Acquire) {
+        let body = json!({
+            "offset": offset,
+            "timeout": POLL_LONG_TIMEOUT_S,
+            "allowed_updates": ["message", "callback_query"]
+        });
+        let res = poll(&body);
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        match res {
+            Ok(updates) => {
+                let prev_offset = offset;
+                for u in updates.as_array().into_iter().flatten() {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
+                    if is_authorized_update(owner, u) {
+                        emit("invoke.request", json!({"capability": "telegram.handle", "input": {"update": u}}));
+                    }
+                }
+                if offset != prev_offset {
+                    if let Some(f) = &offset_file {
+                        let _ = std::fs::write(f, offset.to_string());
+                    }
+                }
+            }
+            Err(_) => sleep_interruptible(&stop, err_backoff),
+        }
+    }
+}
+
 struct Telegram {
     grant: Grant,
     secrets: Option<Secrets>,
     history: VecDeque<Value>,
     notified_approvals: VecDeque<String>,
-    poller: bool,
+    poller: PollerThread,
+}
+
+impl Drop for Telegram {
+    fn drop(&mut self) {
+        self.poller.stop_and_join();
+    }
 }
 
 impl Telegram {
@@ -212,34 +336,32 @@ impl Telegram {
         }
     }
 
+    fn start_poller_with<F, E>(&mut self, owner: i64, err_backoff: Duration, poll: F, emit: E)
+    where
+        F: Fn(&Value) -> Result<Value> + Send + 'static,
+        E: Fn(&str, Value) + Send + 'static,
+    {
+        if self.poller.is_running() {
+            return;
+        }
+        let offset_file = self.grant.data_dir().map(|d| d.join("telegram-offset.txt"));
+        self.poller.start(move |stop| {
+            poller_loop(owner, offset_file, stop, err_backoff, poll, emit);
+        });
+    }
+
     fn start_poller(&mut self, out: &Out) {
-        if self.poller {
+        if self.poller.is_running() {
             return;
         }
         let Ok((token, owner)) = self.s().map(|s| (s.token.clone(), s.owner)) else { return };
-        self.poller = true;
         let out = out.clone();
-        let offset_file = self.grant.data_dir().map(|d| d.join("telegram-offset.txt"));
-        std::thread::spawn(move || {
-            let mut offset: i64 = offset_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.trim().parse().ok()).unwrap_or(0);
-            loop {
-                let body = json!({"offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]});
-                match tg(&token, "getUpdates", Body::Json(&body), 40) {
-                    Ok(updates) => {
-                        for u in updates.as_array().into_iter().flatten() {
-                            offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
-                            if is_authorized_update(owner, u) {
-                                out.event("invoke.request", json!({"capability": "telegram.handle", "input": {"update": u}}));
-                            }
-                        }
-                        if let Some(f) = &offset_file {
-                            let _ = std::fs::write(f, offset.to_string());
-                        }
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_secs(10)),
-                }
-            }
-        });
+        self.start_poller_with(
+            owner,
+            POLL_ERR_BACKOFF,
+            move |body| tg(&token, "getUpdates", Body::Json(body), POLL_HTTP_TIMEOUT_S),
+            move |kind, data| out.event(kind, data),
+        );
     }
 
     fn is_approval_notified(&self, id: &str) -> bool {
@@ -531,6 +653,9 @@ impl Component for Telegram {
         self.start_poller(out);
         Ok(())
     }
+    fn unload(&mut self) {
+        self.poller.stop_and_join();
+    }
     fn invoke(&mut self, cap: &str, input: &Value, core: &mut Core) -> Result {
         self.call_with(cap, input, |c, a| core.call(c, a))
     }
@@ -542,7 +667,7 @@ fn main() {
         secrets: None,
         history: VecDeque::new(),
         notified_approvals: VecDeque::new(),
-        poller: false,
+        poller: PollerThread::default(),
     })
 }
 
@@ -572,7 +697,7 @@ mod tests {
             secrets: Some(test_secrets(owner)),
             history: VecDeque::new(),
             notified_approvals: VecDeque::new(),
-            poller: false,
+            poller: PollerThread::default(),
         }
     }
 
@@ -687,7 +812,7 @@ mod tests {
             secrets: None,
             history: VecDeque::new(),
             notified_approvals: VecDeque::new(),
-            poller: false,
+            poller: PollerThread::default(),
         };
         let e = unready.call_with("no.such.capability", &json!({}), |_, _| unreachable!()).unwrap_err();
         assert_eq!(e.code, "UNKNOWN_CAPABILITY");
@@ -787,5 +912,156 @@ mod tests {
             tg_comp.send_approval_with(&json!(""), &json!("fs"), &json!("fs.write"), &json!({}), true, |_, _| unreachable!()).unwrap_err().code,
             "INVALID_INPUT"
         );
+    }
+
+    #[test]
+    fn poller_start_unload_restart_is_clean_and_persists_offset() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+
+        let data_dir = temp_test_dir("poller-lifecycle");
+        let mut tg_comp = Telegram {
+            grant: Grant {
+                raw: json!({"approval": "required", "net": {"enabled": true, "hosts": []}, "data": data_dir}),
+                read: Vec::new(),
+                write: Vec::new(),
+            },
+            secrets: Some(test_secrets(4242)),
+            history: VecDeque::new(),
+            notified_approvals: VecDeque::new(),
+            poller: PollerThread::default(),
+        };
+
+        let emitted = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let emitted_sink = Arc::clone(&emitted);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+
+        tg_comp.start_poller_with(
+            4242,
+            Duration::from_millis(50),
+            move |body| {
+                assert!(body["timeout"].as_u64().is_some_and(|t| t <= 5));
+                if calls_ref.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Ok(json!([
+                        {"update_id": 10, "message": {"from": {"id": 9999}, "chat": {"id": 9999, "type": "private"}, "text": "spoof"}},
+                        {"update_id": 11, "message": {"from": {"id": 4242}, "chat": {"id": 4242, "type": "private"}, "text": "/status"}}
+                    ]))
+                } else {
+                    std::thread::sleep(Duration::from_millis(20));
+                    Ok(json!([]))
+                }
+            },
+            move |kind, data| {
+                emitted_sink.lock().unwrap().push((kind.to_string(), data));
+            },
+        );
+        assert!(tg_comp.poller.is_running());
+        let first_flag = tg_comp.poller.stop_flag();
+        assert!(!first_flag.load(Ordering::Acquire));
+
+        // Duplicate start does not replace running poller thread.
+        tg_comp.start_poller_with(4242, Duration::from_millis(50), |_| Ok(json!([])), |_, _| {});
+        assert!(Arc::ptr_eq(&first_flag, &tg_comp.poller.stop_flag()));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while emitted.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(emitted.lock().unwrap().len(), 1);
+        assert_eq!(emitted.lock().unwrap()[0].0, "invoke.request");
+
+        let t0 = std::time::Instant::now();
+        tg_comp.unload();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(!tg_comp.poller.is_running());
+        assert!(first_flag.load(Ordering::Acquire));
+
+        // Idempotent second unload must not panic or block.
+        tg_comp.unload();
+        assert!(!tg_comp.poller.is_running());
+
+        // Offset persisted at 12; restart picks up offset == 12 with a fresh running flag.
+        let seen_offsets = Arc::new(Mutex::new(Vec::<i64>::new()));
+        let seen_offsets_ref = Arc::clone(&seen_offsets);
+        tg_comp.start_poller_with(
+            4242,
+            Duration::from_millis(50),
+            move |body| {
+                seen_offsets_ref.lock().unwrap().push(body["offset"].as_i64().unwrap_or(-1));
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(json!([]))
+            },
+            |_, _| {},
+        );
+        assert!(tg_comp.poller.is_running());
+        let second_flag = tg_comp.poller.stop_flag();
+        assert!(!second_flag.load(Ordering::Acquire));
+        assert!(!Arc::ptr_eq(&first_flag, &second_flag));
+
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(2);
+        while seen_offsets.lock().unwrap().is_empty() && std::time::Instant::now() < deadline2 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(seen_offsets.lock().unwrap()[0], 12);
+
+        tg_comp.unload();
+        assert!(!tg_comp.poller.is_running());
+        assert!(second_flag.load(Ordering::Acquire));
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn poller_error_backoff_wakes_promptly_on_drop_and_idle_unload_is_safe() {
+        struct ExitGuard(Arc<AtomicBool>);
+        impl Drop for ExitGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        // Unloading while idle or unconfigured never panics.
+        let mut unready = Telegram {
+            grant: Grant::default(),
+            secrets: None,
+            history: VecDeque::new(),
+            notified_approvals: VecDeque::new(),
+            poller: PollerThread::default(),
+        };
+        unready.unload();
+        drop(unready);
+
+        // Long error backoff cancels immediately when Telegram is dropped.
+        let mut active = test_telegram(4242, Vec::new());
+        active.unload();
+        active.start_poller_with(
+            4242,
+            Duration::from_secs(30),
+            |_| Err(err("UNAVAILABLE", "network down")),
+            |_, _| {},
+        );
+        assert!(active.poller.is_running());
+        let flag = active.poller.stop_flag();
+        std::thread::sleep(Duration::from_millis(50));
+        let drop_t0 = std::time::Instant::now();
+        drop(active);
+        assert!(drop_t0.elapsed() < Duration::from_secs(1));
+        assert!(flag.load(Ordering::Acquire));
+
+        // PollerThread::drop joins before returning.
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_worker = Arc::clone(&exited);
+        let mut pt = PollerThread::default();
+        pt.start(move |stop| {
+            let _guard = ExitGuard(exited_worker);
+            while !stop.load(Ordering::Acquire) {
+                sleep_interruptible(&stop, Duration::from_secs(30));
+            }
+        });
+        let pt_t0 = std::time::Instant::now();
+        drop(pt);
+        assert!(pt_t0.elapsed() < Duration::from_secs(1));
+        assert!(exited.load(Ordering::Acquire));
     }
 }

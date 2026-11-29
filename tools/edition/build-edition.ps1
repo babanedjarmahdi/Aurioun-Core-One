@@ -67,7 +67,13 @@ foreach ($p in $manifest.experts.PSObject.Properties) {
 }
 
 # Configuration: the edition's overlay is the whole config (the Core rejects unknown keys
-# and gives every missing key a default).
+# and gives every missing key a default). Ensure config.edition matches $manifest.edition.
+if (-not $manifest.config.PSObject.Properties['edition']) {
+  $manifest.config | Add-Member -NotePropertyName edition -NotePropertyValue $manifest.edition
+}
+if ($stampExperts.Contains('llm-local') -and $manifest.config.permissions.net -and (-not $manifest.config.permissions.net.enabled)) {
+  Write-Host "Note: '$Edition' includes 'llm-local' with net.enabled=false; place downloaded GGUF models in $out\data\models\ for offline local LLM operation."
+}
 $cfgJson = $manifest.config | ConvertTo-Json -Depth 20
 [IO.File]::WriteAllText((Join-Path $root "$out\config\aurioun.json"), $cfgJson, (New-Object Text.UTF8Encoding $false))
 

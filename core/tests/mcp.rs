@@ -87,12 +87,15 @@ fn handshake_list_and_call() {
 #[test]
 fn real_experts_are_exposed_as_tools() {
     let root = project_root();
-    let node = Command::new("node").arg("--version").output().is_ok();
-    let native = root.join("experts/listing-classifier/2.0.0/bin/listing-classifier.exe").exists();
-    if !(node && native) {
-        eprintln!("skipped: needs node and the packaged native classifier");
-        return;
-    }
+    let active_cls = std::fs::read_to_string(root.join("experts/listing-classifier/ACTIVE"))
+        .expect("missing experts/listing-classifier/ACTIVE")
+        .trim()
+        .to_string();
+    let native_cls = root.join(format!(
+        "experts/listing-classifier/{active_cls}/bin/{}",
+        if cfg!(windows) { "listing-classifier.exe" } else { "listing-classifier" }
+    ));
+    assert!(native_cls.is_file(), "expected active native classifier at {}", native_cls.display());
     let mut c = Client::start(&root);
     c.send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}));
     let tools = c.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();

@@ -12,7 +12,9 @@
 use acp::{approved, invalid, needs_approval, str_field, Component, Core, Grant, Out, Result};
 use serde_json::{json, Value};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 fn err(code: &'static str, m: impl Into<String>) -> acp::Error {
@@ -395,66 +397,205 @@ fn is_write(sql: &str) -> bool {
     false
 }
 
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
+    const STEP: Duration = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < total && !stop.load(Ordering::Acquire) {
+        let chunk = (total - elapsed).min(STEP);
+        std::thread::sleep(chunk);
+        elapsed += chunk;
+    }
+}
+
+#[derive(Default)]
+struct WatcherThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl WatcherThread {
+    fn is_running(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    #[cfg(test)]
+    fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    fn start<F>(&mut self, f: F)
+    where
+        F: FnOnce(Arc<AtomicBool>) + Send + 'static,
+    {
+        if self.handle.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        self.stop = stop;
+        self.handle = Some(std::thread::spawn(move || f(thread_stop)));
+    }
+
+    fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            // A poll can be a live database query we cannot interrupt; wait briefly for the
+            // worker to reach its stop check, then detach (the Core's unload deadline is
+            // 1.5 s on the idle sweep).
+            let deadline = std::time::Instant::now() + Duration::from_millis(800);
+            while !handle.is_finished() {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for WatcherThread {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+fn db_watch_loop<F, E>(
+    ws: Arc<Mutex<Vec<(String, String, String, u64)>>>,
+    stop: Arc<AtomicBool>,
+    poll_interval: Duration,
+    query: F,
+    emit: E,
+) where
+    F: Fn(&str, &str) -> String,
+    E: Fn(&str, Value),
+{
+    let mut state: std::collections::HashMap<String, (String, std::time::Instant)> = Default::default();
+    while !stop.load(Ordering::Acquire) {
+        let current_ws = ws.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        state.retain(|id, _| current_ws.iter().any(|w| &w.0 == id));
+        for (id, conn, sql, every) in current_ws {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            if state.get(&id).is_some_and(|(_, t)| t.elapsed().as_secs() < every) {
+                continue;
+            }
+            let sig = query(&conn, &sql);
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some((before, _)) = state.get(&id) {
+                if *before != sig {
+                    emit("db.changed", json!({"watch": id, "connection": conn}));
+                }
+            }
+            state.insert(id, (sig, std::time::Instant::now()));
+        }
+        sleep_interruptible(&stop, poll_interval);
+    }
+}
+
+fn conn_str_for(grant: &Grant, name: &str) -> Result<String> {
+    if grant.raw["db"].is_null() {
+        return Err(err("NOT_READY", "database access is not granted (permissions.db.enabled)"));
+    }
+    let c = grant.raw["db"]["connections"][name].as_str().ok_or_else(|| err("INVALID_INPUT", format!("no connection named '{name}' in permissions.db.connections")))?;
+    if !c.starts_with("postgres://") && !c.starts_with("postgresql://") {
+        return Err(err("NOT_READY", "only postgres:// connections are supported in this build"));
+    }
+    Ok(c.to_string())
+}
+
+fn psql_bin() -> String {
+    std::env::var("AURIOUN_RUNTIME_PSQL").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "psql".into())
+}
+
+fn run_query(grant: &Grant, name: &str, sql: &str, params: &[Value], limit: usize, writable: bool) -> Result {
+    let conn = conn_str_for(grant, name)?;
+    let body = validate_sql(sql)?;
+    let script = if writable {
+        format!("BEGIN;\n{};\nCOMMIT;", bind(&body, params.len()))
+    } else {
+        format!("BEGIN READ ONLY;\n{};\nROLLBACK;", bind(&body, params.len()))
+    };
+    let psql = psql_bin();
+    let mut cmd = Command::new(&psql);
+    cmd.args(["-X", "-q", "--csv", "-v", "ON_ERROR_STOP=1"]);
+    for (i, p) in params.iter().enumerate() {
+        let v = match p {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        cmd.arg("-v").arg(format!("p{}={v}", i + 1));
+    }
+    // The script goes on stdin: psql substitutes :'pN' there (not in -c).
+    cmd.arg("-f").arg("-").arg("-d").arg(&conn).env("PGCONNECT_TIMEOUT", "5")
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| err("NOT_READY", format!("psql not available ({psql}): {e}; set runtimes.psql in config/aurioun.json")))?;
+    {
+        use std::io::Write;
+        let _ = child.stdin.take().unwrap().write_all(format!("{script}\n").as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| err("INTERNAL", e.to_string()))?;
+    if !out.status.success() {
+        return Err(err("INVALID_INPUT", String::from_utf8_lossy(&out.stderr).trim().to_string()));
+    }
+    let mut rows = parse_csv(&String::from_utf8_lossy(&out.stdout));
+    let columns = if rows.is_empty() { vec![] } else { rows.remove(0) };
+    let total = rows.len();
+    let objs: Vec<Value> = rows.into_iter().take(limit).map(|r| Value::Object(columns.iter().cloned().zip(r.into_iter().map(Value::String)).collect())).collect();
+    Ok(json!({"columns": columns, "rows": objs, "row_count": total, "truncated": total > limit, "side_effect": writable}))
+}
+
 struct Db {
     grant: Grant,
     watches: Arc<Mutex<Vec<(String, String, String, u64)>>>, // id, connection, sql, every_s
-    started: bool,
+    watcher: WatcherThread,
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        self.watcher.stop_and_join();
+    }
 }
 
 impl Db {
     fn conn_str(&self, name: &str) -> Result<String> {
-        if self.grant.raw["db"].is_null() {
-            return Err(err("NOT_READY", "database access is not granted (permissions.db.enabled)"));
-        }
-        let c = self.grant.raw["db"]["connections"][name].as_str().ok_or_else(|| err("INVALID_INPUT", format!("no connection named '{name}' in permissions.db.connections")))?;
-        if !c.starts_with("postgres://") && !c.starts_with("postgresql://") {
-            return Err(err("NOT_READY", "only postgres:// connections are supported in this build"));
-        }
-        Ok(c.to_string())
-    }
-    fn psql(&self) -> String {
-        std::env::var("AURIOUN_RUNTIME_PSQL").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "psql".into())
+        conn_str_for(&self.grant, name)
     }
     fn run(&self, name: &str, sql: &str, params: &[Value], limit: usize, writable: bool) -> Result {
-        let conn = self.conn_str(name)?;
-        let body = validate_sql(sql)?;
-        let script = if writable {
-            format!("BEGIN;\n{};\nCOMMIT;", bind(&body, params.len()))
-        } else {
-            format!("BEGIN READ ONLY;\n{};\nROLLBACK;", bind(&body, params.len()))
-        };
-        let mut cmd = Command::new(self.psql());
-        cmd.args(["-X", "-q", "--csv", "-v", "ON_ERROR_STOP=1"]);
-        for (i, p) in params.iter().enumerate() {
-            let v = match p {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
-            cmd.arg("-v").arg(format!("p{}={v}", i + 1));
+        run_query(&self.grant, name, sql, params, limit, writable)
+    }
+    fn load_saved_watches(&self) {
+        if let Some(t) = self.grant.data_dir().and_then(|d| std::fs::read_to_string(d.join("watches").join("db.json")).ok()) {
+            let mut ws = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            for w in serde_json::from_str::<Vec<Value>>(&t).unwrap_or_default() {
+                if let (Some(id), Some(c), Some(q)) = (w["id"].as_str(), w["connection"].as_str(), w["sql"].as_str()) {
+                    if validate_sql(q).is_ok() && !is_write(q) && !ws.iter().any(|existing| existing.0 == id) {
+                        ws.push((id.into(), c.into(), q.into(), w["every_s"].as_u64().unwrap_or(60)));
+                    }
+                }
+            }
         }
-        // The script goes on stdin: psql substitutes :'pN' there (not in -c).
-        cmd.arg("-f").arg("-").arg("-d").arg(&conn).env("PGCONNECT_TIMEOUT", "5")
-            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
+    }
+    fn start_watcher_with<F, E>(&mut self, poll_interval: Duration, query: F, emit: E)
+    where
+        F: Fn(&str, &str) -> String + Send + 'static,
+        E: Fn(&str, Value) + Send + 'static,
+    {
+        if self.watcher.is_running() || self.grant.raw["db"].is_null() {
+            return;
         }
-        let mut child = cmd.spawn().map_err(|e| err("NOT_READY", format!("psql not available ({}): {e}; set runtimes.psql in config/aurioun.json", self.psql())))?;
-        {
-            use std::io::Write;
-            let _ = child.stdin.take().unwrap().write_all(format!("{script}\n").as_bytes());
-        }
-        let out = child.wait_with_output().map_err(|e| err("INTERNAL", e.to_string()))?;
-        if !out.status.success() {
-            return Err(err("INVALID_INPUT", String::from_utf8_lossy(&out.stderr).trim().to_string()));
-        }
-        let mut rows = parse_csv(&String::from_utf8_lossy(&out.stdout));
-        let columns = if rows.is_empty() { vec![] } else { rows.remove(0) };
-        let total = rows.len();
-        let objs: Vec<Value> = rows.into_iter().take(limit).map(|r| Value::Object(columns.iter().cloned().zip(r.into_iter().map(Value::String)).collect())).collect();
-        Ok(json!({"columns": columns, "rows": objs, "row_count": total, "truncated": total > limit, "side_effect": writable}))
+        self.load_saved_watches();
+        let ws = Arc::clone(&self.watches);
+        self.watcher.start(move |stop| db_watch_loop(ws, stop, poll_interval, query, emit));
     }
 }
 
@@ -466,40 +607,21 @@ impl Component for Db {
         vec!["db.tables", "db.query", "db.watch", "db.unwatch", "db.watches"]
     }
     fn load(&mut self, out: &Out) -> Result<()> {
-        if self.started || self.grant.raw["db"].is_null() {
-            return Ok(());
-        }
-        self.started = true;
-        if let Some(t) = self.grant.data_dir().and_then(|d| std::fs::read_to_string(d.join("watches").join("db.json")).ok()) {
-            for w in serde_json::from_str::<Vec<Value>>(&t).unwrap_or_default() {
-                if let (Some(id), Some(c), Some(q)) = (w["id"].as_str(), w["connection"].as_str(), w["sql"].as_str()) {
-                    if validate_sql(q).is_ok() && !is_write(q) {
-                        self.watches.lock().unwrap().push((id.into(), c.into(), q.into(), w["every_s"].as_u64().unwrap_or(60)));
-                    }
-                }
-            }
-        }
-        let (ws, out, grant) = (Arc::clone(&self.watches), out.clone(), self.grant.clone());
-        std::thread::spawn(move || {
-            let me = Db { grant, watches: Arc::default(), started: true };
-            let mut state: std::collections::HashMap<String, (String, std::time::Instant)> = Default::default();
-            loop {
-                for (id, conn, sql, every) in ws.lock().unwrap().clone() {
-                    if state.get(&id).is_some_and(|(_, t)| t.elapsed().as_secs() < every) {
-                        continue;
-                    }
-                    let sig = me.run(&conn, &sql, &[], 10_000, false).map(|v| v["rows"].to_string()).unwrap_or_default();
-                    if let Some((before, _)) = state.get(&id) {
-                        if *before != sig {
-                            out.event("db.changed", json!({"watch": id, "connection": conn}));
-                        }
-                    }
-                    state.insert(id, (sig, std::time::Instant::now()));
-                }
-                std::thread::sleep(Duration::from_secs(5));
-            }
-        });
+        let grant = self.grant.clone();
+        let out = out.clone();
+        self.start_watcher_with(
+            Duration::from_secs(5),
+            move |conn, sql| {
+                run_query(&grant, conn, sql, &[], 10_000, false)
+                    .map(|v| v["rows"].to_string())
+                    .unwrap_or_default()
+            },
+            move |kind, data| out.event(kind, data),
+        );
         Ok(())
+    }
+    fn unload(&mut self) {
+        self.watcher.stop_and_join();
     }
     fn invoke(&mut self, cap: &str, input: &Value, _core: &mut Core) -> Result {
         match cap {
@@ -561,7 +683,7 @@ impl Db {
 }
 
 fn main() {
-    acp::serve(Db { grant: Grant::from_env(), watches: Arc::default(), started: false })
+    acp::serve(Db { grant: Grant::from_env(), watches: Arc::default(), watcher: WatcherThread::default() })
 }
 
 #[cfg(test)]
@@ -674,5 +796,146 @@ mod tests {
             bind("SELECT 'فيلا', عربي, $1 FROM t WHERE x = $2", 2),
             "SELECT 'فيلا', عربي, :'p1' FROM t WHERE x = :'p2'"
         );
+    }
+
+    #[test]
+    fn db_watcher_start_unload_restart_is_clean_and_idempotent() {
+        use std::sync::atomic::AtomicUsize;
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let data_dir = std::env::temp_dir().join(format!("aurioun-db-test-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let mut db = Db {
+            grant: Grant {
+                raw: json!({
+                    "db": {"connections": {"main": "postgres://localhost/test"}},
+                    "data": data_dir
+                }),
+                read: vec![],
+                write: vec![],
+            },
+            watches: Arc::new(Mutex::new(vec![(
+                "d1".into(),
+                "main".into(),
+                "SELECT 1".into(),
+                0,
+            )])),
+            watcher: WatcherThread::default(),
+        };
+        db.save();
+        db.watches.lock().unwrap().clear();
+
+        let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let events_sink = Arc::clone(&events);
+        let queries = Arc::new(AtomicUsize::new(0));
+        let queries_ref = Arc::clone(&queries);
+        db.start_watcher_with(
+            Duration::from_millis(20),
+            move |_, _| {
+                let n = queries_ref.fetch_add(1, Ordering::Relaxed);
+                format!("[{n}]")
+            },
+            move |kind, data| {
+                events_sink.lock().unwrap().push((kind.to_string(), data));
+            },
+        );
+        assert!(db.watcher.is_running());
+        let first_flag = db.watcher.stop_flag();
+        assert!(!first_flag.load(Ordering::Acquire));
+
+        // Duplicate start does not spawn another thread.
+        db.start_watcher_with(Duration::from_millis(20), |_, _| String::new(), |_, _| {});
+        assert!(Arc::ptr_eq(&first_flag, &db.watcher.stop_flag()));
+        assert_eq!(db.watches.lock().unwrap().len(), 1);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while events.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!events.lock().unwrap().is_empty(), "expected db.changed event");
+
+        let t0 = std::time::Instant::now();
+        db.unload();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(!db.watcher.is_running());
+        assert!(first_flag.load(Ordering::Acquire));
+
+        // Idempotent second unload must not panic or block.
+        db.unload();
+        assert!(!db.watcher.is_running());
+
+        // Restarting after unload allocates a fresh stop flag and avoids duplicating watches.
+        db.start_watcher_with(Duration::from_millis(20), |_, _| "[]".into(), |_, _| {});
+        assert!(db.watcher.is_running());
+        let second_flag = db.watcher.stop_flag();
+        assert!(!second_flag.load(Ordering::Acquire));
+        assert!(!Arc::ptr_eq(&first_flag, &second_flag));
+        assert_eq!(db.watches.lock().unwrap().len(), 1);
+
+        db.unload();
+        assert!(!db.watcher.is_running());
+        assert!(second_flag.load(Ordering::Acquire));
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn db_watcher_drop_and_idle_unload_do_not_panic_or_leak() {
+        struct ExitGuard(Arc<AtomicBool>);
+        impl Drop for ExitGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        // Unloading when db is disabled or idle never panics.
+        let mut no_db = Db {
+            grant: Grant::default(),
+            watches: Arc::default(),
+            watcher: WatcherThread::default(),
+        };
+        no_db.start_watcher_with(Duration::from_secs(5), |_, _| String::new(), |_, _| {});
+        assert!(!no_db.watcher.is_running());
+        no_db.unload();
+        drop(no_db);
+
+        // Dropping an active Db component stops and joins its watcher thread promptly.
+        let mut active = Db {
+            grant: Grant {
+                raw: json!({"db": {"connections": {"main": "postgres://localhost/test"}}}),
+                read: vec![],
+                write: vec![],
+            },
+            watches: Arc::default(),
+            watcher: WatcherThread::default(),
+        };
+        active.unload();
+        active.start_watcher_with(Duration::from_secs(30), |_, _| String::new(), |_, _| {});
+        assert!(active.watcher.is_running());
+        let flag = active.watcher.stop_flag();
+        let t0 = std::time::Instant::now();
+        drop(active);
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(flag.load(Ordering::Acquire));
+
+        // WatcherThread::drop explicitly joins before returning.
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_worker = Arc::clone(&exited);
+        let mut wt = WatcherThread::default();
+        wt.start(move |stop| {
+            let _guard = ExitGuard(exited_worker);
+            while !stop.load(Ordering::Acquire) {
+                sleep_interruptible(&stop, Duration::from_secs(30));
+            }
+        });
+        let wt_t0 = std::time::Instant::now();
+        drop(wt);
+        assert!(wt_t0.elapsed() < Duration::from_secs(1));
+        assert!(exited.load(Ordering::Acquire));
     }
 }

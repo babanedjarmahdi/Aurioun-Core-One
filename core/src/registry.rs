@@ -122,7 +122,7 @@ pub fn read_entry(cfg: &Config, id: &str) -> Result<Entry> {
     Ok(Entry { id: id.to_string(), dir, versions, active, enabled, manifest: manifest_out, problems })
 }
 
-/// Every installed component, sorted by id.
+/// Every installed component, sorted by id. Records missing/unusable `dependencies.components`.
 pub fn scan(cfg: &Config) -> Result<Vec<Entry>> {
     if !cfg.experts_dir.is_dir() {
         return Ok(Vec::new());
@@ -133,7 +133,31 @@ pub fn scan(cfg: &Config) -> Result<Vec<Entry>> {
         .filter_map(|e| e.file_name().to_str().map(String::from))
         .collect();
     ids.sort();
-    ids.iter().map(|id| read_entry(cfg, id)).collect()
+    let mut entries: Vec<Entry> = ids.into_iter().filter(|id| valid_entry_id(id)).map(|id| read_entry(cfg, &id)).collect::<Result<Vec<_>>>()?;
+    loop {
+        let mut changed = false;
+        let snapshot: std::collections::HashMap<String, bool> = entries.iter().map(|e| (e.id.clone(), e.usable())).collect();
+        for e in &mut entries {
+            let Some(m) = &e.manifest else { continue };
+            for dep in &m.dependencies.components {
+                let msg = match snapshot.get(dep) {
+                    None => Some(format!("missing component dependency '{dep}'")),
+                    Some(false) => Some(format!("dependency '{dep}' is not usable")),
+                    Some(true) => None,
+                };
+                if let Some(prob) = msg {
+                    if !e.problems.contains(&prob) {
+                        e.problems.push(prob);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(entries)
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
@@ -292,5 +316,50 @@ mod tests {
             let err = read_entry(&cfg, bad).unwrap_err();
             assert_eq!(err.code, ErrorCode::BadRequest, "bad id {bad:?}");
         }
+    }
+
+    #[test]
+    fn scan_flags_missing_and_disabled_component_dependencies() {
+        let base = std::env::temp_dir().join(format!("aco-reg-deps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mut cfg = Config::default();
+        cfg.experts_dir = base.join("experts");
+        let comp = |id: &str, deps: &[&str]| {
+            let dir = cfg.experts_dir.join(id).join("1.0.0");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("component.json"),
+                serde_json::to_string_pretty(&json!({
+                    "id": id, "version": "1.0.0", "kind": "expert", "protocol": 1,
+                    "entrypoint": {"command": std::env::current_exe().unwrap(), "args": []},
+                    "capabilities": [{"name": format!("{id}.run"), "description": "d", "input_schema": {}, "output_schema": {}}],
+                    "dependencies": {"components": deps, "packages": []},
+                    "runtime": {"language": "rust", "requires": "native"},
+                    "hardware": {"cpu_features": [], "gpu": "none"},
+                    "memory": {"idle_mb": 1, "loaded_mb": 1},
+                    "execution_modes": ["process"],
+                    "compatibility": {"core": "*", "os": ["windows", "linux", "macos"]},
+                    "health": {"startup_timeout_ms": 1, "invoke_timeout_ms": 1},
+                    "errors": {"on_crash": "restart", "max_restarts": 1}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        comp("child", &["parent"]);
+        let es = scan(&cfg).unwrap();
+        assert!(!es[0].usable());
+        assert!(es[0].problems.iter().any(|p| p.contains("missing component dependency 'parent'")));
+
+        comp("parent", &[]);
+        let es2 = scan(&cfg).unwrap();
+        assert!(es2.iter().all(|e| e.usable()));
+
+        set_enabled(&cfg, "parent", false).unwrap();
+        let es3 = scan(&cfg).unwrap();
+        let child = es3.iter().find(|e| e.id == "child").unwrap();
+        assert!(!child.usable());
+        assert!(child.problems.iter().any(|p| p.contains("dependency 'parent' is not usable")));
+        let _ = fs::remove_dir_all(&base);
     }
 }

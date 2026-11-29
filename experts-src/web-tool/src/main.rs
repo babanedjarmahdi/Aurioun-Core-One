@@ -14,7 +14,9 @@
 use acp::{approved, invalid, needs_approval, str_field, Component, Core, Grant, Out, Result};
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
@@ -672,6 +674,107 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
+    const STEP: Duration = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < total && !stop.load(Ordering::Acquire) {
+        let chunk = (total - elapsed).min(STEP);
+        std::thread::sleep(chunk);
+        elapsed += chunk;
+    }
+}
+
+#[derive(Default)]
+struct WatcherThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl WatcherThread {
+    fn is_running(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    #[cfg(test)]
+    fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    fn start<F>(&mut self, f: F)
+    where
+        F: FnOnce(Arc<AtomicBool>) + Send + 'static,
+    {
+        if self.handle.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        self.stop = stop;
+        self.handle = Some(std::thread::spawn(move || f(thread_stop)));
+    }
+
+    fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            // One poll can be a redirect chain of up to 6 curl calls (15 s each) that we cannot
+            // interrupt. Wait briefly for the worker to reach its stop check, then detach: the
+            // Core gives unload at most 1.5 s (idle sweep) or 5 s, and a detached worker still
+            // exits before emitting anything because it checks `stop` right after the fetch.
+            let deadline = std::time::Instant::now() + Duration::from_millis(800);
+            while !handle.is_finished() {
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for WatcherThread {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
+fn web_watch_loop<F, E>(
+    ws: Arc<Mutex<Vec<UrlWatch>>>,
+    stop: Arc<AtomicBool>,
+    poll_interval: Duration,
+    fetch: F,
+    emit: E,
+) where
+    F: Fn(&UrlWatch) -> (u64, u16),
+    E: Fn(&str, Value),
+{
+    let mut state: std::collections::HashMap<String, (u64, std::time::Instant)> = Default::default();
+    while !stop.load(Ordering::Acquire) {
+        let current_ws = ws.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        state.retain(|id, _| current_ws.iter().any(|w| &w.id == id));
+        for w in current_ws {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            let due = state.get(&w.id).map_or(true, |(_, t)| t.elapsed().as_secs() >= w.every_s);
+            if !due {
+                continue;
+            }
+            let (sig, status) = fetch(&w);
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some((before, _)) = state.get(&w.id) {
+                if *before != sig {
+                    emit("url.changed", json!({"watch": w.id, "url": w.url, "status": status}));
+                }
+            }
+            state.insert(w.id.clone(), (sig, std::time::Instant::now()));
+        }
+        sleep_interruptible(&stop, poll_interval);
+    }
+}
+
 #[derive(Clone)]
 struct UrlWatch {
     id: String,
@@ -682,7 +785,13 @@ struct UrlWatch {
 struct Web {
     grant: Grant,
     watches: Arc<Mutex<Vec<UrlWatch>>>,
-    started: bool,
+    watcher: WatcherThread,
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        self.watcher.stop_and_join();
+    }
 }
 
 impl Web {
@@ -699,9 +808,33 @@ impl Web {
     fn save(&self) {
         if let Some(f) = self.watches_file() {
             let _ = std::fs::create_dir_all(f.parent().unwrap());
-            let v: Vec<Value> = self.watches.lock().unwrap().iter().map(|w| json!({"id": w.id, "url": w.url, "every_s": w.every_s})).collect();
+            let v: Vec<Value> = self.watches.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|w| json!({"id": w.id, "url": w.url, "every_s": w.every_s})).collect();
             let _ = std::fs::write(f, serde_json::to_string_pretty(&v).unwrap_or_default());
         }
+    }
+    fn load_saved_watches(&self) {
+        if let Some(t) = self.watches_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+            let mut ws = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            for w in serde_json::from_str::<Vec<Value>>(&t).unwrap_or_default() {
+                if let (Some(id), Some(url)) = (w["id"].as_str(), w["url"].as_str()) {
+                    if self.check_url(url, true).is_ok() && !ws.iter().any(|existing| existing.id == id) {
+                        ws.push(UrlWatch { id: id.into(), url: url.into(), every_s: w["every_s"].as_u64().unwrap_or(300) });
+                    }
+                }
+            }
+        }
+    }
+    fn start_watcher_with<F, E>(&mut self, poll_interval: Duration, fetch: F, emit: E)
+    where
+        F: Fn(&UrlWatch) -> (u64, u16) + Send + 'static,
+        E: Fn(&str, Value) + Send + 'static,
+    {
+        if self.watcher.is_running() || !self.grant.net() {
+            return;
+        }
+        self.load_saved_watches();
+        let ws = Arc::clone(&self.watches);
+        self.watcher.start(move |stop| web_watch_loop(ws, stop, poll_interval, fetch, emit));
     }
 }
 
@@ -713,43 +846,20 @@ impl Component for Web {
         vec!["web.search", "web.fetch", "knowledge.lookup", "api.call", "url.watch", "url.unwatch", "url.watches"]
     }
     fn load(&mut self, out: &Out) -> Result<()> {
-        if self.started || !self.grant.net() {
-            return Ok(());
-        }
-        self.started = true;
-        if let Some(t) = self.watches_file().and_then(|f| std::fs::read_to_string(f).ok()) {
-            for w in serde_json::from_str::<Vec<Value>>(&t).unwrap_or_default() {
-                if let (Some(id), Some(url)) = (w["id"].as_str(), w["url"].as_str()) {
-                    if self.check_url(url, true).is_ok() {
-                        self.watches.lock().unwrap().push(UrlWatch { id: id.into(), url: url.into(), every_s: w["every_s"].as_u64().unwrap_or(300) });
-                    }
-                }
-            }
-        }
-        let (ws, out, grant) = (Arc::clone(&self.watches), out.clone(), self.grant.clone());
-        std::thread::spawn(move || {
-            let mut state: std::collections::HashMap<String, (u64, std::time::Instant)> = Default::default();
-            loop {
-                for w in ws.lock().unwrap().clone() {
-                    let due = state.get(&w.id).map_or(true, |(_, t)| t.elapsed().as_secs() >= w.every_s);
-                    if !due {
-                        continue;
-                    }
-                    let (sig, status) = match http_checked(&grant, true, "GET", &w.url, &[], None, 30) {
-                        Ok(r) => (fnv(&r.body), r.status),
-                        Err(_) => (0, 0),
-                    };
-                    if let Some((before, _)) = state.get(&w.id) {
-                        if *before != sig {
-                            out.event("url.changed", json!({"watch": w.id, "url": w.url, "status": status}));
-                        }
-                    }
-                    state.insert(w.id.clone(), (sig, std::time::Instant::now()));
-                }
-                std::thread::sleep(Duration::from_secs(5));
-            }
-        });
+        let grant = self.grant.clone();
+        let out = out.clone();
+        self.start_watcher_with(
+            Duration::from_secs(5),
+            move |w| match http_checked(&grant, true, "GET", &w.url, &[], None, 15) {
+                Ok(r) => (fnv(&r.body), r.status),
+                Err(_) => (0, 0),
+            },
+            move |kind, data| out.event(kind, data),
+        );
         Ok(())
+    }
+    fn unload(&mut self) {
+        self.watcher.stop_and_join();
     }
     fn invoke(&mut self, cap: &str, input: &Value, _core: &mut Core) -> Result {
         match cap {
@@ -842,7 +952,7 @@ impl Component for Web {
 }
 
 fn main() {
-    acp::serve(Web { grant: Grant::from_env(), watches: Arc::default(), started: false })
+    acp::serve(Web { grant: Grant::from_env(), watches: Arc::default(), watcher: WatcherThread::default() })
 }
 
 #[cfg(test)]
@@ -1131,5 +1241,138 @@ mod tests {
         <a class="result__snippet" href="x">Snippet <b>one</b></a></div>"#;
         let r = parse_ddg(html);
         assert_eq!(r, vec![("Example A".to_string(), "https://example.org/a".to_string(), "Snippet one".to_string())]);
+    }
+
+    #[test]
+    fn web_watcher_start_unload_restart_is_clean_and_idempotent() {
+        use std::sync::atomic::AtomicUsize;
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let data_dir = std::env::temp_dir().join(format!("aurioun-web-test-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let mut web = Web {
+            grant: Grant {
+                raw: json!({"net": {"enabled": true, "hosts": ["example.com"]}, "data": data_dir}),
+                read: vec![],
+                write: vec![],
+            },
+            watches: Arc::new(Mutex::new(vec![UrlWatch {
+                id: "u1".into(),
+                url: "https://example.com/status".into(),
+                every_s: 0,
+            }])),
+            watcher: WatcherThread::default(),
+        };
+        web.save();
+        web.watches.lock().unwrap().clear();
+
+        let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let events_sink = Arc::clone(&events);
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let fetches_ref = Arc::clone(&fetches);
+        web.start_watcher_with(
+            Duration::from_millis(20),
+            move |_| {
+                let n = fetches_ref.fetch_add(1, Ordering::Relaxed);
+                (100 + n as u64, 200)
+            },
+            move |kind, data| {
+                events_sink.lock().unwrap().push((kind.to_string(), data));
+            },
+        );
+        assert!(web.watcher.is_running());
+        let first_flag = web.watcher.stop_flag();
+        assert!(!first_flag.load(Ordering::Acquire));
+
+        // Duplicate start does not spawn another thread.
+        web.start_watcher_with(Duration::from_millis(20), |_| (0, 0), |_, _| {});
+        assert!(Arc::ptr_eq(&first_flag, &web.watcher.stop_flag()));
+        assert_eq!(web.watches.lock().unwrap().len(), 1);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while events.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!events.lock().unwrap().is_empty(), "expected url.changed event");
+
+        let t0 = std::time::Instant::now();
+        web.unload();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(!web.watcher.is_running());
+        assert!(first_flag.load(Ordering::Acquire));
+
+        // Idempotent second unload must not panic or hang.
+        web.unload();
+        assert!(!web.watcher.is_running());
+
+        // Restarting after unload uses a fresh stop flag and avoids duplicating watches.
+        web.start_watcher_with(Duration::from_millis(20), |_| (1, 200), |_, _| {});
+        assert!(web.watcher.is_running());
+        let second_flag = web.watcher.stop_flag();
+        assert!(!second_flag.load(Ordering::Acquire));
+        assert!(!Arc::ptr_eq(&first_flag, &second_flag));
+        assert_eq!(web.watches.lock().unwrap().len(), 1);
+
+        web.unload();
+        assert!(!web.watcher.is_running());
+        assert!(second_flag.load(Ordering::Acquire));
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn web_watcher_drop_and_idle_unload_do_not_panic_or_leak() {
+        struct ExitGuard(Arc<AtomicBool>);
+        impl Drop for ExitGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        // Unloading when net is disabled or idle never panics.
+        let mut no_net = Web {
+            grant: Grant::default(),
+            watches: Arc::default(),
+            watcher: WatcherThread::default(),
+        };
+        no_net.start_watcher_with(Duration::from_secs(5), |_| (0, 0), |_, _| {});
+        assert!(!no_net.watcher.is_running());
+        no_net.unload();
+        drop(no_net);
+
+        // Dropping an active Web component stops and joins its watcher thread promptly.
+        let mut active = Web {
+            grant: test_grant(vec!["example.com"]),
+            watches: Arc::default(),
+            watcher: WatcherThread::default(),
+        };
+        active.unload();
+        active.start_watcher_with(Duration::from_secs(30), |_| (0, 0), |_, _| {});
+        assert!(active.watcher.is_running());
+        let flag = active.watcher.stop_flag();
+        let t0 = std::time::Instant::now();
+        drop(active);
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert!(flag.load(Ordering::Acquire));
+
+        // WatcherThread::drop explicitly joins before returning.
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_worker = Arc::clone(&exited);
+        let mut wt = WatcherThread::default();
+        wt.start(move |stop| {
+            let _guard = ExitGuard(exited_worker);
+            while !stop.load(Ordering::Acquire) {
+                sleep_interruptible(&stop, Duration::from_secs(30));
+            }
+        });
+        let wt_t0 = std::time::Instant::now();
+        drop(wt);
+        assert!(wt_t0.elapsed() < Duration::from_secs(1));
+        assert!(exited.load(Ordering::Acquire));
     }
 }

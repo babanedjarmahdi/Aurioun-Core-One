@@ -291,7 +291,9 @@
     }
   ],
   "dependencies": {
-    "components": [],
+    "components": [
+      "listing-rules"
+    ],
     "packages": []
   },
   "runtime": {
@@ -335,6 +337,25 @@
   "persistent": false,
   "fields_pointer": "/looking_for",
   "empty_markers": ["non_specifie"],
+  "follow_phrases": [
+    "remember that listing",
+    "remember this listing",
+    "save this listing",
+    "سجل هذا الإعلان",
+    "احفظ هذا الإعلان",
+    "سجل الإعلان",
+    "احفظ الإعلان"
+  ],
+  "non_starter_compounds": {
+    "سجل": [
+      "عقاري",
+      "تجاري",
+      "العقاري",
+      "التجاري",
+      "مدني",
+      "المدني"
+    ]
+  },
   "derived": [
     {
       "name": "price_per_m2",

@@ -64,8 +64,18 @@ impl ToolsServer {
                 Ok(json!({"loaded": false}))
             }
             "invoke" => {
-                self.loaded = true;
-                invoke(req.get("capability").and_then(Value::as_str).unwrap_or(""), req.get("input").unwrap_or(&Value::Null))
+                let cap = req.get("capability").and_then(Value::as_str).unwrap_or("");
+                if !CAPS.contains(&cap) {
+                    Err(("UNKNOWN_CAPABILITY", format!("unknown capability '{cap}'")))
+                } else {
+                    match invoke(cap, req.get("input").unwrap_or(&Value::Null)) {
+                        Ok(r) => {
+                            self.loaded = true;
+                            Ok(r)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
             }
             "shutdown" => {
                 self.loaded = false;
@@ -90,8 +100,13 @@ fn main() {
         if line.trim().is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
+        let req: Value = match serde_json::from_str::<Value>(&line) {
+            Ok(v) if v.is_object() => v,
+            Ok(_) => {
+                let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": {"code": "BAD_REQUEST", "message": "request must be a JSON object", "retryable": false}}));
+                let _ = out.flush();
+                continue;
+            }
             Err(e) => {
                 let _ = writeln!(out, "{}", json!({"id": null, "ok": false, "error": {"code": "BAD_REQUEST", "message": format!("not JSON: {e}"), "retryable": false}}));
                 let _ = out.flush();
@@ -124,6 +139,12 @@ mod tests {
         let (h1, _) = s.handle(&json!({"id": 2, "op": "health"}));
         assert_eq!(h1["result"]["loaded"], false);
         assert_eq!(h1["result"]["status"], "idle");
+
+        // Error paths (unknown cap, invalid input, bad op) MUST leave component unloaded
+        let (bad_cap, _) = s.handle(&json!({"id": 20, "op": "invoke", "capability": "no.such.cap", "input": {}}));
+        assert_eq!(bad_cap["ok"], false);
+        assert_eq!(bad_cap["error"]["code"], "UNKNOWN_CAPABILITY");
+        assert_eq!(s.handle(&json!({"id": 21, "op": "health"})).0["result"]["loaded"], false);
 
         // Explicit load transitions loaded -> true
         let (ld, _) = s.handle(&json!({"id": 3, "op": "load"}));

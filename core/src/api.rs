@@ -288,12 +288,47 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
         ("POST", ["v1", "invoke"]) => body_str(req, "capability").and_then(|c| {
             engine.invoke(c, req.body.get("input").unwrap_or(&Value::Null), req.body.get("component").and_then(Value::as_str))
         }),
-        ("POST", ["v1", "memory"]) => body_str(req, "text").and_then(|t| engine.remember(t)),
+        ("POST", ["v1", "memory"]) => body_str(req, "text").and_then(|t| {
+            let opt_str = |k: &str| req.body.get(k).and_then(Value::as_str).map(|s| s.to_string());
+            let tier = opt_str("tier").unwrap_or_else(|| "shared".into());
+            if !matches!(tier.as_str(), "shared" | "domain") {
+                return Err(CoreError::new(ErrorCode::InvalidInput, "tier must be 'shared' or 'domain'"));
+            }
+            let scope = crate::memory::MemoryScope {
+                tier,
+                edition: engine.cfg.edition.clone(),
+                tenant_id: opt_str("tenant_id"),
+                user_id: opt_str("user_id"),
+                session_id: opt_str("session_id"),
+                domain: opt_str("domain"),
+                component: opt_str("component"),
+            };
+            engine.remember_scoped(t, scope)
+        }),
         ("GET", ["v1", "memory"]) => {
-            let q = req.query.iter().find(|(k, _)| k == "q").map(|(_, v)| v.as_str()).unwrap_or("");
-            let k = req.query.iter().find(|(k, _)| k == "k").and_then(|(_, v)| v.parse().ok()).unwrap_or(5);
-            engine.recall(q, k)
+            let qp = |k: &str| req.query.iter().find(|(qk, _)| qk == k).map(|(_, v)| v.clone());
+            let q = qp("q").unwrap_or_default();
+            let k = qp("k").and_then(|v| v.parse().ok()).unwrap_or(5);
+            let tier = qp("tier").unwrap_or_else(|| "shared".into());
+            if tier == "eval" {
+                return (Err(CoreError::new(ErrorCode::InvalidInput, "eval tier is not exposed on /v1/memory")), false);
+            }
+            let filter = crate::memory::MemoryFilter {
+                tier: Some(tier),
+                edition: Some(engine.cfg.edition.clone()),
+                tenant_id: qp("tenant_id"),
+                user_id: qp("user_id"),
+                session_id: qp("session_id"),
+                domain: qp("domain"),
+                component: qp("component"),
+            };
+            engine.recall_scoped(&q, k, &filter)
         }
+        ("DELETE", ["v1", "memory", id]) => id
+            .parse::<u64>()
+            .map_err(|_| CoreError::new(ErrorCode::BadRequest, "invalid memory id"))
+            .and_then(|num| Ok(json!({"deleted": engine.delete_memory(num)?, "id": num}))),
+        ("POST", ["v1", "memory", "compact"]) => engine.compact_memory(),
         ("GET", ["v1", "eval", "sets"]) => engine.eval_sets(),
         ("GET", ["v1", "eval", "results"]) => engine.eval_results(),
         ("POST", ["v1", "eval", "results"]) => body_str(req, "label").and_then(|label| {

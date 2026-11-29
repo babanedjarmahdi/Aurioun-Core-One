@@ -5,7 +5,7 @@
 use crate::config::Config;
 use crate::error::{err, CoreError, ErrorCode, Result};
 use crate::logic;
-use crate::memory::{FileMemory, MemoryProvider};
+use crate::memory::{FileMemory, MemoryFilter, MemoryProvider, MemoryScope};
 use crate::orchestrator;
 use crate::registry::{self, Entry};
 use crate::supervisor::Supervisor;
@@ -73,6 +73,28 @@ pub(crate) fn substitute_derived(expr: &str, fields: &Value) -> std::result::Res
     Ok((out, inputs))
 }
 
+/// The fields an earlier step produced, and the placeholder values its component declares as
+/// "unspecified". Both come from the producing component's manifest: `fields_pointer` names
+/// the fields map inside its answer, and `empty_markers` the strings that mean "no value".
+/// Without a pointer — or when the pointer finds no object — the answer itself is the fields map.
+fn step_fields_and_markers(src: &Value, entries: &[Entry]) -> (Value, Vec<String>) {
+    let comp = src["component"]
+        .as_str()
+        .or_else(|| src.pointer("/understanding/intent/component").and_then(Value::as_str))
+        .or_else(|| src["source"].as_str().and_then(|s| s.split('@').next()));
+    let manifest = comp.and_then(|id| entries.iter().find(|e| e.id == id).and_then(|e| e.manifest.as_ref()));
+    let markers = manifest.map(|m| m.empty_markers.clone()).unwrap_or_default();
+    let ptr = manifest.map(|m| m.fields_pointer.trim()).unwrap_or("");
+    let answer = &src["answer"];
+    let fields = if ptr.is_empty() {
+        answer.clone()
+    } else {
+        let ptr = if ptr.starts_with('/') { ptr.to_string() } else { format!("/{ptr}") };
+        answer.pointer(&ptr).filter(|v| v.is_object()).cloned().unwrap_or_else(|| answer.clone())
+    };
+    (fields, markers)
+}
+
 fn greeting(language: &str) -> &'static str {
     match language {
         "ar" | "mixed" => "مرحبا! كيفاش نقدر نعاونك؟ اكتب help باش تشوف واش نقدر ندير.",
@@ -81,29 +103,15 @@ fn greeting(language: &str) -> &'static str {
     }
 }
 
-/// The fields an earlier step produced, and the placeholder values its component declares as
-/// "unspecified". Both come from the producing component's manifest: `fields_pointer` names
-/// the fields map inside its answer, and `empty_markers` the strings that mean "no value".
-/// Without a pointer — or when the pointer finds nothing — the answer itself is the fields map.
-fn step_fields_and_markers(src: &Value, entries: &[Entry]) -> (Value, Vec<String>) {
-    let comp = src["component"].as_str().unwrap_or("");
-    let manifest = entries.iter().find(|e| e.id == comp).and_then(|e| e.manifest.as_ref());
-    let pointer = manifest.map(|m| m.fields_pointer.trim()).unwrap_or("");
-    let markers = manifest.map(|m| m.empty_markers.clone()).unwrap_or_default();
-    let answer = &src["answer"];
-    let fields = if pointer.is_empty() {
-        answer.clone()
-    } else {
-        let pointer = if pointer.starts_with('/') { pointer.to_string() } else { format!("/{pointer}") };
-        answer.pointer(&pointer).filter(|v| !v.is_null()).cloned().unwrap_or_else(|| answer.clone())
-    };
-    (fields, markers)
-}
-
 impl Engine {
     pub fn new(cfg: Config) -> Result<Engine> {
         let entries = registry::scan(&cfg)?;
-        let memory = Box::new(FileMemory::new(cfg.data_dir.join("memory.jsonl")));
+        let memory_path = if cfg.edition == "universal" {
+            cfg.data_dir.join("memory.jsonl")
+        } else {
+            cfg.data_dir.join("editions").join(&cfg.edition).join("memory.jsonl")
+        };
+        let memory = Box::new(FileMemory::for_edition(memory_path, &cfg.edition));
         // Point `models/active.json` at the configured model when it is downloaded. Cheap
         // (no hashing, no network); a missing catalog only means no language model.
         let _ = crate::models::sync(&cfg);
@@ -531,7 +539,15 @@ impl Engine {
         match name {
             "ask" => Ok(self.ask_ctx(s("text")?, depth, stack)),
             "status" => Ok(self.status()),
-            "approvals" => Ok(self.approvals()),
+            "approvals" => {
+                if let Some(c) = from {
+                    if !self.cfg.permissions.approvers.iter().any(|a| a == c) {
+                        crate::permissions::audit(&self.cfg, json!({"event": "core.approvals.denied", "caller": c}));
+                        return err(ErrorCode::InvalidInput, format!("'{c}' is not in permissions.approvers"));
+                    }
+                }
+                Ok(self.approvals())
+            }
             "approve" => {
                 approver(from)?;
                 self.approve(s("id")?)
@@ -540,9 +556,93 @@ impl Engine {
                 approver(from)?;
                 self.reject(s("id")?)
             }
-            "events" => Ok(self.events(input.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize)),
-            "remember" => self.remember_with_ctx(s("text")?, from.unwrap_or("api"), depth, stack),
-            "recall" => Ok(json!({"memories": self.search_memory_ctx(s("query")?, 5, depth, stack)?})),
+            "events" => {
+                if let Some(c) = from {
+                    if !self.cfg.permissions.approvers.iter().any(|a| a == c) {
+                        crate::permissions::audit(&self.cfg, json!({"event": "core.events.denied", "caller": c}));
+                        return err(ErrorCode::InvalidInput, format!("'{c}' is not in permissions.approvers"));
+                    }
+                }
+                Ok(self.events(input.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize))
+            }
+            "remember" => {
+                let text = s("text")?;
+                let opt_str = |k: &str| input.get(k).and_then(Value::as_str).map(|x| x.to_string());
+                let is_approver = from.is_some_and(|c| self.cfg.permissions.approvers.iter().any(|a| a == c));
+                let req_tier = opt_str("tier").unwrap_or_else(|| if from.is_some() && !is_approver { "domain".into() } else { "shared".into() });
+                if req_tier == "eval" {
+                    crate::permissions::audit(&self.cfg, json!({"event": "core.remember.denied", "caller": from.unwrap_or("api"), "reason": "eval tier is system-only"}));
+                    return err(ErrorCode::InvalidInput, "eval tier cannot be written via core.remember");
+                }
+                if !matches!(req_tier.as_str(), "shared" | "domain") {
+                    return err(ErrorCode::InvalidInput, "tier must be 'shared' or 'domain'");
+                }
+                if let Some(comp) = from {
+                    if req_tier == "shared" && !is_approver {
+                        crate::permissions::audit(&self.cfg, json!({"event": "core.remember.denied", "caller": comp, "reason": "only approvers may write shared tier"}));
+                        return err(ErrorCode::InvalidInput, format!("'{comp}' may write 'domain' memory only (not 'shared')"));
+                    }
+                    if let Some(target_comp) = opt_str("component") {
+                        if target_comp != comp && !is_approver {
+                            crate::permissions::audit(&self.cfg, json!({"event": "core.remember.denied", "caller": comp, "target": target_comp}));
+                            return err(ErrorCode::InvalidInput, format!("'{comp}' cannot write memory owned by '{target_comp}'"));
+                        }
+                    }
+                }
+                let mut scope = MemoryScope::for_edition(&self.cfg.edition);
+                scope.tier = req_tier.clone();
+                scope.tenant_id = opt_str("tenant_id");
+                scope.user_id = opt_str("user_id");
+                scope.session_id = opt_str("session_id");
+                scope.domain = opt_str("domain").or_else(|| if req_tier == "domain" { from.map(str::to_string) } else { None });
+                scope.component = if req_tier == "domain" {
+                    opt_str("component").or_else(|| from.map(str::to_string))
+                } else {
+                    None
+                };
+                self.remember_scoped_ctx(text, from.unwrap_or("api"), scope, depth, stack)
+            }
+            "recall" => {
+                let query = s("query")?;
+                let opt_str = |k: &str| input.get(k).and_then(Value::as_str).map(|x| x.to_string());
+                let req_tier = opt_str("tier").unwrap_or_else(|| "shared".into());
+                if req_tier == "eval" && from.is_some() {
+                    crate::permissions::audit(&self.cfg, json!({"event": "core.recall.denied", "caller": from.unwrap_or("?"), "tier": "eval"}));
+                    return err(ErrorCode::InvalidInput, "components cannot read eval memory tier");
+                }
+                if let Some(comp) = from {
+                    let is_approver = self.cfg.permissions.approvers.iter().any(|a| a == comp);
+                    if req_tier == "domain" {
+                        if let Some(target) = opt_str("component") {
+                            if target != comp && !is_approver {
+                                crate::permissions::audit(&self.cfg, json!({"event": "core.recall.denied", "caller": comp, "target": target}));
+                                return err(ErrorCode::InvalidInput, format!("'{comp}' is denied access to '{target}' domain memory"));
+                            }
+                        }
+                        if let Some(dom) = opt_str("domain") {
+                            if dom != comp && !is_approver {
+                                crate::permissions::audit(&self.cfg, json!({"event": "core.recall.denied", "caller": comp, "domain": dom}));
+                                return err(ErrorCode::InvalidInput, format!("'{comp}' is denied access to '{dom}' domain memory"));
+                            }
+                        }
+                    }
+                }
+                let k = input.get("k").and_then(Value::as_u64).unwrap_or(5).clamp(1, 50) as usize;
+                let filter = MemoryFilter {
+                    tier: Some(req_tier.clone()),
+                    edition: Some(self.cfg.edition.clone()),
+                    tenant_id: opt_str("tenant_id"),
+                    user_id: opt_str("user_id"),
+                    session_id: opt_str("session_id"),
+                    domain: opt_str("domain").or_else(|| if req_tier == "domain" { from.map(str::to_string) } else { None }),
+                    component: if req_tier == "domain" {
+                        opt_str("component").or_else(|| from.map(str::to_string))
+                    } else {
+                        None
+                    },
+                };
+                Ok(json!({"memories": self.search_memory_scoped_ctx(query, k, &filter, depth, stack)?}))
+            }
             // Every capability a component may call, with schemas: what an agent offers its model.
             "capabilities" => {
                 let mut caps = Vec::new();
@@ -589,6 +689,12 @@ impl Engine {
     pub fn start_persistent(&self) -> Value {
         let mut out = Vec::new();
         for e in self.entries().iter().filter(|e| e.usable() && e.manifest.as_ref().is_some_and(|m| m.persistent)) {
+            if let Some(m) = e.manifest.as_ref() {
+                if let Err(er) = crate::permissions::grant_for(&self.cfg, m) {
+                    out.push(json!({"component": e.id, "ok": false, "skipped": true, "error": er.to_string()}));
+                    continue;
+                }
+            }
             let r = self.supervisor.preload(e);
             out.push(json!({"component": e.id, "ok": r.is_ok(), "error": r.err().map(|x| x.to_string())}));
         }
@@ -617,8 +723,27 @@ impl Engine {
         self.remember_with_ctx(text, "api", 0, &[])
     }
 
+    pub fn remember_scoped(&self, text: &str, mut scope: MemoryScope) -> Result<Value> {
+        scope.edition = self.cfg.edition.clone();
+        self.remember_scoped_ctx(text, "api", scope, 0, &[])
+    }
+
     pub fn recall(&self, query: &str, k: usize) -> Result<Value> {
         Ok(json!({"memories": self.search_memory_ctx(query, k, 0, &[])?}))
+    }
+
+    pub fn recall_scoped(&self, query: &str, k: usize, filter: &MemoryFilter) -> Result<Value> {
+        let mut enforced = filter.clone();
+        enforced.edition = Some(self.cfg.edition.clone());
+        Ok(json!({"memories": self.search_memory_scoped_ctx(query, k, &enforced, 0, &[])?}))
+    }
+
+    pub fn delete_memory(&self, id: u64) -> Result<bool> {
+        self.memory.delete(id)
+    }
+
+    pub fn compact_memory(&self) -> Result<Value> {
+        self.memory.compact()
     }
 
     // ---- learned understanding (optional text-encoder Expert) --------------------------
@@ -651,13 +776,27 @@ impl Engine {
     }
 
     fn remember_with_ctx(&self, text: &str, source: &str, depth: u32, stack: &[String]) -> Result<Value> {
+        self.remember_scoped_ctx(text, source, MemoryScope::for_edition(&self.cfg.edition), depth, stack)
+    }
+
+    fn remember_scoped_ctx(&self, text: &str, source: &str, mut scope: MemoryScope, depth: u32, stack: &[String]) -> Result<Value> {
+        scope.edition = self.cfg.edition.clone();
         let vec = self.embed_ctx(text.trim(), depth, stack);
-        self.memory.add(text, source, vec.as_deref())
+        self.memory.add_scoped(text, source, vec.as_deref(), scope)
     }
 
     fn search_memory_ctx(&self, query: &str, k: usize, depth: u32, stack: &[String]) -> Result<Vec<Value>> {
+        let filter = MemoryFilter {
+            tier: Some("shared".into()),
+            edition: Some(self.cfg.edition.clone()),
+            ..Default::default()
+        };
+        self.search_memory_scoped_ctx(query, k, &filter, depth, stack)
+    }
+
+    fn search_memory_scoped_ctx(&self, query: &str, k: usize, filter: &MemoryFilter, depth: u32, stack: &[String]) -> Result<Vec<Value>> {
         let vec = self.embed_ctx(query, depth, stack);
-        self.memory.search(query, k, vec.as_deref())
+        self.memory.search_scoped(query, k, vec.as_deref(), filter)
     }
 
     /// An Expert takes the whole request; its output is the answer (status, reason and
@@ -752,6 +891,7 @@ impl Engine {
         for e in self.entries() {
             let mut d = json!({"id": e.id, "active": e.active, "enabled": e.enabled, "problems": e.problems});
             if e.usable() {
+                let was_running = self.supervisor.is_running(&e.id);
                 let t0 = Instant::now();
                 match self.supervisor.preload(&e) {
                     Ok(r) => {
@@ -764,7 +904,9 @@ impl Engine {
                         d["error"] = er.to_json();
                     }
                 }
-                self.supervisor.stop(&e.id);
+                if !was_running {
+                    self.supervisor.stop(&e.id);
+                }
             } else {
                 d["healthy"] = json!(false);
             }
@@ -777,6 +919,7 @@ impl Engine {
         json!({
             "core_version": crate::CORE_VERSION,
             "protocol": crate::PROTOCOL_VERSION,
+            "edition": self.cfg.edition,
             "uptime_s": self.started.elapsed().as_secs(),
             "hardware": crate::hw::report(),
             "runtime": self.supervisor.status(),

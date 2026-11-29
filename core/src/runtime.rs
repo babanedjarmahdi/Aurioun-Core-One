@@ -35,7 +35,17 @@ pub fn run(cfg: &Config, sup: &Supervisor, entries: &[Entry], capability: &str, 
     } else if let Some(c) = who.component {
         providers.retain(|e| e.id != c);
     }
-    let Some(entry) = providers.first() else {
+    providers.sort_by_key(|e| {
+        let open = sup.is_circuit_open(&e.id);
+        let is_fallback = e
+            .manifest
+            .as_ref()
+            .and_then(|m| m.capabilities.iter().find(|c| c.name == capability))
+            .and_then(|c| c.routing.as_ref())
+            .is_some_and(|r| r.fallback);
+        (open, is_fallback, e.id.as_str())
+    });
+    let Some(entry) = providers.first().copied() else {
         return err(ErrorCode::UnknownCapability, format!("no usable component offers '{capability}'"));
     };
     let m = entry.manifest.as_ref().unwrap();
