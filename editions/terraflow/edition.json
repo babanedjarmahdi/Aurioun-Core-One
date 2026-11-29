@@ -3,6 +3,9 @@
   "title": "Aurioun Core One — TerraFlow edition",
   "description": "ACO profile for TerraFlow CRM. Same Core and Experts as the full product; this manifest picks the Experts TerraFlow needs. TerraFlow talks to it only over HTTP (/v1/ask, /v1/invoke); no ACO code goes into the TerraFlow repo.",
   "upstream": "Aurioun Core One (this repository). Rebuild the edition after any ACO update to pick it up.",
+  "repository": "https://github.com/babanedjarmahdi/Aurioun-Core-One",
+  "branch": "editions/terraflow",
+  "consumed_by": "https://github.com/babanedjarmahdi/TerraFlow-CRM",
   "experts": {
     "listing-rules": "active",
     "listing-classifier": "active",
