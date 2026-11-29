@@ -55,24 +55,35 @@ def call(url: str, capability: str, body: dict) -> dict:
 
 
 def flat(reading: dict) -> dict:
-    """The Expert's JSON in the flat keys the cases compare against."""
+    """The Expert's JSON in the flat keys the cases compare against.
+
+    `listing.read` answers `{"property_type": {"label","confidence"}, "price_*": ..., "phone": ...,
+    "detail": {area_m2, area_parts, deed_type, status, utilities, location, price_bargain,
+    price_estimated, deal, ...}}`; the acceptance keys are derived from both.
+    """
     if reading.get("abstain"):
         return {"abstain": True}
-    asking = reading.get("price_asking") or {}
-    bargain = reading.get("price_bargain") or {}
-    deal = reading.get("deal") or {}
+    d = reading.get("detail") or {}
+    pt = reading.get("property_type")
+    label = pt.get("label") if isinstance(pt, dict) else pt
+    asking = {"per_meter": reading.get("price_per_meter"), "total_million": reading.get("price_in_million")}
+    bargain = d.get("price_bargain") or reading.get("price_bargain") or {}
+    estimated = d.get("price_estimated") or reading.get("price_estimated") or {}
+    deal = d.get("deal") or reading.get("deal") or {}
     return {
-        "property_type": reading.get("property_type"),
-        "status": reading.get("status"),
-        "area_m2": reading.get("area_m2"),
-        "deed_type": reading.get("deed_type"),
+        "property_type": label,
+        "status": d.get("status") or reading.get("status"),
+        "area_m2": d.get("area_m2") if d.get("area_m2") is not None else reading.get("area_m2"),
+        "deed_type": d.get("deed_type") or reading.get("deed_type"),
         "price_asking_per_meter": asking.get("per_meter"),
         "price_asking_total": asking.get("total_million"),
-        "price_bargain_per_meter": bargain.get("per_meter"),
-        "top_up_million": deal.get("top_up_million"),
-        "utilities": reading.get("utilities"),
-        "location": reading.get("location"),
+        "price_bargain_per_meter": bargain.get("per_meter") if isinstance(bargain, dict) else None,
+        "price_asking_total_est": estimated.get("total_million") if isinstance(estimated, dict) else None,
+        "top_up_million": deal.get("top_up_million") if isinstance(deal, dict) else None,
+        "utilities": d.get("utilities") if d.get("utilities") is not None else reading.get("utilities"),
+        "location": d.get("location") or reading.get("location"),
         "phone": reading.get("phone"),
+        "area_parts": d.get("area_parts"),
     }
 
 

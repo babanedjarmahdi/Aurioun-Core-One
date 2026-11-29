@@ -28,6 +28,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KML = os.path.join(ROOT, "training", "data", "agency-kml", "placemarks.jsonl")
+CRM = os.path.join(ROOT, "training", "data", "agency-crm", "crm-properties.jsonl")
+SYNTH = os.path.join(ROOT, "training", "data", "agency-synth", "multideed.jsonl")
 GOLD = os.path.join(ROOT, "training", "data", "re-gold")
 RULES = os.path.join(ROOT, "target", "release", "listing-rules.exe")
 RULES_DIR = os.path.join(ROOT, "experts", "listing-rules", "2.6.0")
@@ -115,8 +117,10 @@ def area_parts_of(text: str) -> tuple[list[dict], float | None]:
     for code, words in DEED_WORDS:
         for w in words:
             for m in re.finditer(re.escape(w), t):
-                before = t[max(0, m.start() - 14): m.start()]
-                hit = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:م²|م2|متر مربع|متر|م)?\s*$", before)
+                before = t[max(0, m.start() - 22): m.start()]
+                # The number may be separated from its deed word by a short qualifier
+                # ("60 شوية عرفي", "100 و شوية عرفي"), but never by another number.
+                hit = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:م²|م2|متر مربع|متر|م)?[^\d]{0,14}$", before)
                 if not hit:
                     continue
                 area = float(hit.group(1).replace(",", "."))
@@ -250,14 +254,58 @@ def example(text: str, target: dict) -> dict:
     ]}
 
 
+def crm_selection(rows: list[dict], cap: int) -> list[dict]:
+    """CRM rows that teach the fields the KML set barely covers, then a fill.
+
+    Area split over several deeds, rent, utilities, bargain ("عطاولو") and per-metre prices are
+    rare in the agency's map exports but common in its CRM; picking by feature first gives each of
+    them examples at the same training cost.
+    """
+    t = lambda r: norm_place(r["text"])
+    buckets = [
+        (30, lambda s: "عرفي" in s and ("مسجل" in s or "موثق" in s or "دفتر" in s)),
+        (220, lambda s: "للكراء" in s or "للايجار" in s or "الايجار" in s),
+        (220, lambda s: any(w in s for w in ["فوراج", "تريسيتي", "بئر", "كهرباء", "غاز", "ماء"])),
+        (150, lambda s: any(w in s for w in ["عطاولو", "عطاو", "قومولو", "قومو", "التقويم"])),
+        (250, lambda s: "للمتر" in s or "للمترا" in s),
+    ]
+    seen, picked = set(), []
+    for limit, pred in buckets:
+        n = 0
+        for r in rows:
+            if n >= limit:
+                break
+            if r["id"] in seen:
+                continue
+            if pred(t(r)):
+                seen.add(r["id"])
+                picked.append(r)
+                n += 1
+    for r in rows:
+        if len(picked) >= cap:
+            break
+        if r["id"] not in seen:
+            seen.add(r["id"])
+            picked.append(r)
+    return picked[:cap]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "training", "data", "agency-lora"))
     ap.add_argument("--val", type=float, default=0.12)
+    ap.add_argument("--crm-max", type=int, default=1000,
+                    help="CRM listings to add (feature-first selection); 0 = none")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
     places = [json.loads(l) for l in open(KML, encoding="utf-8")]
+    if a.crm_max and os.path.exists(CRM):
+        crm_rows = [json.loads(l) for l in open(CRM, encoding="utf-8")]
+        known = {norm_place(p["text"]) for p in places}
+        crm_rows = [r for r in crm_rows if norm_place(r["text"]) not in known]
+        places += crm_selection(crm_rows, a.crm_max)
+
     texts = [p["text"] for p in places]
     extractions = []
     for i in range(0, len(texts), 100):
@@ -268,13 +316,22 @@ def main():
     gold = load_gold("") + load_gold("holdout_")
     gold_examples = [example(g["text"], gold_target(g)) for g in gold]
 
+    # Generated multi-deed / rent examples carry their own targets (training/gen_multideed.py):
+    # every sixth one goes to validation, so the metric actually contains the case instead of an
+    # empty set that scores 1.0 for free.
+    synth_train, synth_val = [], []
+    if os.path.exists(SYNTH):
+        for i, r in enumerate(json.loads(l) for l in open(SYNTH, encoding="utf-8")):
+            ex = example(r["text"], {k: v for k, v in r["targets"].items()})
+            (synth_val if i % 6 == 0 else synth_train).append(ex)
+
     all_ex = kml_examples + gold_examples
     # deterministic split by hash of the text
     import hashlib
     def is_val(ex):
         return int(hashlib.sha256(ex["messages"][1]["content"].encode()).hexdigest(), 16) % 1000 < a.val * 1000
-    val = [e for e in all_ex if is_val(e)]
-    train = [e for e in all_ex if not is_val(e)]
+    val = [e for e in all_ex if is_val(e)] + synth_val
+    train = [e for e in all_ex if not is_val(e)] + synth_train
 
     for name, rows in (("train", train), ("val", val)):
         with open(os.path.join(a.out, f"{name}.jsonl"), "w", encoding="utf-8") as f:

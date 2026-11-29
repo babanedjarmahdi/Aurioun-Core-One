@@ -36,10 +36,14 @@
       "commands": []
     },
     "fs_read": [
-      "data/files"
+      "data/files",
+      "C:\\Users\\Informatics\\OneDrive\\Desktop",
+      "C:\\Users\\Informatics\\Desktop"
     ],
     "fs_write": [
-      "data/files"
+      "data/files",
+      "C:\\Users\\Informatics\\OneDrive\\Desktop",
+      "C:\\Users\\Informatics\\Desktop"
     ],
     "net": {
       "enabled": true,

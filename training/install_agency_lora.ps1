@@ -28,7 +28,7 @@ if (-not (Test-Path (Join-Path $AdapterDir "adapter_model.safetensors"))) {
 if (-not (Test-Path $out)) { throw "conversion produced no file at $out" }
 Write-Host ("adapter: {0} ({1:N1} MB)" -f $out, ((Get-Item $out).Length / 1MB))
 
-$description = "LoRA $Name (attention q/k/v/o, rank 16), trained 2026-11-29 on 487 agency Google Earth placemarks + 300 hand-labelled RE-Gold records: the full agency schema (deeds with their areas, total area, asking / bargain (عطاولو) / estimated (قومولو) prices, exchange with top-up, utilities). Previous adapter kept in models-src/ for rollback."
+$description = "LoRA $Name (attention q/k/v/o, rank 16), trained 2026-11-29 on 487 agency Google Earth placemarks + 300 hand-labelled RE-Gold records: the full agency schema (deeds with their areas, total area, asking / bargain (atolo -> offered price) / estimated (qomolo -> valuation) prices, exchange with top-up, utilities). Previous adapter kept in models-src/ for rollback."
 
 function Set-Adapter($path) {
   if (-not (Test-Path $path)) { Write-Host "skip (missing): $path"; return }
