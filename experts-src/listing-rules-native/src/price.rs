@@ -109,12 +109,14 @@ pub fn parse(text: &str, kind: Option<&str>) -> Option<Price> {
     static RES: OnceLock<[Regex; 6]> = OnceLock::new();
     let [per_meter, billion, million, dinars, unitless, half] = RES.get_or_init(|| {
         [
-            Regex::new(r"(\d+(?:\.\d+)?)\s*(الف|ألف|k|دج|da|dzd)?\s*(?:للمترا?|لمترا?|للمتر المربع|/\s*m2|/\s*m²|/\s*م2|le m2|le m²|par m2|per m2|per sqm)").unwrap(),
-            Regex::new(r"(\d+(?:\.\d+)?)?\s*(?:مليارين|ملياران|مليار|ملاير|ميليار|milliards?|billions?|mds?\b)(?:[ \t]*(و|et|and)?[ \t]*(نص|نصف|ربع|ميه|ميا|مئه|\d+(?:\.\d+)?)(\s*(?:مليون|ملاين|millions?|م2|m2|m²|م²|متر|فصاد|m\b))?)?").unwrap(),
+            // A per-square-metre price may carry its own scale: "15 مليون / م²" = 150,000 DA/m².
+            Regex::new(r"(\d+(?:\.\d+)?)\s*(الف|ألف|k|دج|da|dzd)?\s*(مليون|ملاين|ملايين|millions?|مليار|milliards?)?\s*(?:للمترا?|لمترا?|للمتر المربع|/\s*m2|/\s*m²|/\s*م2|/\s*م²|le m2|le m²|par m2|per m2|per sqm)").unwrap(),
+            Regex::new(r"(\d+(?:\.\d+)?)?\s*(?:مليارين|ملياران|مليار|ملاير|ميليار|milliards?|billions?|mds?\b)(?:[ \t]*(و|et|and)?[ \t]*(نصف|نص|ربع|ميه|ميا|مئه|\d+(?:\.\d+)?)(\s*(?:مليون|ملاين|millions?|م2|m2|m²|م²|متر|فصاد|m\b))?)?").unwrap(),
             // "مليون" written out, or the bare "م" right after a price word ("طالب 350 م"):
             // elsewhere "6 م" is a street width or an area.
             Regex::new(r"(\d+(?:\.\d+)?)\s*(?:مليون|ملبيون|ملايين|ملاين|مليو|millions?)|(?:طالب|السعر|سعر|بسعر|الثمن)\s*[:=]?\s*(\d{2,4}(?:\.\d+)?)\s*م(?:\s|$|،|,|قابل)").unwrap(),
-            Regex::new(r"(\d+(?:\.\d+)?)\s*(?:دج|دينار|da|dzd|dinars?)\b").unwrap(),
+            // "15 M DA": the millions written as a letter M before the currency.
+            Regex::new(r"(\d+(?:\.\d+)?)\s*([Mm]|million|millions?|مليون|ملاين)?\s*(?:دج|دينار|(?i:da|dzd|dinars?))(?:$|[^\p{L}])").unwrap(),
             Regex::new(r"(?:طالب|طالبه|السعر المطلوب|السعر|سعر|الثمن|الثمن المطلوب|prix|price|بسعر)\s*[:=]?\s*(\d+(?:\.\d+)?)(\s*[\p{L}]+)?").unwrap(),
             Regex::new(r"(?:مليار|milliard)\s*(?:و\s*)?(?:نص|نصف|et demi)").unwrap(),
         ]
@@ -122,11 +124,19 @@ pub fn parse(text: &str, kind: Option<&str>) -> Option<Price> {
     let t = normalize(text);
     let mut notes = Vec::new();
     // Per m², as written.
-    let mut ppm: Option<(f64, f64)> = per_meter.captures(&t).and_then(|c| {
+    let pm_first = per_meter.captures(&t);
+    let pm_start = pm_first.as_ref().map(|c| c.get(0).unwrap().start());
+    let mut ppm: Option<(f64, f64)> = pm_first.and_then(|c| {
         let v: f64 = c[1].parse().ok()?;
         let thousands = c.get(2).is_some_and(|u| ["الف", "ألف", "k"].contains(&u.as_str()));
+        // "15 مليون / م²": the million is written before the slash and belongs to the per-m² price.
+        let scale = c.get(3).map(|m| m.as_str()).unwrap_or("");
         notes.push(c[0].trim().to_string());
-        Some((v, if thousands { v * 1000.0 } else if v < 10.0 { v * 10_000.0 } else if v < 100.0 { v * 1000.0 } else { v }))
+        Some((v, if scale.contains("مليار") || scale.contains("milliard") {
+            v * 10_000_000.0
+        } else if !scale.is_empty() {
+            v * 10_000.0
+        } else if thousands { v * 1000.0 } else if v < 10.0 { v * 10_000.0 } else if v < 100.0 { v * 1000.0 } else { v }))
     });
     // Total, written with a unit.
     let mut pim: Option<f64> = None;
@@ -156,12 +166,21 @@ pub fn parse(text: &str, kind: Option<&str>) -> Option<Price> {
         notes.push(c[0].trim().to_string());
     } else if let Some((c, v)) = million.captures(&t).and_then(|c| {
         let v: f64 = c.get(1).or(c.get(2))?.as_str().parse().ok()?;
+        // "15 مليون/م²": the same number already read as a per-m² price is not a total.
+        if ppm.is_some() && pm_start == Some(c.get(0).unwrap().start()) {
+            return None;
+        }
         (v >= 1.0).then_some((c, v))
     }) {
-        pim = Some(v);
+        // "15 million DA": the million counts dinars, not millions of centimes (v * 1e6 DA).
+        let after = t[c.get(0).unwrap().end()..].trim_start().to_string();
+        let in_dinars = ["da", "dzd", "دج", "دينار"].iter().any(|x| after.starts_with(x));
+        pim = Some(if in_dinars { round2(v * 100.0) } else { v });
         notes.push(c[0].trim().to_string());
     } else if let Some(c) = dinars.captures(&t) {
-        let v: f64 = c[1].parse().ok()?;
+        let written: f64 = c[1].parse().ok()?;
+        // "15 M DA" writes the millions with the letter M.
+        let v = if c.get(2).is_some() { written * 1_000_000.0 } else { written };
         // Under 1,000,000 DA (100 مليون) a dinar amount is a price per m², not a total.
         if v >= 1_000_000.0 {
             pim = Some(round2(v / 10_000.0));
@@ -221,6 +240,26 @@ mod tests {
     }
     fn ppm(t: &str) -> Option<f64> {
         parse(t, None).and_then(|p| p.price_per_meter)
+    }
+    fn ppm_da(t: &str) -> Option<f64> {
+        parse(t, None).and_then(|p| p.price_per_meter_da)
+    }
+
+    /// The expressions the requirements list explicitly (2026-11-30).
+    #[test]
+    fn required_price_expressions() {
+        assert_eq!(pim("مليار ونصف"), Some(1500.0));
+        assert_eq!(pim("2 مليار و500 مليون"), Some(2500.0));
+        assert_eq!(pim("2.5 billion"), Some(2500.0));
+        assert_eq!(pim("250 million"), Some(250.0));
+        assert_eq!(pim("250 مليون"), Some(250.0));
+        assert_eq!(pim("15000000 دج"), Some(1500.0));
+        assert_eq!(pim("15000000 DA"), Some(1500.0));
+        assert_eq!(pim("15000000 DZD"), Some(1500.0));
+        assert_eq!(ppm_da("15 مليون للمتر"), Some(150000.0));
+        assert_eq!(ppm_da("15 مليون / م²"), Some(150000.0));
+        assert_eq!(pim("15 مليون / م²"), None, "a per-m² price is not a total");
+        assert_eq!(pim("15 M DA"), Some(1500.0));
     }
 
     #[test]

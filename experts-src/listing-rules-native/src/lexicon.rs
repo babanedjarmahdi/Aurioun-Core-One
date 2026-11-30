@@ -27,6 +27,9 @@ pub struct Lexicon {
     stages: Vec<String>,                  // stage_next chain, in order
     composites: Vec<(&'static str, Vec<String>)>,
     kinds: Vec<(Regex, &'static str, Option<u64>)>, // price word, kind, priority (None = note)
+    /// Algeria-only colloquial price notes ("على باب الله", "قابل للتفاوض"): the words the
+    /// agency writes instead of a number. Data of the Algerian lexicon (prices.json).
+    colloquial: Vec<(Regex, String)>,
     per_meter_millions: Regex,
     per_hectare: Regex,
     per_month: Regex,
@@ -122,6 +125,13 @@ impl Lexicon {
             let re = Regex::new(&format!(r"(?:^|[^\p{{L}}\p{{N}}])(?:{})\p{{L}}*", alts.join("|"))).map_err(|e| e.to_string())?;
             kinds.push((re, leak(k["kind"].as_str().unwrap_or_default()), k["priority"].as_u64()));
         }
+        let mut colloquial = Vec::new();
+        for n in p["colloquial_notes"].as_array().into_iter().flatten() {
+            let pat = n["pattern"].as_str().unwrap_or_default();
+            if pat.is_empty() { continue; }
+            let re = Regex::new(&regex::escape(&normalize_arabic_letters(pat))).map_err(|e| e.to_string())?;
+            colloquial.push((re, n["note"].as_str().unwrap_or(pat).to_string()));
+        }
         Ok(Lexicon {
             types,
             stages,
@@ -132,6 +142,7 @@ impl Lexicon {
             phone: Regex::new(r"(?:\+?213|00213|0)[\s.-]*[5679](?:[\s.-]*\d){8}").unwrap(),
             per_month: Regex::new(r"\d+(?:\.\d+)?\s*(?:مليون|ملاين|ملايين|الف|ألف|دج)?\s*(?:للشهر|في\s*الشهر|شهريا|par\s*mois)").unwrap(),
             per_hectare: Regex::new(r"(\d+(?:\.\d+)?)?\s*(?:مليون|ملاين|ملايين)\s*(?:لل?هكتار|في\s*الهكتار)").unwrap(),
+            colloquial,
         })
     }
 
@@ -219,6 +230,13 @@ impl Lexicon {
     /// Prices introduced by a price word ("اخر كلام", "طالب", "السعر", "عطاو", ...), each read by
     /// the shared price reader. `text` is normalised line by line. None when no price word is
     /// followed (or directly preceded) by a price.
+    /// The colloquial price note the text uses ("على باب الله", "قابل للتفاوض"), if any.
+    /// Algeria-only: the phrases come from this lexicon's `colloquial_notes`.
+    pub fn colloquial_note(&self, text: &str) -> Option<String> {
+        let t = normalize_arabic_letters(text);
+        self.colloquial.iter().find(|(re, _)| re.is_match(&t)).map(|(_, n)| n.clone())
+    }
+
     pub fn prices(&self, text: &str, class: Option<&str>) -> Option<Prices> {
         // Phone numbers are not prices; "|" and "/" separate fields like a new line.
         let clean = self.phone.replace_all(text, " ");
@@ -321,6 +339,15 @@ mod tests {
         assert_eq!(l.property_type("ارض فيها منزل 240م"), Some("أرض"));
         assert_eq!(l.property_type("طابق ارضي + 3 غرف + منزل"), Some("منزل"));
         assert_eq!(l.property_type("للبيع"), None);
+    }
+
+    #[test]
+    fn colloquial_price_notes_are_algerian_data() {
+        let l = lx();
+        assert_eq!(l.colloquial_note("منزل 90م على باب الله").as_deref(), Some("على باب الله (sur offre)"));
+        assert_eq!(l.colloquial_note("ارض السومة من عند الشاري").as_deref(), Some("السومة من عند الشاري"));
+        assert_eq!(l.colloquial_note("شقة 80م قابل للتفاوض").as_deref(), Some("قابل للتفاوض"));
+        assert_eq!(l.colloquial_note("شقة 80م"), None);
     }
 
     #[test]

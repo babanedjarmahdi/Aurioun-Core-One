@@ -304,6 +304,8 @@ pub struct Extraction {
     /// "offered") and the other stated prices.
     pub price_kind: Option<&'static str>,
     pub price_notes: Vec<(&'static str, f64, &'static str)>,
+    /// The Algerian colloquial price note the listing uses, when it uses one.
+    pub price_note: Option<String>,
     /// The price checked against the area (false: implausible, kept but not trusted).
     pub price_plausible: Option<bool>,
     /// 2.4.0 (with a lexicon): rooms, floors, basement, built area, currency, ambiguous fields.
@@ -352,6 +354,9 @@ impl Extraction {
                 };
             }
             v["price_notes"] = json!(self.price_notes.iter().map(|(k, x, f)| json!({"kind": k, "value": num(Some(*x)), "field": f})).collect::<Vec<_>>());
+            if let Some(n) = &self.price_note {
+                v["price_note"] = json!(n);
+            }
         }
         v
     }
@@ -798,6 +803,8 @@ impl Rules {
             property_type, status, deed_type, location, area_m2, price_in_million, price_per_meter, phone, confidence,
             wilaya, location_level, place_fields: self.places.is_some(),
             price_kind, price_notes, price_plausible, details, lexicon_fields: self.lexicon.is_some(),
+            // Algeria-only colloquial price notes, from the Algerian lexicon's data.
+            price_note: self.lexicon.as_ref().and_then(|lx| lx.colloquial_note(&decimal_text)),
         }
     }
 }
