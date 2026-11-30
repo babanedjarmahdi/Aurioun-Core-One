@@ -2,7 +2,7 @@
   "id": "listing-classifier",
   "version": "2.1.1",
   "kind": "expert",
-  "description": "Classifies Arabic / Darija / French real-estate listing text: property type, status, deed type. Native Rust; retrained 2026-11-18 on the KML cases, Training data.txt and the CRM spreadsheet (2,900 training records). 2.1.1: declares example requests for routing by meaning (manifest-only change).",
+  "description": "Classifies Arabic / Darija / French real-estate listing text: property type, status, deed type. Native Rust; retrained 2026-11-18 on the KML cases, Training data.txt and the CRM spreadsheet (2,900 training records). 2.1.1: declares example requests for routing by meaning (manifest-only change). Manifest revision 2026-11-30: fallback reader (routing.fallback) - its fields fill only what no other Expert gives and never vote, so it cannot create a conflict; on RE-Gold (200) and the blind holdout (100) listing-rules is more accurate on every field.",
   "protocol": 1,
   "entrypoint": {
     "command": "bin/listing-classifier",
@@ -84,6 +84,7 @@
         "intents": [
           "listing.analyze"
         ],
+        "fallback": true,
         "statement_only": true,
         "quantity_units": [
           "م",
@@ -198,7 +199,7 @@
         ]
       },
       "accuracy": {
-        "measured_on": "RE-Gold v0: 200 real Google Earth listings labelled by hand with the owner's conventions, 2026-11-24 (training/eval_re_gold.py)",
+        "measured_on": "RE-Gold v0: 200 real Google Earth listings labelled by hand (2026-11-24), re-measured 2026-11-30 (training/eval_re_gold.py): type 0.767, status 0.950, deed 0.816; blind holdout (100): type 0.800, status 0.990, deed 0.860. Fallback reader since 2026-11-30: these numbers no longer vote.",
         "fields": {
           "property_type": 0.77,
           "status": 0.95,

@@ -168,7 +168,10 @@ impl Lexicon {
             .map(|(i, _)| i)
             .collect();
         let Some(&(_, _, first)) = hits.iter().min_by_key(|h| h.0) else {
-            return weak.first().map(|&i| self.types[i].label);
+            // "دار + فصاد": the plot word names a part of the house, so the house word is
+            // the property type; a land word alone still reads as land.
+            let house = weak.iter().copied().find(|&i| self.types[i].group == "house");
+            return house.or_else(|| weak.first().copied()).map(|i| self.types[i].label);
         };
         let present = |id: &str| hits.iter().any(|h| self.types[h.2].id == id) || weak.iter().any(|&i| self.types[i].id == id);
         let first_t = &self.types[first];

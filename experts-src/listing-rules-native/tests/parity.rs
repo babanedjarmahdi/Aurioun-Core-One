@@ -16,6 +16,12 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Fields where 2.11.0 deliberately differs from the 1.1.0 JavaScript reference.
+/// "ارض قرار استفادة": the JS engine matched the un-normalised ة spelling and found no
+/// deed; 2.11.0 reads the decision attribution the words state. Every other field of the
+/// text stays identical.
+const KNOWN_DIVERGENCES: &[(&str, &str, &str)] = &[("ارض قرار استفادة", "deed_type", "decision_attribution")];
+
 fn check(path: &PathBuf) -> (usize, Vec<String>) {
     let rules = Rules::new();
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -28,6 +34,12 @@ fn check(path: &PathBuf) -> (usize, Vec<String>) {
         n += 1;
         for (k, want) in row["out"].as_object().unwrap() {
             if !same(&got[k], want) {
+                let known = KNOWN_DIVERGENCES
+                    .iter()
+                    .any(|(t, f, v)| *t == input && *f == k.as_str() && got[k.as_str()].as_str() == Some(*v));
+                if known {
+                    continue;
+                }
                 bad.push(format!("{k}: native {} vs js {}  <- {:?}", got[k], want, input.chars().take(80).collect::<String>()));
             }
         }

@@ -1,0 +1,625 @@
+{
+ "set": "holdout",
+ "label": "after",
+ "n": 100,
+ "seconds": 2.9,
+ "core_status": {
+  "ok": 92,
+  "uncertain": 8
+ },
+ "conflict_fields": {},
+ "resolved_fields": {},
+ "field_report_status": {
+  "single-source": 900,
+  "fallback": 8
+ },
+ "fallback_fields": {
+  "property_type": 8
+ },
+ "status_field_conflicts": 0,
+ "status_field_resolved": 0,
+ "listing_classifier_ran": 99,
+ "errors": [],
+ "records": [
+  {
+   "id": "h001",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h002",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h003",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h004",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h005",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h006",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h007",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h008",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h009",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h010",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h011",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h012",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h013",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h014",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h015",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h016",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h017",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h018",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h019",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h020",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h021",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h022",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h023",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h024",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h025",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h026",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h027",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h028",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h029",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h030",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h031",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h032",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h033",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h034",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h035",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h036",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h037",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h038",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h039",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h040",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h041",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h042",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h043",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h044",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h045",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h046",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h047",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h048",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h049",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h050",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h051",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h052",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h053",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h054",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h055",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h056",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h057",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h058",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h059",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h060",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h061",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h062",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h063",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h064",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h065",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h066",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h067",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h068",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h069",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h070",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h071",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h072",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h073",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h074",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h075",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h076",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h077",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h078",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h079",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h080",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h081",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h082",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h083",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h084",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h085",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h086",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h087",
+   "status": "uncertain",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h088",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h089",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h090",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h091",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h092",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h093",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h094",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h095",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h096",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h097",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h098",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h099",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  },
+  {
+   "id": "h100",
+   "status": "ok",
+   "conflicts": [],
+   "resolved": []
+  }
+ ]
+}

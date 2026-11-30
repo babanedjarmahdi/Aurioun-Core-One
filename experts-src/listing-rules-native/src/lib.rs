@@ -18,6 +18,7 @@ pub mod price;
 
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -376,6 +377,19 @@ impl Default for Rules {
     }
 }
 
+/// The first explicit area with a unit ("1000م") and where it starts.
+fn first_area_unit(re: &Regex, t: &str) -> Option<(usize, f64)> {
+    let mut pos = 0;
+    while let Some(c) = re.captures_at(t, pos) {
+        let val = parse_f(&c[1]);
+        if (10.0..=1_000_000.0).contains(&val) {
+            return Some((c.get(0).unwrap().start(), js_round(val)));
+        }
+        pos = js_end(re, &c);
+    }
+    None
+}
+
 impl Rules {
     pub fn new() -> Rules {
         let b = |p: &str| js(p, true);
@@ -407,7 +421,7 @@ impl Rules {
             exchange: b(r"مبادلة|تبادل|[ée]change|exchange|swap"),
             decimal_comma: js(r"(\d)[,،](\d)", false),
             area_decimal_comma: js(r"([0-9٠-٩]),([0-9٠-٩])", false),
-            hectare: b(r"(\d+(?:\.\d+)?)\s*(?:هكتارات|هكتار|hectares?|ha)(?P<la1>[^\p{L}\p{N}]|$)"),
+            hectare: b(r"(\d+(?:\.\d+)?)\s*(?:هكتارات|هكتار|اهكتارات|اهكتار|hectares?|ha)(?P<la1>[^\p{L}\p{N}]|$)"),
             hectare_word: b(r"هكتار|hectare"),
             dim_product: js(r"(\d+(?:\.\d+)?)\s*(?:[*xX×]|م?\s*على\s*)\s*(\d+(?:\.\d+)?)", false),
             area_unit: b(concat!(
@@ -432,7 +446,7 @@ impl Rules {
                 ),
                 (b(r"عقد\s*عرفي|عرفي|ورقة\s*عرفية"), b(r"sous\s*seing\s*priv[ée]"), "acte_sous_seing_prive"),
                 (b(r"حيازة|شهادة\s*حيازة|عقد\s*حيازة"), b(r"certificat\s*de\s*possession"), "certificat_possession"),
-                (b(r"استفادة|عقد\s*استفادة|عقد\s*اعانة|قرار\s*استفادة"), b(r"d[ée]cision\s*d'?\s*attribution"), "decision_attribution"),
+                (b(r"استفاده|استفاد|مستفيد|عقد\s*تنازل|العقد\s*تنازل|اريتي|لاريتي|عقد\s*اعانه|قرار\s*استفاده|عقد\s*استفاده"), b(r"d[ée]cision\s*d'?\s*attribution"), "decision_attribution"),
             ],
             weak: PROPERTY_LFS.iter().map(|&(w, l, p)| (w, l, b(p))).collect(),
             gazetteer: Gazetteer::load(),
@@ -492,19 +506,48 @@ impl Rules {
         if self.hectare_word.is_match(&t) {
             return None;
         }
-        if let Some(c) = self.dim_product.captures(&t) {
-            let (w, l) = (parse_f(&c[1]), parse_f(&c[2]));
-            if (3.0..=500.0).contains(&w) && (3.0..=500.0).contains(&l) {
-                return Some(js_round(w * l));
+        let norm = normalize_arabic_letters(&t);
+        // "بمساحة 100م", "المساحة 221م": the area the deed states is the property's.
+        // "مساحتها 75م" (its area) is a unit's, not the property's.
+        static NAMED: OnceLock<Regex> = OnceLock::new();
+        let named = NAMED.get_or_init(|| {
+            Regex::new(r"(?:بمساحه|المساحه|مساحه)\s*(?:ال)?\s*(\d+(?:\.\d+)?)\s*(?:م²|م2|متر\s*مربع|متر|م)(?:[^\p{L}\p{N}]|$)").unwrap()
+        });
+        if let Some(c) = named.captures(&norm) {
+            let v = parse_f(&c[1]);
+            if (10.0..=1_000_000.0).contains(&v) {
+                return Some(js_round(v));
             }
         }
-        let mut pos = 0;
-        while let Some(c) = self.area_unit.captures_at(&t, pos) {
-            let val = parse_f(&c[1]);
-            if (10.0..=1_000_000.0).contains(&val) {
-                return Some(js_round(val));
+        // An explicit "1000م" wins over a width x length product written later
+        // ("15 * 66 قيس الارض"); a product that starts at the same place ("14 م على 14")
+        // is the area itself.
+        let dim = self.dim_product.captures(&t).and_then(|c| {
+            let (w, l) = (parse_f(&c[1]), parse_f(&c[2]));
+            ((3.0..=500.0).contains(&w) && (3.0..=500.0).contains(&l))
+                .then_some((c.get(0).unwrap().start(), js_round(w * l)))
+        });
+        let explicit = first_area_unit(&self.area_unit, &t);
+        let deed_start = self.first_deed_start(&norm);
+        if let (Some((ep, ev)), Some((dp, dv))) = (explicit, dim) {
+            return Some(if ep < dp { ev } else { dv });
+        }
+        if let Some((ep, ev)) = explicit {
+            // "120 عقد 40م بوتكي": the number before the deed is the property's area;
+            // the unit area after the deed is the deed's share.
+            if let (Some(ds), Some(v)) = (deed_start, self.area_before_deed(&norm)) {
+                if ep > ds {
+                    return Some(v);
+                }
             }
-            pos = js_end(&self.area_unit, &c);
+            return Some(ev);
+        }
+        if let Some((_, v)) = dim {
+            return Some(v);
+        }
+        // "140 عقد مسجل": an area written without its unit, right before the deed.
+        if let Some(v) = self.area_before_deed(&norm) {
+            return Some(v);
         }
         if let Some(c) = self.bare_number.captures(&t) {
             let val = parse_f(&c[1]);
@@ -513,6 +556,37 @@ impl Rules {
             }
         }
         None
+    }
+
+    /// The first place a deed is named: a deed word, or the bare "عقد" that introduces it.
+    fn first_deed_start(&self, norm: &str) -> Option<usize> {
+        static LEAD: OnceLock<Regex> = OnceLock::new();
+        let lead = LEAD.get_or_init(|| Regex::new(r"(?:^|[^\p{L}\p{N}])(?:ال)?عقد").unwrap());
+        let word = self.deeds.iter().filter_map(|(n, _, _)| n.find(norm).map(|m| m.start())).min();
+        let lead = lead.find(norm).map(|m| m.start());
+        match (word, lead) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// "140 عقد مسجل": a unitless number right before the first deed word, when no area
+    /// was read elsewhere. Price words and lot numbers ("رقم 16") are not areas.
+    fn area_before_deed(&self, norm: &str) -> Option<f64> {
+        let deed_start = self.first_deed_start(norm)?;
+        let before: String = norm[..deed_start].chars().rev().take(24).collect::<Vec<_>>().into_iter().rev().collect();
+        if before.contains("رقم") {
+            return None;
+        }
+        if ["طالب", "السعر", "سعر", "عطاو", "عطاولو", "قومولو", "مليون", "مليار", "للمتر", "دج"]
+            .iter().any(|w| before.contains(w)) {
+            return None;
+        }
+        static BACK: OnceLock<Regex> = OnceLock::new();
+        let back = BACK.get_or_init(|| Regex::new(r"(?:^|[^\d])(\d{2,5})\s*$").unwrap());
+        let c = back.captures(&before)?;
+        let v: f64 = c[1].parse().ok()?;
+        (20.0..=50_000.0).contains(&v).then_some(v)
     }
 
     /// Location as the 1.x JavaScript engine finds it: a fixed list of key areas, then the
@@ -611,7 +685,21 @@ impl Rules {
 
     fn detect_deed(&self, s: &str) -> &'static str {
         let norm = normalize_arabic_letters(s);
-        self.deeds.iter().find(|(n, r, _)| n.is_match(&norm) || r.is_match(s)).map_or("non_specifie", |d| d.2)
+        for (n, r, t) in &self.deeds {
+            if let Some(m) = n.find(&norm) {
+                // "في طور الكارني": the livret is being prepared, not the deed held today.
+                let in_progress = *t == "livret_foncier" && {
+                    let before: String = norm[..m.start()].chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
+                    before.contains("طور")
+                };
+                if !in_progress {
+                    return t;
+                }
+            } else if r.is_match(s) {
+                return t;
+            }
+        }
+        "non_specifie"
     }
 
     /// 2.5.0: the listing with its title (a placemark name such as "180م"). The description
@@ -625,8 +713,15 @@ impl Rules {
         let title_clean = title.map(|t| self.injection.replace_all(js_trim(t), " ").into_owned());
         let title_san = title_clean.as_deref().map(js_trim).filter(|s| !s.is_empty());
 
+        // What the owner wants in return is not the property being sold: leave the wants
+        // clause out of the type and the price class ("2 فصاد ... مبادلة بمنزل" is land).
+        let deal = if self.lexicon.is_some() { details::deal(description) } else { None };
+        let type_text = match deal.as_ref().and_then(|d| d.wants_text.as_deref()) {
+            Some(w) => normalize_arabic_letters(sanitized).replace(w, " "),
+            None => sanitized.to_string(),
+        };
         // 1. property type
-        let mut property_type = self.detect_property_type(sanitized).or_else(|| title_san.and_then(|t| self.detect_property_type(t)));
+        let mut property_type = self.detect_property_type(&type_text).or_else(|| title_san.and_then(|t| self.detect_property_type(t)));
 
         // 2. status
         let mut status = self.detect_status(raw);
@@ -662,7 +757,7 @@ impl Rules {
             // part of the property (a deed's share, a frontage, a building on land, a price),
             // the title's area is the property's. Without a title nothing changes.
             if let (Some(ta), _) = details::title_area(t) {
-                let land = lx.property_type(sanitized).and_then(|t| lx.group(t)).is_some_and(|g| g == "land");
+                let land = lx.property_type(&type_text).and_then(|t| lx.group(t)).is_some_and(|g| g == "land");
                 if (ta - a).abs() > 1e-9 && details::is_part_area(description, a, land) {
                     area_m2 = None;
                     area_source = None;
@@ -694,7 +789,7 @@ impl Rules {
         let mut price_in_million = total_of(&decimal_text);
         let (mut price_kind, mut price_notes, mut price_plausible) = (None, Vec::new(), None);
         let lx_type = self.lexicon.as_ref().and_then(|lx| {
-            lx.property_type(sanitized).or_else(|| title_san.and_then(|t| lx.property_type(t)))
+            lx.property_type(&type_text).or_else(|| title_san.and_then(|t| lx.property_type(t)))
         });
         if let Some(lx) = &self.lexicon {
             // 2.3.0: one price reader (price.rs, shared with the real-estate Expert) under the
@@ -745,7 +840,7 @@ impl Rules {
             }
             d.area_source = area_m2.and(area_source);
             // 2.6.0: sells to buy, or accepts an exchange, and what the owner wants
-            if let (Some(lx), Some(dt)) = (&self.lexicon, details::deal(description)) {
+            if let (Some(lx), Some(dt)) = (&self.lexicon, deal) {
                 let wants = dt.wants_text.clone().unwrap_or_default();
                 let (wants_type, wants_area_m2, wants_place) = if wants.is_empty() {
                     (None, None, None)
@@ -784,7 +879,7 @@ impl Rules {
 
         // 9. weak supervision (only when no rule fired) and confidence
         if property_type.is_none() {
-            property_type = self.weak_property(js_trim(description))
+            property_type = self.weak_property(js_trim(&type_text))
                 .or_else(|| title_san.and_then(|t| self.weak_property(t)));
         }
         if self.lexicon.is_some() {
@@ -888,5 +983,59 @@ mod compound_prices {
         let ex2 = rules.extract_titled("شقة F3 للبيع 120م", Some("فيلا 300م للكراء"));
         assert_eq!(ex2.property_type, Some("شقة"));
         assert_eq!(ex2.status, "متوفر");
+    }
+}
+
+#[cfg(test)]
+mod re_gold_2026_11_30 {
+    use super::*;
+
+    fn rules() -> Rules {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lexicon/real-estate/");
+        Rules::new()
+            .with_lexicon(
+                &std::fs::read_to_string(format!("{root}property-types.json")).unwrap(),
+                &std::fs::read_to_string(format!("{root}prices.json")).unwrap(),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn decision_deeds_as_written() {
+        let r = rules();
+        for text in [
+            "ارض 150م عقد استفادة",
+            "ارض عقد استفاد",
+            "ارض اريتي",
+            "ارض العقد لاريتي",
+            "ارض مستفيد الاول",
+            "ارض عقد تنازل فلاحي",
+            "ارض العقد اريتي",
+        ] {
+            assert_eq!(r.extract(text).deed_type, "decision_attribution", "{text}");
+        }
+        assert_eq!(r.extract("منزل 50م العقد بوتكي في طور الكارني").deed_type, "acte_notarie");
+    }
+
+    #[test]
+    fn areas_from_the_real_errors() {
+        let r = rules();
+        assert_eq!(r.parse_area("ارض ناحية 2 اهكتار"), Some(20000.0));
+        assert_eq!(r.parse_area("ارض 1000م\nعقد عرفي\n15 * 66 قيس الارض"), Some(1000.0));
+        assert_eq!(r.parse_area("ارض 250م\n18 *14 على شارع عرضه 4 امتار"), Some(250.0));
+        assert_eq!(r.parse_area("محل 70 م +سدة 70 م بمساحة 100م"), Some(100.0));
+        assert_eq!(r.parse_area("ارض عوقبة 140\nعقد مسجل ناقص"), Some(140.0));
+        assert_eq!(r.parse_area("منزل ناحية عطروش 120\nعقد 40م بوتكي"), Some(120.0));
+        assert_eq!(r.parse_area("14 م على 14 عرفي"), Some(196.0));
+    }
+
+    #[test]
+    fn the_wants_clause_is_not_the_type() {
+        let r = rules();
+        assert_eq!(r.extract("سعر 6 للمتر\n2 فصاد\nمبادلة بمنزل نضيف").property_type, Some("أرض"));
+        assert_eq!(r.extract("زوج غرجات 165م\nعطاو 12 طالب 15 يقبل المبادلة بمنزل").property_type, Some("كراج"));
+        assert_eq!(r.extract("ارض ناحية لعديرة\n2 فصاد\nمبادلة بمنزل").property_type, Some("أرض"));
+        assert_eq!(r.extract("وسط الدار+تيراس 4 غرف 3 فصاد بوتيكي").property_type, Some("منزل"));
+        assert_eq!(r.extract("منزل فيه حوش + كاراج غير مسقف").property_type, Some("منزل + كراج"));
     }
 }

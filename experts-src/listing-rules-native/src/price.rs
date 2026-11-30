@@ -194,6 +194,15 @@ pub fn parse(text: &str, kind: Option<&str>) -> Option<Price> {
                             note: notes.join(" | "), reading: if pim.is_some() { "unit" } else { "per_meter" }, plausible: None, confidence: 0.9 });
     }
     let c = unitless.captures(&t)?;
+    // "السعر 12000 على 3اشهر": a rent period, not a sale price per m².
+    {
+        let after = &t[c.get(0).unwrap().end()..];
+        static RENT: OnceLock<Regex> = OnceLock::new();
+        let rent = RENT.get_or_init(|| Regex::new(r"^\s*\d+\s*(?:اشهر|شهور)").unwrap());
+        if rent.is_match(after) {
+            return None;
+        }
+    }
     // A word right after the number that is a unit or a count ("طالب 3 غرف") is not a price.
     if let Some(w) = c.get(2) {
         let w = w.as_str().trim();
@@ -327,5 +336,11 @@ mod tests {
         assert!(p.confidence < 0.6);
         assert_eq!(parse("منزل فيه طالب 3 غرف", None), None);
         assert_eq!(parse("شقة F3 للكراء", None), None);
+    }
+
+    #[test]
+    fn a_rent_period_is_not_a_sale_price() {
+        assert_eq!(parse("غراج 35م السعر 12000 على 3اشهر 35", None), None);
+        assert_eq!(parse("منزل 120م السعر 6000000 على 6 اشهر", None), None);
     }
 }

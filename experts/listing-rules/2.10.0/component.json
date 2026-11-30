@@ -288,12 +288,12 @@
     ]
    },
    "accuracy": {
-    "measured_on": "RE-Gold v0: 200 real Google Earth listings labelled by hand with the owner's conventions, 2026-11-24 (training/eval_re_gold.py)",
+    "measured_on": "RE-Gold v0: 200 real Google Earth listings labelled by hand with the owner's conventions (2026-11-24) and the 100-record blind holdout (2026-11-25), re-measured 2026-11-30 with listing-rules 2.10.0 (training/eval_re_gold.py). Holdout: type 0.960, status 1.000, deed 0.895, area 29/30, price 43/43 (2 invented), per-m2 19/19. Gold: type 0.942, status 0.995, deed 0.911, area 67/74, price 83/83, per-m2 45/45 (2 invented).",
     "fields": {
-     "property_type": 0.94,
-     "status": 0.99,
-     "deed_type": 0.91,
-     "area_m2": 0.91,
+     "property_type": 0.942,
+     "status": 0.995,
+     "deed_type": 0.911,
+     "area_m2": 0.905,
      "price_in_million": 1,
      "price_per_meter": 1
     }

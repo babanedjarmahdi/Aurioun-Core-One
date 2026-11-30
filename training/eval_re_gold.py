@@ -6,6 +6,7 @@ Data (local only, git-ignored, contains names and phone numbers):
   training/data/re-gold/candidates.jsonl   texts, placemark names, which training sets saw them
   training/data/re-gold/labels_*.txt       id|type|tx|deed|area|area_src|price_M|ppm|ambiguous
   training/data/re-gold/holdout_*           --set holdout: 100 more, labelled blind on 2026-11-25
+  training/data/re-gold/holdout2_*          --set holdout2: the next 100, to label blind before use
 Each metric is reported for all records and for the records no training set has seen.
 Ambiguous fields (last column) and unclear types ("?", "-") are left out of that field's score.
 """
@@ -88,9 +89,12 @@ def main():
     ap.add_argument("--bin-dir", default="target/release")
     ap.add_argument("--data", default="training/data/re-gold")
     ap.add_argument("--rules", default="2.3.0")
-    ap.add_argument("--set", default="gold", choices=["gold", "holdout"], help="holdout: 100 records never seen while writing the lexicon (2026-11-25)")
+    ap.add_argument("--set", default="gold", choices=["gold", "holdout", "holdout2"],
+                    help="holdout: 100 records never seen while writing the lexicon (2026-11-25); "
+                         "holdout2: the next pool, labelled blind before use")
     a = ap.parse_args()
-    rows = load(a.data, "holdout_" if a.set == "holdout" else "")
+    prefix = {"gold": "", "holdout": "holdout_", "holdout2": "holdout2_"}
+    rows = load(a.data, prefix[a.set])
     groups = type_groups()
     texts = [r["text"] for r in rows]
     readers = {}
@@ -118,7 +122,7 @@ def main():
     # confusion of the rule reader's property type
     conf = collections.Counter((r["gold"]["property_type"], p.get("property_type")) for r, p in zip(rows, readers[f"rules {a.rules}"])
                                if r["gold"]["property_type"] and "type" not in r["gold"]["ambiguous"] and r["gold"]["property_type"] != p.get("property_type"))
-    print("\nrules 2.2.0 type errors (gold -> predicted):", dict(conf.most_common(12)))
+    print(f"\nrules {a.rules} type errors (gold -> predicted):", dict(conf.most_common(12)))
 
 
 if __name__ == "__main__":

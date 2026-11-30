@@ -163,7 +163,7 @@ pub fn title_area(title: &str) -> (Option<f64>, bool) {
             // a digit may follow the unit: "150م120م" is two areas written together
             Regex::new(r"(?i)(\d+(?:\.\d+)?)\s*(?:م²|م2|متر|م|m²|m2|m)(?:[^\p{L}]|$)|(?:^|[^\p{L}\p{N}])م\s*(\d+(?:\.\d+)?)").unwrap(),
             // "2 هكتار ونص", "1 هكتار و 600 م", "3 ه و 5000 م", "5هكتار"
-            Regex::new(r"(\d+(?:\.\d+)?)\s*(?:هكتار|هكتارات|ه)(?:[^\p{L}\p{N}]|$)\s*(?:و\s*(نص|نصف)|و\s*(\d+)\s*(?:م|متر))?").unwrap(),
+            Regex::new(r"(\d+(?:\.\d+)?)\s*(?:هكتار|هكتارات|اهكتار|اهكتارات|ه)(?:[^\p{L}\p{N}]|$)\s*(?:و\s*(نص|نصف)|و\s*(\d+)\s*(?:م|متر))?").unwrap(),
             Regex::new(r"رقم").unwrap(),
         )
     });
@@ -400,6 +400,7 @@ mod tests {
         assert_eq!(title_area("2 هكتار ونص"), (Some(25_000.0), false));
         assert_eq!(title_area("1 هكتار و 600 م"), (Some(10_600.0), false));
         assert_eq!(title_area("5هكتار"), (Some(50_000.0), false));
+        assert_eq!(title_area("2 اهكتار"), (Some(20_000.0), false));
         assert_eq!(title_area("50م/50م"), (Some(50.0), false));
         assert_eq!(title_area("- 150م120م باتي"), (Some(150.0), false));
         // lot numbers and bare numbers are not areas; several plots are ambiguous
@@ -532,7 +533,7 @@ pub fn portions(text: &str) -> Vec<Portion> {
             i += 1;
             continue;
         }
-        let (a_start, a_end, a_val) = areas[i];
+        let (_a_start, a_end, a_val) = areas[i];
         let next = accepted
             .iter()
             .enumerate()

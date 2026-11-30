@@ -1,7 +1,7 @@
 {
   "name": "algerian-property-types",
-  "version": "0.1.0",
-  "updated": "2026-11-23",
+  "version": "0.1.1",
+  "updated": "2026-11-30",
   "description": "Property types of the Algerian market as the agency uses them, with their spellings (Arabic, Darija, French) and the relations between them. Data only: rules, search and matching read it; no code holds this vocabulary.",
   "principles": [
     "The type is the word the record uses; it is never inferred from the deed (deed and property type are separate fields).",
@@ -29,7 +29,10 @@
       "group": "land",
       "weak_variants": [
         "قطعة",
-        "قطعتين"
+        "قطعتين",
+        "فصاد",
+        "افصاد",
+        "افاصاد"
       ]
     },
     {
@@ -186,6 +189,10 @@
         "كراج",
         "قراج",
         "غراج",
+        "غرجات",
+        "غارج",
+        "كاراج",
+        "كاراجات",
         "كراجات",
         "قراجات",
         "garage"
