@@ -269,7 +269,7 @@ pub fn deal(text: &str) -> Option<DealText> {
             Regex::new(r"(?:يقبل\s*(?:ال)?|امكانيه\s*(?:ال)?|اماكنيه\s*(?:ال)?|ممكنت?\s*(?:ال)?|مدبيه\s*|احوس\s*على\s*|يبحث\s*عن\s*|طلب\s*|للمبادله|او\s*)?(?:مبادله|مبادلات|تبادل)").unwrap(),
             Regex::new(r"يبيع\s*(?:باش|و|ل)\s*يشري|حاب\s*يشري|يحب\s*يشري|باش\s*يشري|يبيع\s*و\s*يشري|يشري\s*بدال").unwrap(),
             Regex::new(r"طالب|السعر|سعر|للبيع|بيع\s*او|البيع\s*او|يبيع|عطاو|مليون|مليار|للمتر").unwrap(),
-            Regex::new(r"(?:زياده|يزيد|و\s*زياده)\s*(?:حوالي\s*)?(\d+(?:\.\d+)?)(?:\s*(?:الي|الى|-)\s*(\d+(?:\.\d+)?))?\s*(?:مليون|ملاين|م\b)").unwrap(),
+            Regex::new(r"(?:زياده|يزيد|و\s*زياده)\s*(?:حوالي\s*)?(\d+(?:\.\d+)?)(?:\s*(?:الي|الى|-)\s*(\d+(?:\.\d+)?))?\s*(?:مليون|ملاين|م(?:[^\p{L}\d]|$))").unwrap(),
             Regex::new(r"ليس\s*له\s*زياده|بدون\s*زياده|راس\s*راس|بلا\s*زياده").unwrap(),
             Regex::new(r"^(?:\s*(?:ب|بي|مع|ب\s*ال)\s*)?سياره|(?:او|و)\s*سياره").unwrap(),
         ]
@@ -313,6 +313,50 @@ pub fn deal(text: &str) -> Option<DealText> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portions_follow_the_text_not_a_window() {
+        // The requirement's own sentence: 40 customary + 39 registered, one property.
+        let p = portions("ارض 40م عرفي 39 مسجل فلاحي فيها الفوراج");
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0], Portion { area_m2: Some(40.0), contract: Some("عرفي"), documentation: "customary" });
+        assert_eq!(p[1], Portion { area_m2: Some(39.0), contract: Some("مسجل"), documentation: "documented" });
+    }
+
+    #[test]
+    fn a_unit_less_area_before_the_deed_counts() {
+        let p = portions("ارض 40م عرفي 39 مسجل");
+        assert_eq!(p.iter().map(|x| x.area_m2).collect::<Vec<_>>(), vec![Some(40.0), Some(39.0)]);
+    }
+
+    #[test]
+    fn a_single_undivided_property_has_no_portions() {
+        assert!(portions("منزل 120م عقد مسجل").is_empty());
+        assert!(portions("ارض 300م طالب 14 للمتر").is_empty());
+    }
+
+    #[test]
+    fn two_deeds_without_a_split_keep_the_ambiguity() {
+        let p = portions("أرض 79م بعقدين");
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().all(|x| x.area_m2.is_none() && x.contract.is_none()));
+    }
+
+    #[test]
+    fn a_named_remainder_is_its_own_portion() {
+        let p = portions("عقد بوتكي 200م والباقي عرفي");
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].contract, Some("عقد بوتكي"));
+        assert_eq!(p[1].contract, Some("عرفي"));
+        assert_eq!(p[1].area_m2, None);
+    }
+
+    #[test]
+    fn several_areas_without_a_deed_stay_unpaired() {
+        let p = portions("أرض بجزأين 50م و30م");
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().all(|x| x.contract.is_none() && x.documentation == "unknown"));
+    }
 
     #[test]
     fn deals_from_real_wording() {
@@ -398,4 +442,183 @@ mod tests {
         assert!(read("3 اراضي محوطة 250/500/1000م").ambiguous.contains(&"area"));
         assert_eq!(read("ارض 300م طالب 25000").ambiguous, Vec::<&str>::new());
     }
+}
+
+/// One contractual portion named in a listing: an area and the deed that covers
+/// it. `documentation` is the coarse class the UI groups by; `contract` is the
+/// deed as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Portion {
+    pub area_m2: Option<f64>,
+    pub contract: Option<&'static str>,
+    pub documentation: &'static str,
+}
+
+/// Deed words, longest first, with the documentation class each implies.
+const DEEDS: &[(&str, &str)] = &[
+    ("دفتر عقاري", "documented"),
+    ("محفظه عقاريه", "documented"),
+    ("عقد مسجل", "documented"),
+    ("عقد مشهر", "documented"),
+    ("عقد بوتكي", "documented"),
+    ("عقد بوتيكي", "documented"),
+    ("بوتكي", "documented"),
+    ("بوتيكي", "documented"),
+    ("مسجل", "documented"),
+    ("مشهر", "documented"),
+    ("عقد عرفي", "customary"),
+    ("عرفي", "customary"),
+    ("عرفيه", "customary"),
+    ("حيازه", "unverified"),
+    ("استفاده", "unverified"),
+];
+
+/// The portions a listing names, in the order the text names them.
+///
+/// Two things this deliberately does not do: it does not pair an area with a deed
+/// the text does not put beside it, and it does not subtract a named part from a
+/// total to invent the remainder. A listing that says "أرض 79م بعقدين" has two
+/// portions and no way to know which deed covers which part, so it yields two
+/// portions with no contract rather than a guess.
+pub fn portions(text: &str) -> Vec<Portion> {
+    static AREA: OnceLock<Regex> = OnceLock::new();
+    let area = AREA.get_or_init(|| {
+        Regex::new(r"(\d{2,5}(?:[.,]\d+)?)\s*(?:م²|م2|متر مربع|متر|م(?:[^\p{L}\d]|$))").unwrap()
+    });
+    let t = crate::normalize_arabic_letters(text);
+
+    // Every area and every deed word, with where it sits, so pairing follows the
+    // text's order and adjacency rather than a loose window that can reach across
+    // another deed ("40م عرفي 39 مسجل" must never pair 40 with مسجل).
+    let mut areas: Vec<(usize, usize, f64)> = area
+        .captures_iter(&t)
+        .filter_map(|c| {
+            let v: f64 = c.get(1)?.as_str().replace(',', ".").parse().ok()?;
+            let m = c.get(0)?;
+            (v >= 10.0).then_some((m.start(), m.end(), v))
+        })
+        .collect();
+    areas.sort_by_key(|a| a.0);
+
+    let mut deeds: Vec<(usize, usize, &'static str, &'static str)> = Vec::new();
+    for (word, class) in DEEDS {
+        let mut from = 0usize;
+        while let Some(pos) = t[from..].find(word) {
+            let s = from + pos;
+            let e = s + word.len();
+            deeds.push((s, e, *word, *class));
+            from = e;
+        }
+    }
+    deeds.sort_by_key(|d| (d.0, usize::MAX - d.1));
+    let mut accepted: Vec<(usize, usize, &'static str, &'static str)> = Vec::new();
+    for d in deeds {
+        if accepted.iter().any(|a| d.0 < a.1 && a.0 < d.1) {
+            continue; // "عقد مسجل" wins over the "مسجل" inside it
+        }
+        accepted.push(d);
+    }
+    accepted.sort_by_key(|d| d.0);
+
+    let mut out: Vec<Portion> = Vec::new();
+    let mut used_areas = vec![false; areas.len()];
+    let mut used_deeds = vec![false; accepted.len()];
+
+    // Adjacent pairs, in text order. An area and a deed belong together only when
+    // at most a short gap separates them and no other token sits in between.
+    let mut i = 0usize;
+    while i < areas.len() {
+        if used_areas[i] {
+            i += 1;
+            continue;
+        }
+        let (a_start, a_end, a_val) = areas[i];
+        let next = accepted
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| !used_deeds[*j])
+            .find(|(_, d)| d.0 >= a_end && d.0 - a_end <= 12);
+        if let Some((j, d)) = next {
+            used_areas[i] = true;
+            used_deeds[j] = true;
+            out.push(Portion { area_m2: Some(a_val), contract: Some(d.2), documentation: d.3 });
+        }
+        i += 1;
+    }
+    // Deed first: "عقد بوتكي 200م".
+    for j in 0..accepted.len() {
+        if used_deeds[j] {
+            continue;
+        }
+        let d = accepted[j];
+        let next = areas
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| !used_areas[*k])
+            .find(|(_, a)| a.0 >= d.1 && a.0 - d.1 <= 12);
+        if let Some((k, a)) = next {
+            used_areas[k] = true;
+            used_deeds[j] = true;
+            out.push(Portion { area_m2: Some(a.2), contract: Some(d.2), documentation: d.3 });
+            continue;
+        }
+        // "39 مسجل": the area may be written without its unit, right before the deed.
+        static BACK: OnceLock<Regex> = OnceLock::new();
+        let back = BACK.get_or_init(|| Regex::new(r"(\d{2,5})[\s،,.]*$").unwrap());
+        if let Some(c) = back.captures(&t[..d.0]) {
+            let start = c.get(1).unwrap().start();
+            let v: f64 = c[1].parse().unwrap_or(0.0);
+            let already = areas
+                .iter()
+                .enumerate()
+                .any(|(k, a)| used_areas[k] && a.0 == start);
+            if v >= 10.0 && !already {
+                used_deeds[j] = true;
+                out.push(Portion { area_m2: Some(v), contract: Some(d.2), documentation: d.3 });
+            }
+        }
+    }
+    out.sort_by_key(|p| {
+        p.area_m2
+            .and_then(|v| areas.iter().find(|a| a.2 == v).map(|a| a.0))
+            .unwrap_or(usize::MAX)
+    });
+
+    // "الباقي عرفي": a remainder whose size the text does not give.
+    if out.len() == 1 {
+        static REST: OnceLock<Regex> = OnceLock::new();
+        let rest = REST.get_or_init(|| Regex::new(r"(?:الباقي|باقي)\s*(?:عقد\s*)?(\S+)").unwrap());
+        if let Some(c) = rest.captures(&t) {
+            let word = crate::normalize_arabic_letters(&c[1]);
+            if let Some((w, class)) = DEEDS.iter().find(|(d, _)| word.starts_with(d)) {
+                out.push(Portion { area_m2: None, contract: Some(*w), documentation: class });
+            }
+        }
+    }
+
+    if !out.is_empty() {
+        // One area with one deed is the whole property, not a portion of it.
+        if out.len() == 1 && out[0].area_m2.is_some() {
+            return Vec::new();
+        }
+        return out;
+    }
+
+    // "بعقدين" names two deeds and no split: two portions, no invented areas.
+    static TWO: OnceLock<Regex> = OnceLock::new();
+    let two = TWO.get_or_init(|| Regex::new(r"(?:عقدين|عقدان|زوج عقود|2\s*عقد|عقد 2)").unwrap());
+    if two.is_match(&t) {
+        return vec![
+            Portion { area_m2: None, contract: None, documentation: "unknown" },
+            Portion { area_m2: None, contract: None, documentation: "unknown" },
+        ];
+    }
+    // More than one area and no deed beside any of them: parts, with the ambiguity kept.
+    if areas.len() >= 2 {
+        return areas
+            .into_iter()
+            .map(|(_, _, v)| Portion { area_m2: Some(v), contract: None, documentation: "unknown" })
+            .collect();
+    }
+    Vec::new()
 }
