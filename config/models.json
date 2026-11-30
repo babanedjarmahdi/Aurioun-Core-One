@@ -54,10 +54,10 @@
                        "adapters":  [
                                         {
                                             "id":  "terraflow-agency",
-                                            "description":  "LoRA v4 (attention q/k/v/o, rank 16), trained 2026-11-29 on 487 agency Google Earth placemarks + 300 hand-labelled RE-Gold records: the full agency schema (deeds with their areas, total area, asking / bargain (atolo -\u003e offered price) / estimated (qomolo -\u003e valuation) prices, exchange with top-up, utilities). Previous adapter kept in models-src/ for rollback.",
+                                            "description":  "LoRA v8 (attention q/k/v/o, rank 16), trained 2026-11-29 on 487 agency Google Earth placemarks + 300 hand-labelled RE-Gold records: the full agency schema (deeds with their areas, total area, asking / bargain (atolo -\u003e offered price) / estimated (qomolo -\u003e valuation) prices, exchange with top-up, utilities). Previous adapter kept in models-src/ for rollback.",
                                             "file":  {
-                                                         "name":  "terraflow-agency-v4-granite-1b-a400m.gguf",
-                                                         "path":  "models-src/terraflow-agency-v4-granite-1b-a400m.gguf"
+                                                         "name":  "terraflow-agency-v8-granite-1b-a400m.gguf",
+                                                         "path":  "models-src/terraflow-agency-v8-granite-1b-a400m.gguf"
                                                      }
                                         }
                                     ]

@@ -324,6 +324,13 @@ def main():
         for i, r in enumerate(json.loads(l) for l in open(SYNTH, encoding="utf-8")):
             ex = example(r["text"], {k: v for k, v in r["targets"].items()})
             (synth_val if i % 6 == 0 else synth_train).append(ex)
+    # Utility variants built on the real listings (training/gen_utilities.py): every eighth one is
+    # held out, so utilities accuracy is measured on the words it must learn.
+    UTIL = os.path.join(ROOT, "training", "data", "agency-synth", "utilities.jsonl")
+    if os.path.exists(UTIL):
+        for i, r in enumerate(json.loads(l) for l in open(UTIL, encoding="utf-8")):
+            ex = example(r["text"], {k: v for k, v in r["targets"].items()})
+            (synth_val if i % 8 == 0 else synth_train).append(ex)
 
     all_ex = kml_examples + gold_examples
     # deterministic split by hash of the text

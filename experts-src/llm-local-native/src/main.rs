@@ -93,6 +93,10 @@ struct Loaded {
     port: u16,
     model: String,
     adapters: Vec<String>,
+    /// The adapter the running server last computed a prompt under. llama.cpp caches prompt
+    /// KV across requests by token ids alone, so a cached prompt computed with one LoRA scale
+    /// must never be reused for another: the answer would be computed with the wrong weights.
+    last_adapter: Option<String>,
 }
 
 impl Drop for Loaded {
@@ -158,7 +162,7 @@ fn start(state: &Value) -> Result<Loaded, AcpError> {
     }
     eprintln!("[llm-local] starting {server} for {model} on port {port} (ctx {ctx}, {threads} threads, {} adapters)", adapters.len());
     let child = cmd.spawn().map_err(|e| fail("NOT_READY", format!("cannot start {server}: {e}")))?;
-    let mut loaded = Loaded { child, port, model, adapters };
+    let mut loaded = Loaded { child, port, model, adapters, last_adapter: None };
     let t0 = Instant::now();
     loop {
         if let Ok(Some(status)) = loaded.child.try_wait() {
@@ -327,7 +331,7 @@ impl Server {
         let max_tokens = input.get("max_tokens").and_then(Value::as_u64).unwrap_or(256).clamp(1, 4096);
         let temperature = input.get("temperature").and_then(Value::as_f64).unwrap_or(0.3).clamp(0.0, 2.0);
         self.load()?;
-        let l = self.loaded.as_ref().expect("loaded");
+        let l = self.loaded.as_mut().expect("loaded");
         let mut body = json!({"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": false});
         if !l.adapters.is_empty() {
             if let Some(w) = want_adapter {
@@ -338,6 +342,15 @@ impl Server {
             body["lora"] = Value::Array(
                 l.adapters.iter().enumerate().map(|(i, a)| json!({"id": i, "scale": if Some(a.as_str()) == want_adapter { 1.0 } else { 0.0 }})).collect(),
             );
+            // A prompt computed under one LoRA scale must not be reused from the prompt cache for
+            // another: llama.cpp keys that cache on token ids alone, so a request answered with
+            // the base weights would poison the next adapter request with the same prompt (and
+            // vice versa). The cache is turned off only for the request that switches adapter.
+            let want = want_adapter.map(|s| s.to_string());
+            if l.last_adapter != want {
+                body["cache_prompt"] = json!(false);
+                l.last_adapter = want;
+            }
         } else if let Some(w) = want_adapter {
             return Err(fail("INVALID_INPUT", format!("adapter '{w}' requested but the active model has none")));
         }

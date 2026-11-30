@@ -17,3 +17,6 @@ graphify-out/
 # sampled from private training data. Both are written by training/train_intents.py.
 experts/text-encoder/*/model/weights.bin
 experts-src/text-encoder-native/tests/parity.jsonl
+
+# ACO call trace written by the training harness at runtime.
+training/.aco-call.json

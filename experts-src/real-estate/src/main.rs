@@ -39,11 +39,10 @@ const SYSTEM_PROMPT: &str = "أنت خبير عقاري جزائري. تقرأ �
 const SCHEMA_BLOCK: &str = r#"{"property_type":"أرض|جنان|مستثمرة|استصلاح فلاحي|مزرعة|بلاطفورم|كركاس|سومي فيني|سومي فيني افونسي|منزل|فيلا|شقة|ستوديو|محل تجاري|كراج|مستودع|عمارة|كذا+كذا|null","status":"متوفر|للإيجار|مبادلة","deed_type":"acte_notarie|livret_foncier|certificat_possession|decision_attribution|acte_sous_seing_prive|papier_timbre|non_specifie|mixed","area_m2":"المساحة الكلية م² (مجموع الأجزاء)","area_parts":"[{\"deed_type\":..,\"area_m2\":..}] عند تعدد العقود، وإلا []","price_asking":"{\"total_million\":N|null,\"per_meter\":N|null} المطلوب؛ للمتر=دج/م² (14 للمتر=14000)","price_bargain":"{\"total_million\":N|null,\"per_meter\":N|null} عطاولو/عطاو/وصلت لـ","price_estimated":"{\"total_million\":N|null,\"per_meter\":N|null} قومولو/التقويم","deal":"null أو {\"intent\":\"exchange\"|\"sell_or_exchange\"|\"sell_to_buy\",\"wants_type\":..,\"wants_area_m2\":..,\"top_up_million\":..}","utilities":"[ماء,بئر,كهرباء,غاز,صرف صحي,إنترنت]","location":"المكان كما كُتب أو null","phone":"الهاتف كما كُتب أو null"}"#;
 
 fn listing_prompt(text: &str) -> String {
-    format!("المخطط:
-{}
-
-الإعلان:
-{}", SCHEMA_BLOCK, text.trim())
+    // Byte-for-byte what training/build_agency_lora.py builds: "المخطط: " + compact JSON, no
+    // newline after the colon. A prompt that drifts from the training text costs accuracy for
+    // reasons no metric shows.
+    format!("المخطط: {}\n\nالإعلان:\n{}", SCHEMA_BLOCK, text.trim())
 }
 
 const ADAPTER: &str = "terraflow-agency";

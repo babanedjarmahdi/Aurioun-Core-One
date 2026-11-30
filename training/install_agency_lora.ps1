@@ -59,7 +59,9 @@ function Set-Adapter($path) {
   } else {
     Write-Host "skip (unknown shape): $path"; return
   }
-  $j | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $path
+  # UTF-8 without BOM: serde_json rejects a BOM, and a rejected active.json hides the adapter.
+  [System.IO.File]::WriteAllText($path, ($j | ConvertTo-Json -Depth 20),
+    (New-Object System.Text.UTF8Encoding($false)))
   Write-Host "updated: $path"
 }
 

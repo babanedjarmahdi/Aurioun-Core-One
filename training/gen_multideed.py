@@ -159,7 +159,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "training", "data", "agency-synth", "multideed.jsonl"))
     ap.add_argument("--n", type=int, default=140)
-    ap.add_argument("--rent", type=int, default=60)
+    ap.add_argument("--rent", type=int, default=20)
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args()
     rng = random.Random(a.seed)
