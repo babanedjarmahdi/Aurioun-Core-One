@@ -1,58 +1,54 @@
 {
-  "events": {
-    "rules": [
-      {
-        "do": {
-          "capability": "telegram.notify_approval",
-          "input": {
-            "event": "$event"
-          }
-        },
-        "on": {
-          "type": "approval.requested"
-        }
-      }
-    ]
-  },
-  "language_model": {
-    "model": "granite-3.1-1b-a400m"
-  },
-  "permissions": {
-    "approval": "required",
-    "approvers": [
-      "telegram-pc"
-    ],
-    "db": {
-      "allow_writes": false,
-      "connections": {},
-      "enabled": false
+ "events": {
+  "rules": [
+   {
+    "do": {
+     "capability": "telegram.notify_approval",
+     "input": {
+      "event": "$event"
+     }
     },
-    "desktop": {
-      "apps": [],
-      "enabled": true
-    },
-    "exec": {
-      "enabled": true,
-      "commands": []
-    },
-    "fs_read": [
-      "data/files",
-      "C:\\Users\\Informatics\\OneDrive\\Desktop",
-      "C:\\Users\\Informatics\\Desktop"
-    ],
-    "fs_write": [
-      "data/files",
-      "C:\\Users\\Informatics\\OneDrive\\Desktop",
-      "C:\\Users\\Informatics\\Desktop"
-    ],
-    "net": {
-      "enabled": true,
-      "hosts": []
+    "on": {
+     "type": "approval.requested"
     }
+   }
+  ]
+ },
+ "language_model": {
+  "model": "granite-3.1-1b-a400m"
+ },
+ "permissions": {
+  "approval": "required",
+  "approvers": [
+   "telegram-pc"
+  ],
+  "db": {
+   "allow_writes": false,
+   "connections": {},
+   "enabled": false
   },
-  "runtimes": {
-    "node": "node",
-    "psql": "E:/New folder (3)/TRF Project/pgsql/bin/psql.exe",
-    "python": ".venv-experts/Scripts/python.exe"
+  "desktop": {
+   "apps": [],
+   "enabled": true
+  },
+  "exec": {
+   "enabled": true,
+   "commands": []
+  },
+  "fs_read": [
+   "data/files"
+  ],
+  "fs_write": [
+   "data/files"
+  ],
+  "net": {
+   "enabled": true,
+   "hosts": []
   }
+ },
+ "runtimes": {
+  "node": "node",
+  "psql": "E:/New folder (3)/TRF Project/pgsql/bin/psql.exe",
+  "python": ".venv-experts/Scripts/python.exe"
+ }
 }

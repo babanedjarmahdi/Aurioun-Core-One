@@ -448,6 +448,46 @@ fn routed_capability_strips_approved_and_stores_pending_approval() {
     assert_eq!(app["result"]["output"]["executed"], true);
 }
 
+/// The configuration question the requirements name explicitly: `approval` is
+/// "required" while `approvers` is empty.
+///
+/// The answer must not be "permanently blocked" and must not be "silently
+/// approved": with no component listed, no component may self-approve, and the
+/// action waits in `data/approvals` for the operator (`from = None`, the CLI or
+/// the HTTP API). Only that approval runs it.
+#[test]
+fn an_empty_approver_list_means_no_self_approval_never_silent_approval() {
+    let s = Sandbox::new("empty-approvers");
+    s.component("writer", "1.0.0", "needs-approval", json!({
+        "capabilities": [{
+            "name": "writer.act",
+            "description": "act",
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"}
+        }]
+    }));
+    let e = s.engine(|cfg| {
+        cfg.permissions.approval = "required".into();
+        cfg.permissions.approvers.clear();
+    });
+
+    // 1. The action does not happen; a pending request is stored.
+    let first = e.invoke("writer.act", &json!({"text": "go"}), None).unwrap();
+    let out = &first["output"];
+    assert_eq!(out["needs_approval"], true, "{first}");
+    let aid = out["approval_id"].as_str().unwrap().to_string();
+    assert_eq!(e.approvals()["pending"].as_array().unwrap().len(), 1);
+
+    // 2. No component can approve it: the list is empty, so every caller is refused.
+    let denied = e.dispatch("core.approve", &json!({"id": aid}), Some("writer"), None, 0, &[]);
+    assert!(denied.is_err(), "a component not in permissions.approvers must not approve");
+
+    // 3. The operator still can, and only then does the action run.
+    let approved = e.approve(&aid).unwrap();
+    assert_eq!(approved["result"]["output"]["executed"], true, "{approved}");
+    assert!(e.approvals()["pending"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn lifecycle_preload_soft_unload_sweep_and_diagnose_preserve_persistent() {
     let s = Sandbox::new("lifecycle-state");
