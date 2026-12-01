@@ -138,18 +138,77 @@ def tree_rss_os(status):
     return round(status["runtime"]["total_rss_mb"], 1)
 
 
+def bench_llm_listing(core, runs=5):
+    """Measure llm-local (text.generate) tok/s and median latency on a real listing."""
+    prompt = (
+        "Extract JSON fields (type, status, deed, location, area_m2, price, phone) from this listing:\n"
+        + LISTINGS[0]
+    )
+    # Warm-up (also triggers cold start)
+    t0 = time.perf_counter()
+    warm = core.call("POST", "/v1/invoke", {
+        "capability": "text.generate",
+        "input": {"prompt": prompt, "max_tokens": 128, "temperature": 0.0},
+    })
+    cold_ms = (time.perf_counter() - t0) * 1000
+    if "error" in warm:
+        return {"error": warm["error"]}
+    vals_ms, vals_tps, variants = [], [], set()
+    for _ in range(runs):
+        t = time.perf_counter()
+        r = core.call("POST", "/v1/invoke", {
+            "capability": "text.generate",
+            "input": {"prompt": prompt, "max_tokens": 128, "temperature": 0.0},
+        })
+        vals_ms.append((time.perf_counter() - t) * 1000)
+        out = r.get("output", {})
+        if "tokens_per_s" in out:
+            vals_tps.append(out["tokens_per_s"])
+        if "runtime_variant" in out:
+            variants.add(out["runtime_variant"])
+    return {
+        "runs": runs,
+        "cold_ms": round(cold_ms, 1),
+        "p50_ms": pct(vals_ms, 50),
+        "mean_ms": round(statistics.fmean(vals_ms), 1),
+        "median_tokens_per_s": pct(vals_tps, 50) if vals_tps else None,
+        "mean_tokens_per_s": round(statistics.fmean(vals_tps), 1) if vals_tps else None,
+        "runtime_variants": sorted(variants),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", required=True)
     ap.add_argument("--quick", action="store_true", help="smaller sample sizes")
     ap.add_argument("--classifier", default=None, help="activate this listing-classifier version for the run")
+    ap.add_argument("--llm-only", action="store_true", help="run only the llm-local listing.read benchmark")
+    ap.add_argument("--gpu", default="auto", choices=("auto", "off"), help="language_model.gpu setting")
     args = ap.parse_args()
     n = 60 if args.quick else 300
     soak_n = 400 if args.quick else 3000
-    base_cfg = {"memory_budget_mb": 1024, "sweep_interval_s": 1}
+    base_cfg = {"memory_budget_mb": 1024, "sweep_interval_s": 1,
+                "language_model": {"model": "granite-3.1-1b-a400m", "gpu": args.gpu}}
     report = {"label": args.label, "when_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "machine": {"platform": platform.platform(), "processor": platform.processor(), "cpu_count": os.cpu_count()},
               "binary_mb": round(os.path.getsize(EXE) / 2**20, 2)}
+
+    if args.llm_only:
+        fd, sync_cfg = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            json.dump(base_cfg, f)
+        try:
+            subprocess.run([EXE, "--root", ROOT, "--config", sync_cfg, "models", "sync"],
+                           capture_output=True, check=False)
+        finally:
+            os.unlink(sync_cfg)
+        core = Core(base_cfg)
+        try:
+            res = bench_llm_listing(core, runs=5 if args.quick else 10)
+            print("llm_listing", json.dumps(res))
+        finally:
+            core.stop()
+        return
 
     core = Core(base_cfg)
     try:

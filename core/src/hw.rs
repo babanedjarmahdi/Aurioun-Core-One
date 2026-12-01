@@ -131,6 +131,28 @@ pub fn logical_cpus() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
+/// True when an NVIDIA GPU driver (`nvcuda.dll` or `nvidia-smi`) is available on Windows.
+pub fn has_nvidia_gpu() -> bool {
+    #[cfg(windows)]
+    {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            if std::path::PathBuf::from(root).join("System32").join("nvcuda.dll").is_file() {
+                return true;
+            }
+        }
+        std::process::Command::new("nvidia-smi")
+            .arg("-L")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub fn report() -> Value {
     let mem = memory_mb();
     json!({
@@ -138,6 +160,7 @@ pub fn report() -> Value {
         "os": os(),
         "logical_cpus": logical_cpus(),
         "cpu_features": cpu_features(),
+        "nvidia_gpu": has_nvidia_gpu(),
         "ram_total_mb": mem.map(|m| m.0.round()),
         "ram_available_mb": mem.map(|m| m.1.round()),
         "core_rss_mb": self_rss_mb().map(|m| (m * 10.0).round() / 10.0),
@@ -166,5 +189,10 @@ mod tests {
         let (total, avail) = memory_mb().expect("memory info");
         assert!(total > 100.0 && avail > 0.0 && avail <= total);
         assert!(self_rss_mb().unwrap() > 0.1);
+    }
+
+    #[test]
+    fn report_includes_nvidia_gpu_flag() {
+        assert!(report().get("nvidia_gpu").and_then(Value::as_bool).is_some());
     }
 }

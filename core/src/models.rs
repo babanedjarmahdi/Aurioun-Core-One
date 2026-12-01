@@ -35,6 +35,10 @@ pub struct RuntimeSpec {
     /// File name of the server executable inside the archive (searched recursively).
     pub server: String,
     pub platforms: BTreeMap<String, Artifact>,
+    /// Optional GPU/accelerated runtime variants, keyed by `<platform>-cuda`, each holding
+    /// one or more archives unpacked into the same runtime directory (server + cudart).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variants: BTreeMap<String, Vec<Artifact>>,
 }
 
 /// A downloadable file. `path` (absolute or relative to the project root) is for models you
@@ -124,6 +128,7 @@ pub struct Machine {
     pub ram_available_mb: f64,
     pub logical_cpus: usize,
     pub cpu_features: Vec<String>,
+    pub nvidia_gpu: bool,
     pub disk_free_mb: Option<f64>,
     pub platform: String,
 }
@@ -136,6 +141,7 @@ impl Machine {
             ram_available_mb: avail.round(),
             logical_cpus: hw::logical_cpus(),
             cpu_features: hw::cpu_features().into_iter().map(String::from).collect(),
+            nvidia_gpu: hw::has_nvidia_gpu(),
             disk_free_mb: hw::disk_free_mb(&lm.models_dir).map(f64::round),
             platform: platform(),
         }
@@ -153,6 +159,36 @@ impl Machine {
 
 pub fn platform() -> String {
     format!("{}-{}", hw::os(), hw::arch())
+}
+
+pub const DEFAULT_CUDA_GPU_LAYERS: u32 = 99;
+
+pub fn cuda_variant_key() -> String {
+    format!("{}-cuda", platform())
+}
+
+/// Pure decision: select `"cuda"` or `"cpu"` runtime variant from config, hardware, and catalog.
+pub fn select_runtime_variant(gpu_cfg: &str, has_gpu: bool, has_cuda_catalog: bool) -> &'static str {
+    if gpu_cfg.trim().eq_ignore_ascii_case("off") {
+        return "cpu";
+    }
+    if has_gpu && has_cuda_catalog {
+        "cuda"
+    } else {
+        "cpu"
+    }
+}
+
+/// Pure decision: number of GPU layers (`-ngl`) to pass for the selected runtime variant.
+pub fn gpu_layers_for_variant(variant: &str, gpu_cfg: &str) -> u32 {
+    if gpu_cfg.trim().eq_ignore_ascii_case("off") {
+        return 0;
+    }
+    if variant == "cuda" {
+        DEFAULT_CUDA_GPU_LAYERS
+    } else {
+        0
+    }
 }
 
 /// RAM the model may use on this machine.
@@ -339,6 +375,14 @@ pub fn runtime_dir(lm: &LanguageModelConfig, rt: &RuntimeSpec) -> PathBuf {
     lm.models_dir.join("runtime").join(format!("{}-{}", rt.id, rt.build))
 }
 
+pub fn runtime_dir_for(lm: &LanguageModelConfig, rt: &RuntimeSpec, variant: &str) -> PathBuf {
+    if variant == "cuda" {
+        lm.models_dir.join("runtime").join(format!("{}-{}-cuda", rt.id, rt.build))
+    } else {
+        runtime_dir(lm, rt)
+    }
+}
+
 pub fn state_path(lm: &LanguageModelConfig) -> PathBuf {
     lm.models_dir.join("active.json")
 }
@@ -412,25 +456,47 @@ pub fn fetch(art: &Artifact, dest: &Path, log: &mut dyn FnMut(&str)) -> Result<b
     Ok(true)
 }
 
-/// Make sure the runtime for this platform is unpacked; returns the server executable.
-pub fn ensure_runtime(lm: &LanguageModelConfig, rt: &RuntimeSpec, log: &mut dyn FnMut(&str)) -> Result<PathBuf> {
-    let dir = runtime_dir(lm, rt);
+fn unpack_archive(archive: &Path, dir: &Path, log: &mut dyn FnMut(&str)) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    log(&format!("unpacking {} into {}", archive.file_name().unwrap_or_default().to_string_lossy(), dir.display()));
+    let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
+    let ok = Command::new(tar).arg("-xf").arg(archive).arg("-C").arg(dir).status().map(|s| s.success()).unwrap_or(false);
+    if !ok {
+        return err(ErrorCode::Internal, format!("could not unpack {}", archive.display()));
+    }
+    Ok(())
+}
+
+/// Make sure the requested runtime variant (`"cpu"` or `"cuda"`) is unpacked; returns the server executable.
+pub fn ensure_runtime_variant(lm: &LanguageModelConfig, rt: &RuntimeSpec, variant: &str, log: &mut dyn FnMut(&str)) -> Result<PathBuf> {
+    let dir = runtime_dir_for(lm, rt, variant);
     if let Some(p) = find_server(&dir, &rt.server) {
         return Ok(p);
+    }
+    if variant == "cuda" {
+        let key = cuda_variant_key();
+        let Some(arts) = rt.variants.get(&key).filter(|v| !v.is_empty()) else {
+            return err(ErrorCode::Incompatible, format!("the catalog has no {} CUDA runtime for {}", rt.id, key));
+        };
+        for art in arts {
+            let archive = lm.models_dir.join("runtime").join(&art.name);
+            fetch(art, &archive, log)?;
+            unpack_archive(&archive, &dir, log)?;
+        }
+        return find_server(&dir, &rt.server).ok_or_else(|| CoreError::new(ErrorCode::Internal, format!("{} not found in {key}", rt.server)));
     }
     let Some(art) = rt.platforms.get(&platform()) else {
         return err(ErrorCode::Incompatible, format!("the catalog has no {} runtime for {}", rt.id, platform()));
     };
     let archive = lm.models_dir.join("runtime").join(&art.name);
     fetch(art, &archive, log)?;
-    std::fs::create_dir_all(&dir)?;
-    log(&format!("unpacking {} into {}", art.name, dir.display()));
-    let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
-    let ok = Command::new(tar).arg("-xf").arg(&archive).arg("-C").arg(&dir).status().map(|s| s.success()).unwrap_or(false);
-    if !ok {
-        return err(ErrorCode::Internal, format!("could not unpack {}", archive.display()));
-    }
+    unpack_archive(&archive, &dir, log)?;
     find_server(&dir, &rt.server).ok_or_else(|| CoreError::new(ErrorCode::Internal, format!("{} not found in {}", rt.server, art.name)))
+}
+
+/// Make sure the CPU runtime for this platform is unpacked; returns the server executable.
+pub fn ensure_runtime(lm: &LanguageModelConfig, rt: &RuntimeSpec, log: &mut dyn FnMut(&str)) -> Result<PathBuf> {
+    ensure_runtime_variant(lm, rt, "cpu", log)
 }
 
 /// Download the model `id` (and the runtime), verify both, and make it active when it is
@@ -451,7 +517,9 @@ pub fn pull(cfg: &Config, id: &str, log: &mut dyn FnMut(&str)) -> Result<Value> 
         return err(ErrorCode::NotFound, format!("'{id}' is not in the model catalog"));
     };
     let a = assess(spec, lm, &m);
-    let server = ensure_runtime(lm, &cat.runtime, log)?;
+    let has_cuda_catalog = cat.runtime.variants.get(&cuda_variant_key()).is_some_and(|v| !v.is_empty());
+    let variant = select_runtime_variant(&lm.gpu, m.nvidia_gpu, has_cuda_catalog);
+    let server = ensure_runtime_variant(lm, &cat.runtime, variant, log)?;
     let model_file = model_path(lm, spec);
     let downloaded = if spec.file.path.is_empty() {
         fetch(&spec.file, &model_file, log)?
@@ -511,7 +579,15 @@ pub fn sync(cfg: &Config) -> Result<Value> {
         let _ = std::fs::remove_file(state_path(lm));
         return Ok(json!({"model": null, "reason": "language_model.model is \"none\""}));
     };
-    let server = find_server(&runtime_dir(lm, &cat.runtime), &cat.runtime.server);
+    let has_cuda_catalog = cat.runtime.variants.get(&cuda_variant_key()).is_some_and(|v| !v.is_empty());
+    let variant = select_runtime_variant(&lm.gpu, m.nvidia_gpu, has_cuda_catalog);
+    let gpu_layers = gpu_layers_for_variant(variant, &lm.gpu);
+    let server = find_server(&runtime_dir_for(lm, &cat.runtime, variant), &cat.runtime.server);
+    let cpu_server = if variant == "cuda" {
+        find_server(&runtime_dir(lm, &cat.runtime), &cat.runtime.server)
+    } else {
+        None
+    };
     let mut pending = None;
     let wanted = cat.models.iter().find(|s| s.id == choice.id).expect("chosen from catalog");
     if !model_installed(lm, wanted) || server.is_none() {
@@ -539,7 +615,7 @@ pub fn sync(cfg: &Config) -> Result<Value> {
         .filter(|(_, p)| p.is_file())
         .map(|(a, p)| json!({"id": a.id, "path": p, "description": a.description}))
         .collect();
-    let state = json!({
+    let mut state = json!({
         "model": spec.id,
         "name": spec.name,
         "moe": spec.moe,
@@ -547,6 +623,8 @@ pub fn sync(cfg: &Config) -> Result<Value> {
         "path": model_path(lm, spec),
         "server": server,
         "runtime": format!("{}-{}", cat.runtime.id, cat.runtime.build),
+        "runtime_variant": variant,
+        "gpu_layers": gpu_layers,
         "context": effective_context(spec, lm),
         "threads": threads,
         "ram_mb": ram_needed_mb(spec, lm),
@@ -556,6 +634,9 @@ pub fn sync(cfg: &Config) -> Result<Value> {
         "warnings": choice.warnings,
         "pending": pending,
     });
+    if let Some(cpu) = cpu_server {
+        state["cpu_server"] = json!(cpu);
+    }
     let path = state_path(lm);
     std::fs::create_dir_all(&lm.models_dir)?;
     let text = serde_json::to_string_pretty(&state)?;
@@ -576,6 +657,8 @@ pub fn overview(cfg: &Config) -> Result<Value> {
     let choice = choose(&cat, lm, &m);
     let auto = choose(&cat, &LanguageModelConfig { model: "auto".into(), ..lm.clone() }, &m);
     let models: Vec<Assessment> = cat.models.iter().map(|s| assess(s, lm, &m)).collect();
+    let has_cuda_catalog = cat.runtime.variants.get(&cuda_variant_key()).is_some_and(|v| !v.is_empty());
+    let variant = select_runtime_variant(&lm.gpu, m.nvidia_gpu, has_cuda_catalog);
     Ok(json!({
         "configured": lm.model,
         "chosen": match choice { Ok(c) => serde_json::to_value(c)?, Err(e) => json!({"error": e.to_json()}) },
@@ -584,7 +667,8 @@ pub fn overview(cfg: &Config) -> Result<Value> {
         "machine": m,
         "ram_allowance_mb": ram_allowance_mb(lm, &m),
         "runtime": {"id": cat.runtime.id, "build": cat.runtime.build,
-                    "installed": find_server(&runtime_dir(lm, &cat.runtime), &cat.runtime.server).is_some()},
+                    "variant": variant,
+                    "installed": find_server(&runtime_dir_for(lm, &cat.runtime, variant), &cat.runtime.server).is_some()},
         "models": models,
     }))
 }
@@ -649,7 +733,7 @@ mod tests {
     fn catalog() -> Catalog {
         Catalog {
             schema: 1,
-            runtime: RuntimeSpec { id: "llama.cpp".into(), build: "b1".into(), server: "llama-server.exe".into(), platforms: BTreeMap::new() },
+            runtime: RuntimeSpec { id: "llama.cpp".into(), build: "b1".into(), server: "llama-server.exe".into(), platforms: BTreeMap::new(), variants: BTreeMap::new() },
             models: vec![
                 spec("tiny-moe", true, 0.4, 1200.0, 1, &["ar", "fr", "en"]),
                 spec("small-moe", true, 0.8, 2400.0, 2, &["ar", "fr", "en"]),
@@ -666,6 +750,7 @@ mod tests {
             ram_available_mb: ram / 2.0,
             logical_cpus: logical,
             cpu_features: feats.iter().map(|s| s.to_string()).collect(),
+            nvidia_gpu: false,
             disk_free_mb: Some(100_000.0),
             platform: "windows-x86_64".into(),
         }
@@ -756,5 +841,45 @@ mod tests {
         let c = load_catalog(&l).expect("config/models.json");
         assert!(c.models.iter().any(|m| m.moe));
         assert!(c.runtime.platforms.contains_key("windows-x86_64"));
+        let cuda = c.runtime.variants.get("windows-x86_64-cuda").expect("windows-x86_64-cuda variant");
+        assert_eq!(cuda.len(), 2);
+        assert!(cuda.iter().all(|a| a.sha256.len() == 64 && a.size > 0));
+    }
+
+    #[test]
+    fn runtime_variant_and_gpu_layers_selection() {
+        assert_eq!(select_runtime_variant("auto", true, true), "cuda");
+        assert_eq!(select_runtime_variant("auto", false, true), "cpu");
+        assert_eq!(select_runtime_variant("auto", true, false), "cpu");
+        assert_eq!(select_runtime_variant("off", true, true), "cpu");
+        assert_eq!(select_runtime_variant("OFF", true, true), "cpu");
+
+        assert_eq!(gpu_layers_for_variant("cuda", "auto"), DEFAULT_CUDA_GPU_LAYERS);
+        assert_eq!(gpu_layers_for_variant("cpu", "auto"), 0);
+        assert_eq!(gpu_layers_for_variant("cuda", "off"), 0);
+    }
+
+    #[test]
+    fn old_catalog_without_variants_still_loads() {
+        let legacy = json!({
+            "schema": 1,
+            "runtime": {
+                "id": "llama.cpp",
+                "build": "b12521",
+                "server": "llama-server.exe",
+                "platforms": {
+                    "windows-x86_64": {
+                        "name": "llama-b12521-bin-win-cpu-x64.zip",
+                        "url": "https://example.invalid/cpu.zip",
+                        "sha256": "0".repeat(64),
+                        "size": 100
+                    }
+                }
+            },
+            "models": []
+        });
+        let cat: Catalog = serde_json::from_value(legacy).unwrap();
+        assert!(cat.runtime.variants.is_empty());
+        assert_eq!(select_runtime_variant("auto", true, !cat.runtime.variants.is_empty()), "cpu");
     }
 }
