@@ -1,0 +1,93 @@
+{
+ "name": "algerian-listing-prices",
+ "version": "0.1.3",
+ "updated": "2026-11-30",
+ "description": "How agency listings state prices, confirmed by the owner. Data only; the price readers should follow it.",
+ "units": {
+  "مليون": "1 مليون = 1,000,000 centimes = 10,000 DZD",
+  "مليار": "1 مليار = 1,000 مليون",
+  "ملاين/ملايين للمتر": "per square metre in millions of centimes: 2 ملاين للمترا = 20,000 DZD/m2"
+ },
+ "shorthand": [
+  {
+   "pattern": "single digit + للمتر (\"4 للمتر\")",
+   "means": "N million centimes per m2 = N x 10,000 DZD/m2",
+   "example": "4 للمتر = 40,000 DZD/m2"
+  },
+  {
+   "pattern": "two or more digits + للمتر (\"33 للمتر\")",
+   "means": "N thousand DZD per m2",
+   "example": "33 للمتر = 33,000 DZD/m2"
+  },
+  {
+   "pattern": "a number of thousands + للمتر (\"19000 للمترا\")",
+   "means": "DZD per m2",
+   "example": "19000 للمترا = 19,000 DZD/m2"
+  },
+  {
+   "pattern": "a decimal total without unit for a house (\"طالب 1.3\")",
+   "means": "billions: 1.3 مليار = 1,300 مليون"
+  }
+ ],
+ "price_kinds": [
+  {
+   "word": "اخر كلام",
+   "kind": "final",
+   "priority": 1
+  },
+  {
+   "word": "طالب",
+   "kind": "asking",
+   "priority": 2
+  },
+  {
+   "word": "السعر / سعر / الثمن / ثمن",
+   "kind": "stated",
+   "priority": 2,
+   "note": "a plain stated price counts as the asking price"
+  },
+  {
+   "word": "عطاو",
+   "kind": "offered",
+   "priority": 3
+  },
+  {
+   "word": "تقوام / تقومت / تقومة / مقوم / قومت / التقويم / تقويم",
+   "kind": "valuation",
+   "priority": null,
+   "note": "kept as a note"
+  },
+  {
+   "word": "قاطع",
+   "kind": "firm",
+   "priority": null,
+   "note": "kept as a note"
+  },
+  {
+   "word": "الكور / على باب الله / على بابا الله",
+   "kind": "unstated",
+   "priority": null,
+   "note": "no price given"
+  }
+ ],
+ "rule": "The listing price is the highest-priority kind present (final, else asking, else offered); every other stated price is kept as a note. Never guess a price that is not stated.",
+ "colloquial_notes": [
+  {
+   "pattern": "على باب الله",
+   "note": "على باب الله (sur offre)"
+  },
+  {
+   "pattern": "السومة من عند الشاري",
+   "note": "السومة من عند الشاري"
+  },
+  {
+   "pattern": "قابل للتفاوض",
+   "note": "قابل للتفاوض"
+  },
+  {
+   "pattern": "قابل للتفاهم",
+   "note": "قابل للتفاهم"
+  }
+ ],
+ "colloquial_notes_source": "Ported from TerraFlow's mlm runtime (terraflow-mlm/js/packages/mlm/src/runtime.js, 'Colloquial price notes'), 2026-11-30. These conventions belong to the Algerian real-estate domain only: they are data of the Algerian price lexicon, not general rules, and an edition for another country must not inherit them."
+}
