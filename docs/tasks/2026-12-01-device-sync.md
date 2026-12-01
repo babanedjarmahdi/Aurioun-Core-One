@@ -36,9 +36,15 @@ this task.
 
 ## 3. Behaviour required
 
-1. `aurioun sync plan --from <url>` — fetch the manifest, verify it (sha256 of the
-   manifest included in the call, or a signature the operator configured), and print
-   exactly what would be installed, upgraded or skipped, with byte sizes. No writes.
+1. `aurioun sync plan --from <url>` — fetch the manifest, verify every artifact
+   version against the SHA-256 the manifest declares (all artifacts are checked in
+   `pull`; `plan` may check the manifest's own shape and versions only, and must say
+   so in its output), and print exactly what would be installed, upgraded or skipped,
+   with byte sizes. No writes.
+   **Trust model (decided, do not invent a signature):** the manifest is trusted
+   because the operator named its URL in configuration. Phase 1 has **no signature**;
+   SHA-256 pins integrity, not authorship. `sync plan --show-policy` must say that in
+   plain words, in Arabic and English, so nobody believes a mirror cannot lie.
 2. `aurioun sync pull --from <url>` — install atomically: download to a temp dir,
    verify every artifact's SHA-256 against the manifest, then swap directories; on any
    failure the previous version stays active and the temp dir is removed.
@@ -72,8 +78,9 @@ identity, device registration; background/automatic sync; mobile client code.
 
 ## 6. Risks to state
 
-- Manifest authenticity: SHA-256 pins integrity, not authorship. State whether a
-  signature is added and what the operator must configure.
+- Manifest authenticity: phase 1 trusts the operator-configured URL and pins
+  integrity only; a signature is deliberately out of scope. The policy text must say
+  this, and the report must say what remains open.
 - Disk: an update needs space for old + new package; state the requirement.
 - The Arabic policy text is user-facing: it must be reviewed for accuracy, not written
   as marketing.
