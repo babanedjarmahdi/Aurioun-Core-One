@@ -140,7 +140,10 @@ impl Lexicon {
             per_meter_millions: Regex::new(r"(\d+(?:\.\d+)?)?\s*(?:مليون|ملاين|ملايين)\s*(?:لل?مترا?)").unwrap(),
             price_before: Regex::new(r"(?:مليار\S*\s*(?:و\s*)?)?\d+(?:\.\d+)?\s*(?:مليون|ملاين|ملايين|مليار|ملايير|ملاير|للمترا?|لمتر|دج)?\s*$").unwrap(),
             phone: Regex::new(r"(?:\+?213|00213|0)[\s.-]*[5679](?:[\s.-]*\d){8}").unwrap(),
-            per_month: Regex::new(r"\d+(?:\.\d+)?\s*(?:مليون|ملاين|ملايين|الف|ألف|دج)?\s*(?:للشهر|في\s*الشهر|شهريا|par\s*mois)").unwrap(),
+            // A monthly or yearly rent is not a sale price in any of the four languages the
+            // rules read: the scale word is Latin as often as Arabic ("40 millions par mois"),
+            // which the Arabic-only scale list let through.
+            per_month: Regex::new(r"\d+(?:\.\d+)?\s*(?:مليون|ملاين|ملايين|مليار|ملاير|الف|ألف|دج|millions?|milliards?|mds?|milles?|k)?\s*(?:للشهر|في\s*الشهر|شهريا|par\s*mois|/\s*mois|le\s*mois|mensuel(?:le)?|par\s*an|/\s*an|l['’]ann[ée]e|par\s*semaine|per\s*month|per\s*year|monthly|yearly)").unwrap(),
             per_hectare: Regex::new(r"(\d+(?:\.\d+)?)?\s*(?:مليون|ملاين|ملايين)\s*(?:لل?هكتار|في\s*الهكتار)").unwrap(),
             colloquial,
         })
@@ -395,6 +398,15 @@ mod tests {
         assert!(!l.strip_per_unit("سعر 2 مليون للمتر بتفاوض").contains('2'));
         assert_eq!(l.read_text("كراج للكراء
 2ملاين للشهر قابل للتفاوض", Some("منزل")).0, None, "a monthly rent is not a sale price");
+        // The same rule in French and English: the scale word is Latin, the period is not.
+        assert_eq!(l.read_text("Hangar 600 m² à louer, 40 millions par mois", Some("مستودع")).0, None,
+                   "a French monthly rent is not a sale price");
+        assert_eq!(l.read_text("Appartement F3 à louer 45 mille par mois", Some("شقة")).0, None,
+                   "a French rent in thousands is not a sale price");
+        assert_eq!(l.read_text("Studio for rent, 25 million per month", None).0, None,
+                   "an English monthly rent is not a sale price");
+        // A sale price in the same shapes is still read.
+        assert_eq!(l.read_text("Terrain 200m² prix 15 M DA", Some("أرض")).0, Some(1500.0));
         assert_eq!(l.read_text("بلاط فورم
 170 ملبيون", None).0, Some(170.0));
     }
