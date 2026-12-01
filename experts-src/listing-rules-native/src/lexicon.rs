@@ -143,7 +143,10 @@ impl Lexicon {
             // A monthly or yearly rent is not a sale price in any of the four languages the
             // rules read: the scale word is Latin as often as Arabic ("40 millions par mois"),
             // which the Arabic-only scale list let through.
-            per_month: Regex::new(r"\d+(?:\.\d+)?\s*(?:مليون|ملاين|ملايين|مليار|ملاير|الف|ألف|دج|millions?|milliards?|mds?|milles?|k)?\s*(?:للشهر|في\s*الشهر|شهريا|par\s*mois|/\s*mois|le\s*mois|mensuel(?:le)?|par\s*an|/\s*an|l['’]ann[ée]e|par\s*semaine|per\s*month|per\s*year|monthly|yearly)").unwrap(),
+            // The period group is case-insensitive: agencies write "Par Mois" and
+            // "L'année" as often as the lower-case form. Arabic has no case, so the
+            // flag changes nothing there.
+            per_month: Regex::new(r"\d+(?:\.\d+)?\s*(?:مليون|ملاين|ملايين|مليار|ملاير|الف|ألف|دج|millions?|milliards?|mds?|milles?|k)?\s*(?i:(?:للشهر|في\s*الشهر|شهريا|للسن[ةه]|في\s*السن[ةه]|سنوياً?|par\s*mois|/\s*mois|le\s*mois|mensuel(?:le)?|par\s*an|/\s*an|l['’]ann[ée]e|chaque\s*mois|tous\s*les\s*mois|chaque\s*ann[ée]e|par\s*semaine|per\s*month|per\s*year|per\s*week|monthly|yearly|a\s*month|each\s*month))").unwrap(),
             per_hectare: Regex::new(r"(\d+(?:\.\d+)?)?\s*(?:مليون|ملاين|ملايين)\s*(?:لل?هكتار|في\s*الهكتار)").unwrap(),
             colloquial,
         })
@@ -409,5 +412,38 @@ mod tests {
         assert_eq!(l.read_text("Terrain 200m² prix 15 M DA", Some("أرض")).0, Some(1500.0));
         assert_eq!(l.read_text("بلاط فورم
 170 ملبيون", None).0, Some(170.0));
+    }
+
+    /// 2.13.0: the spellings 2.12.0 missed. Each line fails if its alternative is
+    /// removed from `per_month`, which is the behaviour this test exists to pin.
+    #[test]
+    fn rent_periods_in_every_spelling_are_not_sale_prices() {
+        let l = lx();
+        let n = |s: &str| s.split('\n').map(normalize_arabic_letters).collect::<Vec<_>>().join("\n");
+        let cases: [(&str, &str); 9] = [
+            ("chaque mois", "Loyer 40 millions chaque mois"),
+            ("tous les mois", "Loyer 40 millions tous les mois"),
+            ("chaque année", "Loyer 40 millions chaque année"),
+            ("للسنة", "كراء 40 مليون للسنة"),
+            ("في السنة", "كراء 40 مليون في السنة"),
+            ("سنوياً", "كراء 40 مليون سنوياً"),
+            ("per week", "Rent 40 million per week"),
+            ("a month", "Rent 40 million a month"),
+            ("each month", "Rent 40 million each month"),
+        ];
+        for (label, text) in cases {
+            assert_eq!(l.read_text(&n(text), None).0, None, "{label} is a rent, not a sale price");
+        }
+        // Without the shadda, which is how it is typed most of the time.
+        assert_eq!(l.read_text(&n("كراء 40 مليون سنويا"), None).0, None, "سنويا without shadda");
+        // Case-insensitive Latin periods.
+        assert_eq!(l.read_text("Loyer 40 millions Par Mois", None).0, None, "Par Mois");
+        assert_eq!(l.read_text("Loyer 40 millions L'année", None).0, None, "L'année");
+        // A mixed listing keeps its sale price: the rent clause is removed, not the sale.
+        assert_eq!(
+            l.read_text(&n("Terrain 2 milliards à vendre, location 40 millions par mois"), Some("أرض")).0,
+            Some(2000.0),
+            "the rent clause must not take the sale price with it"
+        );
     }
 }
