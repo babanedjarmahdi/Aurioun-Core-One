@@ -9,6 +9,7 @@ pub mod config;
 pub mod conversation;
 pub mod engine;
 pub mod error;
+pub mod feedback;
 pub mod hw;
 pub mod logic;
 pub mod manifest;

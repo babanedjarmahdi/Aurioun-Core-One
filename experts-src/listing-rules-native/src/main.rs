@@ -86,10 +86,15 @@ impl Server {
         };
         // 2.3.0+: the agency vocabulary (model/property-types.json + model/prices.json).
         let lexicon = (std::fs::read_to_string(self.model_dir.join("property-types.json")), std::fs::read_to_string(self.model_dir.join("prices.json")));
-        self.rules = Some(match lexicon {
+        let mut loaded = match lexicon {
             (Ok(types), Ok(prices)) => rules.with_lexicon(&types, &prices).map_err(|e| fail("NOT_READY", e))?,
             _ => rules,
-        });
+        };
+        let promoted_path = self.model_dir.join("promoted-corrections.json");
+        if let Ok(promoted_json) = std::fs::read_to_string(&promoted_path) {
+            loaded = loaded.with_promoted(&promoted_json).map_err(|e| fail("NOT_READY", e))?;
+        }
+        self.rules = Some(loaded);
         Ok((t0.elapsed().as_secs_f64() * 1e4).round() / 10.0)
     }
 
