@@ -20,3 +20,4 @@ experts-src/text-encoder-native/tests/parity.jsonl
 
 # ACO call trace written by the training harness at runtime.
 training/.aco-call.json
+target-sec/
