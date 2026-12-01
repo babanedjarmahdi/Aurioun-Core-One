@@ -32,9 +32,9 @@ consumes ACO. Work there follows its own `AGENTS.md`; do not mix the two in one 
    files, `data/models/active.json` files, and published editions must keep working;
    new fields are additive and optional. If you change a schema, add a migration or
    a reader that tolerates the old shape, and test it.
-6. **Editions are copies.** `dist/editions/terraflow/**` is generated output committed
-   for publishing. After changing `config/` or `experts/`, regenerate the edition and
-   update both copies in the same commit — never hand-edit only one.
+6. **Editions are generated, not committed.** `dist/` is git-ignored: an edition is
+   rebuilt locally from `config/` and `experts/` when publishing, and no edition file
+   belongs in a commit. Never hand-edit an edition copy; change the source and rebuild.
 7. **No secrets, no absolute paths in tracked files.** Machine-local paths belong in
    `data/` (git-ignored) or state files, never in `config/` or source.
 8. **Fail closed and loudly.** A component that cannot start must answer `NOT_READY`
@@ -98,7 +98,8 @@ Shell rules learned the hard way:
       (state the test or the command that proves it).
 - [ ] Docs updated in the same branch: `docs/LANGUAGE_MODELS.md` / `docs/DEPENDENCIES.md`
       when a dependency, artifact, or runtime parameter changes.
-- [ ] Edition regenerated if `config/` or `experts/` changed.
+- [ ] Edition rebuilt and smoke-checked if `config/` or `experts/` changed (it is
+      not committed; `dist/` is ignored).
 - [ ] Rollback path stated in one paragraph.
 - [ ] No secret, no machine path, no disabled test in the diff.
 

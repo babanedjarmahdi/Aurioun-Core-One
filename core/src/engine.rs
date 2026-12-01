@@ -1532,6 +1532,23 @@ impl Engine {
             .collect();
         Ok(json!({"entries": entries}))
     }
+
+    pub fn feedback_queue(&self) -> Result<Value> {
+        crate::feedback::queue(&self.cfg)
+    }
+
+    pub fn feedback_verify(&self, id: &str, reason: &str, actor: &str) -> Result<Value> {
+        crate::feedback::verify(&self.cfg, id, reason, actor)
+    }
+
+    pub fn feedback_reject(&self, id: &str, reason: &str, actor: &str) -> Result<Value> {
+        crate::feedback::reject(&self.cfg, id, reason, actor)
+    }
+
+    pub fn feedback_promote(&self, since: &str) -> Result<Value> {
+        let root = self.project_root();
+        crate::feedback::promote(&self.cfg, &root, since)
+    }
 }
 
 #[cfg(test)]

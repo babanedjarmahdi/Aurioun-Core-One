@@ -141,8 +141,9 @@ itself (router, number of experts) is what you want to change.
 | `granite-4.0-h-tiny` | 7 B / 1 B | 64 (6) | 12 incl. ar, fr | 4035 MB | 4500 |
 
 `ram_mb` figures are estimates (`"measured": false`) until measured on each machine.
-Runtime: llama.cpp `b12521`, `llama-b12521-bin-win-cpu-x64.zip` (CPU build that selects
-its SSE/AVX/AVX2 code path at run time).
+Runtime: llama.cpp `b12521`:
+- CPU (default): `llama-b12521-bin-win-cpu-x64.zip` (CPU build that selects its SSE/AVX/AVX2 code path at run time).
+- CUDA (optional, when an NVIDIA GPU + driver is detected and `language_model.gpu` is `"auto"`, the default): `llama-b12521-bin-win-cuda-13.5-x64.zip` + `cudart-llama-bin-win-cuda-13.5-x64.zip` unpacked into the same CUDA runtime directory, launched with `-ngl 99`. Set `language_model.gpu = "off"` to force CPU. If the CUDA server exits during load, `llm-local` automatically restarts the CPU variant within the same request and marks the response `cpu-fallback`.
 
 ## Tasks and order lists
 

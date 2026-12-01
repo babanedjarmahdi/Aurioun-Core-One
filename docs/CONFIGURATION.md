@@ -29,7 +29,7 @@ The Core runs with no configuration file. To change anything, create
 
 See `docs/LANGUAGE_MODELS.md` for how the choice is made and how to add your own model.
 | `permissions.fs_read` / `fs_write` | `["data/files"]` | Folders components may read / write (writes need approval and are backed up to `data/backups`) |
-| `permissions.net` | `{"enabled": false, "hosts": []}` | Internet for web, telegram-pc; `hosts` limits api.call and watchers; local / private addresses only when listed |
+| `permissions.net` | `{"enabled": false, "hosts": []}` | Internet for web, telegram-pc; `hosts` is an allowlist for `api.call` and watchers (empty = nothing allowed for `api.call` and `url.watch`, previously any public host; `web.search` and `web.fetch` stay GET-only for any public host; local / private addresses only when listed) |
 | `permissions.db` | off | `connections` (name → `postgres://…`), `allow_writes` |
 | `permissions.desktop` | off | Mouse, keyboard, screen, windows, starting `apps` (empty = any found) |
 | `permissions.exec` | off | Reserved for running programs |

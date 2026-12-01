@@ -76,8 +76,8 @@ pub struct Permissions {
 #[serde(default, deny_unknown_fields)]
 pub struct NetGrant {
     pub enabled: bool,
-    /// Hosts allowed for `api.call` and watchers; empty = any host (search and fetch are
-    /// always limited to GET).
+    /// Hosts allowed for `api.call` and watchers; empty = nothing allowed (search and
+    /// fetch stay GET-only for any public host).
     pub hosts: Vec<String>,
 }
 
@@ -184,6 +184,8 @@ pub struct LanguageModelConfig {
     /// Answer requests nothing else understands with the language model (marked
     /// unverified) instead of abstaining.
     pub fallback: bool,
+    /// GPU offloading: `"auto"` (use CUDA when an NVIDIA GPU is present) or `"off"`.
+    pub gpu: String,
 }
 
 impl Default for LanguageModelConfig {
@@ -199,6 +201,7 @@ impl Default for LanguageModelConfig {
             context: 0,
             threads: 0,
             fallback: true,
+            gpu: "auto".into(),
         }
     }
 }
@@ -269,6 +272,11 @@ impl Config {
         if !["required", "none"].contains(&cfg.permissions.approval.as_str()) {
             return err(ErrorCode::BadRequest, "permissions.approval must be \"required\" or \"none\"");
         }
+        let gpu = cfg.language_model.gpu.trim().to_ascii_lowercase();
+        if !["auto", "off"].contains(&gpu.as_str()) {
+            return err(ErrorCode::BadRequest, "language_model.gpu must be \"auto\" or \"off\"");
+        }
+        cfg.language_model.gpu = gpu;
         for v in cfg.runtimes.values_mut() {
             if v.contains('/') || v.contains('\\') {
                 *v = resolve(root, Path::new(v)).to_string_lossy().into_owned();
@@ -300,6 +308,17 @@ impl Config {
 
 fn valid_edition(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Startup warnings for `permissions.net` (emitted once at Core startup).
+pub fn net_warnings(net: &NetGrant) -> Vec<String> {
+    if net.enabled && net.hosts.is_empty() {
+        vec![
+            "warning: permissions.net.enabled is true with empty permissions.net.hosts; api.call and url.watch will refuse every host (add allowed hosts to permissions.net.hosts; web.search and web.fetch remain GET-only for public hosts)".to_string(),
+        ]
+    } else {
+        Vec::new()
+    }
 }
 
 fn resolve(root: &Path, p: &Path) -> PathBuf {
@@ -363,5 +382,37 @@ mod tests {
         let refused = Config::load(&short, None).unwrap_err();
         assert!(refused.message.contains("api_token must be at least"), "{refused:?}");
         let _ = std::fs::remove_dir_all(&short);
+    }
+
+    #[test]
+    fn net_warnings_warns_only_when_enabled_with_empty_hosts() {
+        let warn_case = NetGrant { enabled: true, hosts: vec![] };
+        let warnings = net_warnings(&warn_case);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("permissions.net.hosts"));
+        assert!(warnings[0].contains("api.call"));
+        assert!(warnings[0].contains("url.watch"));
+
+        let listed_case = NetGrant { enabled: true, hosts: vec!["example.com".into()] };
+        assert!(net_warnings(&listed_case).is_empty());
+
+        let disabled_case = NetGrant { enabled: false, hosts: vec![] };
+        assert!(net_warnings(&disabled_case).is_empty());
+    }
+
+    #[test]
+    fn language_model_gpu_defaults_to_auto_and_validates() {
+        let old: LanguageModelConfig = serde_json::from_str(r#"{"model": "auto"}"#).unwrap();
+        assert_eq!(old.gpu, "auto");
+
+        let off: LanguageModelConfig = serde_json::from_str(r#"{"gpu": "off"}"#).unwrap();
+        assert_eq!(off.gpu, "off");
+
+        let tmp = std::env::temp_dir().join(format!("aco-cfg-bad-gpu-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("config")).unwrap();
+        std::fs::write(tmp.join("config").join("aurioun.json"), r#"{"language_model": {"gpu": "vulkan"}}"#).unwrap();
+        let e = Config::load(&tmp, None).unwrap_err();
+        assert!(e.message.contains("language_model.gpu"), "{e:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

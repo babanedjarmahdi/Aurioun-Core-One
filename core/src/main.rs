@@ -31,6 +31,10 @@ Components
   diagnose                         start, load and health-check every component
   approvals                        writing actions waiting for approval
   approve <id> | reject <id>       run or drop a pending action
+  feedback queue [--json]          pending reader corrections
+  feedback verify <id> --reason R  mark a correction verified (or --actor NAME)
+  feedback reject <id> --reason R  mark a correction rejected
+  feedback promote --since DATE    promote verified corrections to a new package version
   events [n]                       last events from components (needs a running server
                                    for live sources; shows this process's otherwise)
 
@@ -106,6 +110,9 @@ fn main() {
         .or_else(|| std::env::current_exe().ok().and_then(|e| config::find_root(e.parent()?)))
         .unwrap_or_else(|| PathBuf::from("."));
     let cfg = Config::load(&root, cfg_file.as_deref()).unwrap_or_else(|e| fail(e));
+    for w in config::net_warnings(&cfg.permissions.net) {
+        eprintln!("{w}");
+    }
     let engine = Arc::new(Engine::new(cfg.clone()).unwrap_or_else(|e| fail(e)));
     engine.attach();
     let rest = &args[1..];
@@ -150,6 +157,47 @@ fn main() {
             ok(r);
         }
         "reject" => ok(engine.reject(need(rest, 0, "approval id"))),
+        "feedback" => {
+            let flag = |name: &str| -> Option<String> {
+                rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned()
+            };
+            match rest.first().map(String::as_str) {
+                Some("queue") => ok(engine.feedback_queue()),
+                Some("verify") => {
+                    let id = need(rest, 1, "feedback id");
+                    let reason = flag("--reason").unwrap_or_else(|| {
+                        eprintln!("missing --reason <text>\n\n{USAGE}");
+                        std::process::exit(2);
+                    });
+                    let actor = flag("--actor").unwrap_or_else(|| "operator".into());
+                    ok(engine.feedback_verify(id, &reason, &actor))
+                }
+                Some("reject") => {
+                    let id = need(rest, 1, "feedback id");
+                    let reason = flag("--reason").unwrap_or_else(|| {
+                        eprintln!("missing --reason <text>\n\n{USAGE}");
+                        std::process::exit(2);
+                    });
+                    let actor = flag("--actor").unwrap_or_else(|| "operator".into());
+                    ok(engine.feedback_reject(id, &reason, &actor))
+                }
+                Some("promote") => {
+                    let since = flag("--since").unwrap_or_else(|| {
+                        eprintln!("missing --since <date>\n\n{USAGE}");
+                        std::process::exit(2);
+                    });
+                    ok(engine.feedback_promote(&since))
+                }
+                Some(other) => {
+                    eprintln!("unknown feedback command '{other}'\n\n{USAGE}");
+                    std::process::exit(2);
+                }
+                None => {
+                    eprintln!("missing feedback subcommand\n\n{USAGE}");
+                    std::process::exit(2);
+                }
+            }
+        }
         "events" => print(&engine.events(rest.first().and_then(|n| n.parse().ok()).unwrap_or(20))),
         "models" => match rest.first().map(String::as_str) {
             None | Some("list") => ok(engine.models()),
