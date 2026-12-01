@@ -106,6 +106,9 @@ fn main() {
         .or_else(|| std::env::current_exe().ok().and_then(|e| config::find_root(e.parent()?)))
         .unwrap_or_else(|| PathBuf::from("."));
     let cfg = Config::load(&root, cfg_file.as_deref()).unwrap_or_else(|e| fail(e));
+    for w in config::net_warnings(&cfg.permissions.net) {
+        eprintln!("{w}");
+    }
     let engine = Arc::new(Engine::new(cfg.clone()).unwrap_or_else(|e| fail(e)));
     engine.attach();
     let rest = &args[1..];

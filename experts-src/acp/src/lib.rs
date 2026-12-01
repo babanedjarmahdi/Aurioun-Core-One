@@ -274,9 +274,11 @@ impl Grant {
     pub fn net(&self) -> bool {
         !self.raw["net"].is_null()
     }
-    pub fn net_host_allowed(&self, host: &str) -> bool {
+    /// Whether `host` is explicitly listed in `permissions.net.hosts` (exact or `.host`
+    /// suffix); empty = nothing listed.
+    pub fn net_host_listed(&self, host: &str) -> bool {
         let hosts: Vec<&str> = self.raw["net"]["hosts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        self.net() && (hosts.is_empty() || hosts.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))))
+        self.net() && hosts.iter().any(|h| !h.is_empty() && (host == *h || host.ends_with(&format!(".{h}"))))
     }
 
     /// Resolve `p` (relative = first readable root) and require it inside `roots`.
@@ -596,5 +598,19 @@ mod tests {
 
         let ok = core.call("g.h", json!({})).unwrap();
         assert_eq!(ok["ok"], 42);
+    }
+
+    #[test]
+    fn net_host_listed_denies_empty_and_matches_exact_or_subdomain() {
+        let empty = Grant { raw: json!({"net": {"hosts": []}}), ..Default::default() };
+        assert!(!empty.net_host_listed("example.com"));
+
+        let listed = Grant { raw: json!({"net": {"hosts": ["example.com"]}}), ..Default::default() };
+        assert!(listed.net_host_listed("example.com"));
+        assert!(listed.net_host_listed("api.example.com"));
+        assert!(!listed.net_host_listed("notexample.com"));
+
+        let disabled = Grant { raw: json!({}), ..Default::default() };
+        assert!(!disabled.net_host_listed("example.com"));
     }
 }

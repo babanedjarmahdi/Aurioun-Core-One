@@ -589,7 +589,7 @@ fn check_url_with_grant(grant: &Grant, url: &str, api: bool) -> Result<()> {
     if private_host(h) && !listed {
         return invalid(format!("{h} is a local or private address; add it to permissions.net.hosts to allow it"));
     }
-    if api && !grant.net_host_allowed(h) {
+    if api && !grant.net_host_listed(h) {
         return invalid(format!("{h} is not in permissions.net.hosts"));
     }
     Ok(())
@@ -1375,5 +1375,72 @@ mod tests {
         drop(wt);
         assert!(wt_t0.elapsed() < Duration::from_secs(1));
         assert!(exited.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn api_call_and_watch_denied_when_net_hosts_empty() {
+        let g = test_grant(vec![]);
+        let err = check_url_with_grant(&g, "https://example.com/hook", true).unwrap_err();
+        assert_eq!(err.code, "INVALID_INPUT");
+        assert_eq!(err.message, "example.com is not in permissions.net.hosts");
+
+        let mut sent = false;
+        let post_err = http_follow(
+            "POST",
+            "https://example.com/hook",
+            &[],
+            Some("{\"ok\":true}"),
+            10,
+            |u| check_url_with_grant(&g, u, true),
+            |_, _, _, _, _| {
+                sent = true;
+                unreachable!("must not send POST when host is not listed")
+            },
+        )
+        .unwrap_err();
+        assert!(!sent);
+        assert_eq!(post_err.code, "INVALID_INPUT");
+        assert_eq!(post_err.message, "example.com is not in permissions.net.hosts");
+    }
+
+    #[test]
+    fn api_call_allows_listed_host_and_subdomain_and_checks_redirects() {
+        let g = test_grant(vec!["example.com"]);
+        assert!(check_url_with_grant(&g, "https://example.com/v1", true).is_ok());
+        assert!(check_url_with_grant(&g, "https://api.example.com/v1", true).is_ok());
+
+        let denied = check_url_with_grant(&g, "https://notexample.com/v1", true).unwrap_err();
+        assert_eq!(denied.code, "INVALID_INPUT");
+        assert_eq!(denied.message, "notexample.com is not in permissions.net.hosts");
+
+        // Redirect from listed host to unlisted host is blocked before fetching hop 1.
+        let mut calls = Vec::new();
+        let redir_err = http_follow(
+            "POST",
+            "https://example.com/start",
+            &[],
+            Some("{}"),
+            10,
+            |u| check_url_with_grant(&g, u, true),
+            |_, u, _, _, _| {
+                calls.push(u.to_string());
+                Ok(RawResp {
+                    status: 302,
+                    body: String::new(),
+                    content_type: String::new(),
+                    location: Some("https://evil.org/steal".into()),
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls, vec!["https://example.com/start"]);
+        assert_eq!(redir_err.code, "INVALID_INPUT");
+        assert_eq!(redir_err.message, "evil.org is not in permissions.net.hosts");
+    }
+
+    #[test]
+    fn public_get_fetch_unaffected_when_net_hosts_empty() {
+        let g = test_grant(vec![]);
+        assert!(check_url_with_grant(&g, "https://example.com/search?q=test", false).is_ok());
     }
 }

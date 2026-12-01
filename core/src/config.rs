@@ -76,8 +76,8 @@ pub struct Permissions {
 #[serde(default, deny_unknown_fields)]
 pub struct NetGrant {
     pub enabled: bool,
-    /// Hosts allowed for `api.call` and watchers; empty = any host (search and fetch are
-    /// always limited to GET).
+    /// Hosts allowed for `api.call` and watchers; empty = nothing allowed (search and
+    /// fetch stay GET-only for any public host).
     pub hosts: Vec<String>,
 }
 
@@ -302,6 +302,17 @@ fn valid_edition(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Startup warnings for `permissions.net` (emitted once at Core startup).
+pub fn net_warnings(net: &NetGrant) -> Vec<String> {
+    if net.enabled && net.hosts.is_empty() {
+        vec![
+            "warning: permissions.net.enabled is true with empty permissions.net.hosts; api.call and url.watch will refuse every host (add allowed hosts to permissions.net.hosts; web.search and web.fetch remain GET-only for public hosts)".to_string(),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 fn resolve(root: &Path, p: &Path) -> PathBuf {
     if p.is_absolute() {
         p.to_path_buf()
@@ -363,5 +374,21 @@ mod tests {
         let refused = Config::load(&short, None).unwrap_err();
         assert!(refused.message.contains("api_token must be at least"), "{refused:?}");
         let _ = std::fs::remove_dir_all(&short);
+    }
+
+    #[test]
+    fn net_warnings_warns_only_when_enabled_with_empty_hosts() {
+        let warn_case = NetGrant { enabled: true, hosts: vec![] };
+        let warnings = net_warnings(&warn_case);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("permissions.net.hosts"));
+        assert!(warnings[0].contains("api.call"));
+        assert!(warnings[0].contains("url.watch"));
+
+        let listed_case = NetGrant { enabled: true, hosts: vec!["example.com".into()] };
+        assert!(net_warnings(&listed_case).is_empty());
+
+        let disabled_case = NetGrant { enabled: false, hosts: vec![] };
+        assert!(net_warnings(&disabled_case).is_empty());
     }
 }
