@@ -184,6 +184,8 @@ pub struct LanguageModelConfig {
     /// Answer requests nothing else understands with the language model (marked
     /// unverified) instead of abstaining.
     pub fallback: bool,
+    /// GPU offloading: `"auto"` (use CUDA when an NVIDIA GPU is present) or `"off"`.
+    pub gpu: String,
 }
 
 impl Default for LanguageModelConfig {
@@ -199,6 +201,7 @@ impl Default for LanguageModelConfig {
             context: 0,
             threads: 0,
             fallback: true,
+            gpu: "auto".into(),
         }
     }
 }
@@ -269,6 +272,11 @@ impl Config {
         if !["required", "none"].contains(&cfg.permissions.approval.as_str()) {
             return err(ErrorCode::BadRequest, "permissions.approval must be \"required\" or \"none\"");
         }
+        let gpu = cfg.language_model.gpu.trim().to_ascii_lowercase();
+        if !["auto", "off"].contains(&gpu.as_str()) {
+            return err(ErrorCode::BadRequest, "language_model.gpu must be \"auto\" or \"off\"");
+        }
+        cfg.language_model.gpu = gpu;
         for v in cfg.runtimes.values_mut() {
             if v.contains('/') || v.contains('\\') {
                 *v = resolve(root, Path::new(v)).to_string_lossy().into_owned();
@@ -390,5 +398,21 @@ mod tests {
 
         let disabled_case = NetGrant { enabled: false, hosts: vec![] };
         assert!(net_warnings(&disabled_case).is_empty());
+    }
+
+    #[test]
+    fn language_model_gpu_defaults_to_auto_and_validates() {
+        let old: LanguageModelConfig = serde_json::from_str(r#"{"model": "auto"}"#).unwrap();
+        assert_eq!(old.gpu, "auto");
+
+        let off: LanguageModelConfig = serde_json::from_str(r#"{"gpu": "off"}"#).unwrap();
+        assert_eq!(off.gpu, "off");
+
+        let tmp = std::env::temp_dir().join(format!("aco-cfg-bad-gpu-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("config")).unwrap();
+        std::fs::write(tmp.join("config").join("aurioun.json"), r#"{"language_model": {"gpu": "vulkan"}}"#).unwrap();
+        let e = Config::load(&tmp, None).unwrap_err();
+        assert!(e.message.contains("language_model.gpu"), "{e:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

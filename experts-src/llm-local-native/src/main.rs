@@ -93,6 +93,8 @@ struct Loaded {
     port: u16,
     model: String,
     adapters: Vec<String>,
+    runtime_variant: String,
+    cpu_fallback: bool,
     /// The adapter the running server last computed a prompt under. llama.cpp caches prompt
     /// KV across requests by token ids alone, so a cached prompt computed with one LoRA scale
     /// must never be reused for another: the answer would be computed with the wrong weights.
@@ -116,27 +118,65 @@ fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
-fn start(state: &Value) -> Result<Loaded, AcpError> {
+fn parse_runtime_settings(state: &Value) -> (String, u32) {
+    let variant = state
+        .get("runtime_variant")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("cpu")
+        .to_string();
+    let gpu_layers = state.get("gpu_layers").and_then(Value::as_u64).unwrap_or(0) as u32;
+    (variant, gpu_layers)
+}
+
+fn should_pass_ngl(variant: &str, gpu_layers: u32) -> Option<u32> {
+    if variant == "cuda" && gpu_layers > 0 {
+        Some(gpu_layers)
+    } else {
+        None
+    }
+}
+
+fn fallback_server_plan(state: &Value, variant: &str) -> Option<(String, u32)> {
+    if variant != "cuda" {
+        return None;
+    }
+    if let Some(cpu) = state.get("cpu_server").and_then(Value::as_str).filter(|p| PathBuf::from(p).is_file()) {
+        return Some((cpu.to_string(), 0));
+    }
+    state
+        .get("server")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| (s.to_string(), 0))
+}
+
+fn start_with(state: &Value, server: &str, variant: &str, gpu_layers: u32, cpu_fallback: bool) -> Result<Loaded, AcpError> {
     let s = |k: &str| state.get(k).and_then(Value::as_str).map(String::from);
-    let (Some(model), Some(path), Some(server)) = (s("model"), s("path"), s("server")) else {
+    let (Some(model), Some(path)) = (s("model"), s("path")) else {
         return Err(fail("NOT_READY", "active model state is incomplete; run: aurioun models pull"));
     };
     if !PathBuf::from(&path).is_file() {
         return Err(fail("NOT_READY", format!("model file missing: {path}; run: aurioun models pull {model}")));
     }
-    if !PathBuf::from(&server).is_file() {
+    if !PathBuf::from(server).is_file() {
         return Err(fail("NOT_READY", format!("llama.cpp server missing: {server}; run: aurioun models pull {model}")));
     }
     let ctx = state.get("context").and_then(Value::as_u64).unwrap_or(4096);
     let threads = state.get("threads").and_then(Value::as_u64).unwrap_or(2).max(1);
     let port = free_port().map_err(|e| fail("INTERNAL", format!("no free port: {e}")))?;
-    let mut cmd = Command::new(&server);
+    let mut cmd = Command::new(server);
     cmd.args(["-m", &path, "--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["-c", &ctx.to_string(), "-t", &threads.to_string(), "-np", "1"])
         // --no-repack: llama.cpp otherwise keeps a second, repacked copy of the weights
         // next to the memory-mapped file. Measured with granite-3.1-1b-a400m on an
         // i5-12400F: 1.63 GB -> 1.04 GB resident, 86 -> 88 tokens/s.
         .args(["--jinja", "--no-webui", "--no-repack"]);
+    let ngl = should_pass_ngl(variant, gpu_layers);
+    if let Some(n) = ngl {
+        cmd.args(["-ngl", &n.to_string(), "-lv", "4"]);
+    }
     let mut adapters = Vec::new();
     let mut files = Vec::new();
     for a in state.get("adapters").and_then(Value::as_array).into_iter().flatten() {
@@ -150,7 +190,7 @@ fn start(state: &Value) -> Result<Loaded, AcpError> {
         // 1 for the chosen adapter and 0 for the others.
         cmd.args(["--lora", &files.join(","), "--lora-init-without-apply"]);
     }
-    if let Some(dir) = PathBuf::from(&server).parent() {
+    if let Some(dir) = PathBuf::from(server).parent() {
         cmd.current_dir(dir);
     }
     // The server's own logs go to our stderr, which the Core writes to data/logs/llm-local.log.
@@ -160,9 +200,22 @@ fn start(state: &Value) -> Result<Loaded, AcpError> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    eprintln!("[llm-local] starting {server} for {model} on port {port} (ctx {ctx}, {threads} threads, {} adapters)", adapters.len());
+    let device = if ngl.is_some() { "gpu" } else { "cpu" };
+    eprintln!(
+        "[llm-local] starting {server} for {model} on port {port} (variant {variant}, -ngl {}, device {device}, ctx {ctx}, {threads} threads, {} adapters)",
+        ngl.unwrap_or(0),
+        adapters.len()
+    );
     let child = cmd.spawn().map_err(|e| fail("NOT_READY", format!("cannot start {server}: {e}")))?;
-    let mut loaded = Loaded { child, port, model, adapters, last_adapter: None };
+    let mut loaded = Loaded {
+        child,
+        port,
+        model,
+        adapters,
+        runtime_variant: variant.to_string(),
+        cpu_fallback,
+        last_adapter: None,
+    };
     let t0 = Instant::now();
     loop {
         if let Ok(Some(status)) = loaded.child.try_wait() {
@@ -177,6 +230,27 @@ fn start(state: &Value) -> Result<Loaded, AcpError> {
             return Err(fail("NOT_READY", format!("model did not become ready in {} s", LOAD_TIMEOUT.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn start(state: &Value) -> Result<Loaded, AcpError> {
+    let Some(server) = state.get("server").and_then(Value::as_str).map(String::from) else {
+        return Err(fail("NOT_READY", "active model state is incomplete; run: aurioun models pull"));
+    };
+    let (variant, gpu_layers) = parse_runtime_settings(state);
+    match start_with(state, &server, &variant, gpu_layers, false) {
+        Ok(loaded) => Ok(loaded),
+        Err(err) => {
+            if let Some((fb_server, fb_ngl)) = fallback_server_plan(state, &variant) {
+                eprintln!(
+                    "[llm-local] cpu-fallback: {variant} server failed during load ({}); restarting CPU variant ({fb_server}, -ngl {fb_ngl})",
+                    err.message
+                );
+                start_with(state, &fb_server, "cpu-fallback", fb_ngl, true)
+            } else {
+                Err(err)
+            }
+        }
     }
 }
 
@@ -362,7 +436,10 @@ impl Server {
             return Err(fail("INTERNAL", format!("language model answered HTTP {}: {}", r.status, r.body.chars().take(300).collect::<String>())));
         }
         let v: Value = serde_json::from_str(&r.body).map_err(|e| fail("INTERNAL", format!("bad JSON from the model server: {e}")))?;
-        parse_completion_response(&v, &l.model, elapsed)
+        let mut resp = parse_completion_response(&v, &l.model, elapsed)?;
+        resp["runtime_variant"] = json!(l.runtime_variant);
+        resp["cpu_fallback"] = json!(l.cpu_fallback);
+        Ok(resp)
     }
 }
 
@@ -388,6 +465,8 @@ fn handle(srv: &mut Server, req: &Value) -> Result<Value, AcpError> {
                 "loaded": alive,
                 "rss_mb": rss_mb,
                 "model": srv.loaded.as_ref().map(|l| l.model.clone()),
+                "runtime_variant": srv.loaded.as_ref().map(|l| l.runtime_variant.clone()),
+                "cpu_fallback": srv.loaded.as_ref().is_some_and(|l| l.cpu_fallback),
             }))
         }
         "load" => srv.load().map(|ms| json!({"loaded": true, "load_ms": ms})),
@@ -516,5 +595,22 @@ mod tests {
         assert_eq!(ok["model"], "granite");
         assert_eq!(ok["finish_reason"], "stop");
         assert_eq!(ok["tokens_per_s"], 40.3);
+    }
+
+    #[test]
+    fn runtime_settings_and_ngl_decision_preserve_old_state_compatibility() {
+        // Old active.json without runtime_variant or gpu_layers -> CPU / 0
+        let old_state = json!({"model": "granite-3.1-1b-a400m", "path": "m.gguf", "server": "s.exe"});
+        assert_eq!(parse_runtime_settings(&old_state), ("cpu".to_string(), 0));
+        assert_eq!(should_pass_ngl("cpu", 0), None);
+        assert_eq!(should_pass_ngl("cpu", 99), None);
+
+        let cuda_state = json!({"runtime_variant": "cuda", "gpu_layers": 99, "server": "cuda.exe"});
+        assert_eq!(parse_runtime_settings(&cuda_state), ("cuda".to_string(), 99));
+        assert_eq!(should_pass_ngl("cuda", 99), Some(99));
+        assert_eq!(should_pass_ngl("cuda", 0), None);
+
+        assert_eq!(fallback_server_plan(&old_state, "cpu"), None);
+        assert_eq!(fallback_server_plan(&cuda_state, "cuda"), Some(("cuda.exe".to_string(), 0)));
     }
 }

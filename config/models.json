@@ -11,7 +11,23 @@
                                                              "sha256":  "bd4e093bce292452248c318d4b176fbfebe1ca43a7f3779ebb3846fe7753653e",
                                                              "size":  25555594
                                                          }
-                                  }
+                                  },
+                    "variants":  {
+                                     "windows-x86_64-cuda":  [
+                                                                 {
+                                                                     "name":  "llama-b12521-bin-win-cuda-13.5-x64.zip",
+                                                                     "url":  "https://github.com/ggml-org/llama.cpp/releases/download/b12521/llama-b12521-bin-win-cuda-13.5-x64.zip",
+                                                                     "sha256":  "5ff596e1665cfa31a3657740a945f8d200cf494c644e67f981499b273bac6cdd",
+                                                                     "size":  228918500
+                                                                 },
+                                                                 {
+                                                                     "name":  "cudart-llama-bin-win-cuda-13.5-x64.zip",
+                                                                     "url":  "https://github.com/ggml-org/llama.cpp/releases/download/b12521/cudart-llama-bin-win-cuda-13.5-x64.zip",
+                                                                     "sha256":  "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+                                                                     "size":  426314199
+                                                                 }
+                                                             ]
+                                 }
                 },
     "models":  [
                    {
