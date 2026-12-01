@@ -1,7 +1,7 @@
-# TASK-005 — Hierarchical specialization: country and agency are data, not models
+# TASK-007 — Hierarchical specialization: country and agency are data, not models
 
 **Issued:** 2026-12-01 · **Branch to work from:** `aurioun/tools-experts-lora`
-**Agent branch:** `agent/task-005-region-packs`
+**Agent branch:** `agent/task-007-region-packs`
 **Reviewer:** re-runs §5 on the agent's branch.
 
 ---
