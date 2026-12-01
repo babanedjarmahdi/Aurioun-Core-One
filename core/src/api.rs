@@ -25,6 +25,10 @@
 //! | GET    | /v1/eval/results                       |                               |
 //! | POST   | /v1/eval/results                       | {"label": s, "report": {...}} |
 //! | GET    | /v1/audit?limit=200                    |                               |
+//! | GET    | /v1/feedback/queue                     |                               |
+//! | POST   | /v1/feedback/{id}/verify               | {"reason": s, "actor"?}       |
+//! | POST   | /v1/feedback/{id}/reject               | {"reason": s, "actor"?}       |
+//! | POST   | /v1/feedback/promote                   | {"since": s}                  |
 //! | POST   | /v1/shutdown                           |                               |
 //!
 //! Loopback only (`127.0.0.1`). When `api_token` (or `AURIOUN_API_TOKEN`) is set,
@@ -478,6 +482,19 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
             let limit = req.query.iter().find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse().ok()).unwrap_or(200);
             engine.audit_log(limit)
         }
+        ("GET", ["v1", "feedback", "queue"]) => engine.feedback_queue(),
+        ("POST", ["v1", "feedback", id, "verify"]) => body_str(req, "reason").and_then(|reason| {
+            let actor = req.body.get("actor").and_then(Value::as_str).unwrap_or("operator");
+            engine.feedback_verify(id, reason, actor)
+        }),
+        ("POST", ["v1", "feedback", id, "reject"]) => body_str(req, "reason").and_then(|reason| {
+            let actor = req.body.get("actor").and_then(Value::as_str).unwrap_or("operator");
+            engine.feedback_reject(id, reason, actor)
+        }),
+        ("POST", ["v1", "feedback", "promote"]) => {
+            let since = req.body.get("since").and_then(Value::as_str).unwrap_or("all");
+            engine.feedback_promote(since)
+        }
         ("POST", ["v1", "shutdown"]) => return (Ok(json!({"shutting_down": true})), true),
         _ => Err(CoreError::new(ErrorCode::NotFound, format!("no route {m} {}", req.path))),
     };
@@ -712,6 +729,34 @@ mod tests {
         assert!(res_audit.is_ok());
         let audit_val = res_audit.unwrap();
         assert!(audit_val["entries"].as_array().unwrap().iter().any(|e| e["event"] == "test_event"));
+
+        // 6. GET /v1/feedback/queue + POST /v1/feedback/{id}/verify
+        let exp = tmp.join("data").join("experts").join("real-estate");
+        std::fs::create_dir_all(&exp).unwrap();
+        let fb_id = crate::feedback::correction_id("فيلا 250م", "property_type", &json!("فيلا"));
+        std::fs::write(
+            exp.join("feedback.jsonl"),
+            format!("{}\n", json!({"id": fb_id, "at": 1700000000u64, "source": "crm-ui", "text": "فيلا 250م", "corrections": [{"field": "property_type", "chosen": "فيلا", "old_value": null}]})),
+        ).unwrap();
+        let (res_q, _) = handle(&engine, &Request {
+            method: "GET".into(),
+            path: "/v1/feedback/queue".into(),
+            query: vec![],
+            body: Value::Null,
+            host: None, origin: None, content_type: None, authorization: None,
+        });
+        let q_val = res_q.unwrap();
+        assert_eq!(q_val["pending"], 1);
+        assert_eq!(q_val["items"][0]["id"], fb_id);
+
+        let (res_v, _) = handle(&engine, &Request {
+            method: "POST".into(),
+            path: format!("/v1/feedback/{fb_id}/verify"),
+            query: vec![],
+            body: json!({"reason": "confirmed via api"}),
+            host: None, origin: None, content_type: None, authorization: None,
+        });
+        assert_eq!(res_v.unwrap()["state"], "verified");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

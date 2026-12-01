@@ -130,10 +130,80 @@ fn bounded_opt_str<'a>(obj: &'a Value, key: &str, max_chars: usize) -> std::resu
     }
 }
 
-/// 1.2.0 `listing.feedback`: a person's correction of what the readers found in a listing
+/// Minimal FIPS 180-4 SHA-256 hex digest so `real-estate` keeps its zero-crypto-dep build
+/// and produces the exact same deterministic correction ids as `core/src/feedback.rs`.
+fn sha256_hex(input: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut msg = input.to_vec();
+    let bit_len = (msg.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    h.iter().map(|w| format!("{w:08x}")).collect()
+}
+
+/// Deterministic 16-hex-char id for a normalized `(text, field, chosen)` correction.
+fn correction_id(text: &str, field: &str, chosen: &Value) -> String {
+    let norm_text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let norm_field = field.trim();
+    let norm_chosen = match chosen {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::Null => "null".to_string(),
+        other => other.to_string(),
+    };
+    let digest = sha256_hex(format!("{norm_text}\0{norm_field}\0{norm_chosen}").as_bytes());
+    digest[..16].to_string()
+}
+
+/// 1.2.0+ `listing.feedback`: a person's correction of what the readers found in a listing
 /// (a conflict they settled, or a field they changed before saving). Appended to
 /// `<expert_data>/feedback.jsonl` (falling back to `<data>/feedback.jsonl`), preserving the
-/// JSONL record shape (`at`, `source`, `text`, `corrections`).
+/// JSONL record shape (`id`, `at`, `source`, `text`, `corrections`). Re-recording the same
+/// correction is idempotent.
 fn feedback(input: &Value) -> Result {
     feedback_with_grant(input, &acp::Grant::from_env())
 }
@@ -187,16 +257,70 @@ fn feedback_with_grant(input: &Value, grant: &acp::Grant) -> Result {
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
         return bad("feedback file cannot be a symlink");
     }
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let mut line = json!({"at": stamp, "source": source, "text": text, "corrections": corrections});
-    if let Some(n) = note {
-        line["note"] = json!(n);
+
+    // Collect existing correction ids (including deriving ids for 1.2.0 lines that lack `id`).
+    let mut seen_ids = std::collections::HashSet::<String>::new();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        for raw_line in existing.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(val) = serde_json::from_str::<Value>(raw_line) else { continue };
+            if matches!(val.get("kind").and_then(Value::as_str), Some("verified" | "rejected")) {
+                continue;
+            }
+            if let Some(id) = val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                seen_ids.insert(id.to_string());
+            } else if let (Some(t), Some(arr)) = (val.get("text").and_then(Value::as_str), val.get("corrections").and_then(Value::as_array)) {
+                for c in arr {
+                    if let Some(f) = c.get("field").and_then(Value::as_str) {
+                        let ch = c.get("chosen").unwrap_or(&Value::Null);
+                        seen_ids.insert(correction_id(t, f, ch));
+                    }
+                }
+            }
+        }
     }
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut ids: Vec<String> = Vec::with_capacity(corrections.len());
+    let mut to_write: Vec<Value> = Vec::new();
+    for c in corrections {
+        let field = c.get("field").and_then(Value::as_str).unwrap_or("");
+        let chosen = c.get("chosen").unwrap_or(&Value::Null);
+        let id = correction_id(text, field, chosen);
+        ids.push(id.clone());
+        if seen_ids.insert(id.clone()) {
+            let mut line = json!({"id": id, "at": stamp, "source": source, "text": text, "corrections": [c]});
+            if let Some(n) = note {
+                line["note"] = json!(n);
+            }
+            to_write.push(line);
+        }
+    }
+
+    if to_write.is_empty() {
+        return Ok(json!({
+            "recorded": 0,
+            "duplicate": true,
+            "id": ids[0],
+            "ids": ids,
+            "file": "feedback.jsonl",
+            "side_effect": false
+        }));
+    }
+
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)
         .map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
-    writeln!(f, "{line}").map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
-    Ok(json!({"recorded": corrections.len(), "file": "feedback.jsonl", "side_effect": true}))
+    for line in &to_write {
+        writeln!(f, "{line}").map_err(|e| acp::Error { code: "INTERNAL", message: e.to_string() })?;
+    }
+    Ok(json!({
+        "recorded": to_write.len(),
+        "duplicate": false,
+        "id": ids[0],
+        "ids": ids,
+        "file": "feedback.jsonl",
+        "side_effect": true
+    }))
 }
 
 /// The workbook name: the attachment's own name (or a given one) with `.xlsx`, confined to
@@ -625,5 +749,49 @@ mod tests {
         assert_eq!(ok["readings"][0]["price_in_million"], 4000.0);
         assert_eq!(ok["readings"][0]["phone"], "0661234567");
         assert_eq!(ok["readings"][0]["confidence"], 0.7);
+    }
+
+    #[test]
+    fn feedback_returns_stable_id_and_is_idempotent() {
+        let tmp = temp_dir("fb-idemp");
+        let g = acp::Grant { raw: json!({"expert_data": tmp.to_string_lossy()}), ..Default::default() };
+        let payload = json!({
+            "text": "فيلا للبيع 300 متر السعر 4 ملايير",
+            "source": "crm-ui",
+            "corrections": [{"field": "property_type", "chosen": "فيلا", "reason": "settled conflict"}]
+        });
+        let r1 = feedback_with_grant(&payload, &g).unwrap();
+        assert_eq!(r1["recorded"], 1);
+        assert_eq!(r1["duplicate"], false);
+        assert_eq!(r1["side_effect"], true);
+        let id = r1["id"].as_str().unwrap().to_string();
+        assert_eq!(id.len(), 16);
+        assert_eq!(r1["ids"][0], id);
+
+        // Re-recording the exact same correction is idempotent: 0 recorded, same id, 1 line in file.
+        let r2 = feedback_with_grant(&payload, &g).unwrap();
+        assert_eq!(r2["recorded"], 0);
+        assert_eq!(r2["duplicate"], true);
+        assert_eq!(r2["side_effect"], false);
+        assert_eq!(r2["id"], id);
+        let written = std::fs::read_to_string(tmp.join("feedback.jsonl")).unwrap();
+        assert_eq!(written.lines().count(), 1);
+
+        // Pre-existing 1.2.0 line without `id` also prevents duplicate append.
+        let legacy_path = tmp.join("legacy");
+        std::fs::create_dir_all(&legacy_path).unwrap();
+        let legacy_file = legacy_path.join("feedback.jsonl");
+        std::fs::write(
+            &legacy_file,
+            "{\"at\":1700000000,\"source\":\"crm-ui\",\"text\":\"فيلا للبيع 300 متر السعر 4 ملايير\",\"corrections\":[{\"field\":\"property_type\",\"chosen\":\"فيلا\"}]}\n",
+        ).unwrap();
+        let g_legacy = acp::Grant { raw: json!({"expert_data": legacy_path.to_string_lossy()}), ..Default::default() };
+        let r3 = feedback_with_grant(&payload, &g_legacy).unwrap();
+        assert_eq!(r3["recorded"], 0);
+        assert_eq!(r3["duplicate"], true);
+        assert_eq!(r3["id"], id);
+        assert_eq!(std::fs::read_to_string(&legacy_file).unwrap().lines().count(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

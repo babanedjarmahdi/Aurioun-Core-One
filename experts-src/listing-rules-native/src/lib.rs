@@ -282,6 +282,23 @@ pub struct Rules {
     places: Option<places::Places>,
     /// 2.3.0 agency vocabulary (types as written, price words, per-m² shorthand).
     lexicon: Option<lexicon::Lexicon>,
+    /// Verified feedback corrections promoted into a package version (`model/promoted-corrections.json`).
+    promoted: Vec<PromotedRule>,
+}
+
+#[derive(Debug, Clone)]
+struct PromotedRule {
+    text_norm: String,
+    field: String,
+    value: Value,
+}
+
+fn norm_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn leak_static(s: &str) -> &'static str {
+    Box::leak(s.to_string().into_boxed_str())
 }
 
 /// One extraction, with the fields the ACP server returns.
@@ -452,7 +469,27 @@ impl Rules {
             gazetteer: Gazetteer::load(),
             places: None,
             lexicon: None,
+            promoted: Vec::new(),
         }
+    }
+
+    /// Load verified feedback corrections from `model/promoted-corrections.json`.
+    pub fn with_promoted(mut self, promoted_json: &str) -> Result<Rules, String> {
+        let v: Value = serde_json::from_str(promoted_json).map_err(|e| format!("promoted-corrections.json: {e}"))?;
+        let arr = v.get("rules").and_then(Value::as_array).ok_or("promoted-corrections.json: missing 'rules' array")?;
+        for item in arr {
+            let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+            let field = item.get("field").and_then(Value::as_str).unwrap_or("");
+            let value = item.get("value").cloned().unwrap_or(Value::Null);
+            if !text.trim().is_empty() && !field.is_empty() {
+                self.promoted.push(PromotedRule {
+                    text_norm: norm_ws(text),
+                    field: field.to_string(),
+                    value,
+                });
+            }
+        }
+        Ok(self)
     }
 
     /// The 2.3.0 engine: the agency vocabulary from `model/property-types.json` and `model/prices.json`.
@@ -900,7 +937,46 @@ impl Rules {
             score = f64::min(0.98, score + 0.05);
         }
         score = 0.70 * score + 0.30 * agreement;
-        let confidence = (to_fixed4(score)).clamp(0.01, 0.99);
+        let mut confidence = (to_fixed4(score)).clamp(0.01, 0.99);
+
+        if !self.promoted.is_empty() {
+            let desc_norm = norm_ws(description);
+            for rule in &self.promoted {
+                if rule.text_norm == desc_norm {
+                    match rule.field.as_str() {
+                        "property_type" => {
+                            property_type = rule.value.as_str().map(leak_static);
+                        }
+                        "status" => {
+                            if let Some(s) = rule.value.as_str() {
+                                status = leak_static(s);
+                            }
+                        }
+                        "deed_type" => {
+                            if let Some(s) = rule.value.as_str() {
+                                deed_type = leak_static(s);
+                            }
+                        }
+                        "location" => {
+                            location = rule.value.as_str().map(String::from);
+                        }
+                        "area_m2" => {
+                            area_m2 = rule.value.as_f64();
+                        }
+                        "price_in_million" => {
+                            price_in_million = rule.value.as_f64();
+                        }
+                        "price_per_meter" => {
+                            price_per_meter = rule.value.as_f64();
+                        }
+                        _ => {}
+                    }
+                    if confidence < 0.95 {
+                        confidence = 0.95;
+                    }
+                }
+            }
+        }
 
         Extraction {
             property_type, status, deed_type, location, area_m2, price_in_million, price_per_meter, phone, confidence,
