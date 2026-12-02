@@ -96,7 +96,7 @@ fn resolve_feedback_path(cfg: &Config) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-fn is_operator(actor: &str) -> bool {
+pub(crate) fn is_operator(actor: &str) -> bool {
     let a = actor.trim();
     a.eq_ignore_ascii_case("operator") || a.to_ascii_lowercase().starts_with("operator:")
 }
@@ -433,27 +433,71 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn next_patch_version(base_dir: &Path, current: &str) -> Result<String> {
-    let parts: Vec<&str> = current.trim().split('.').collect();
-    if parts.len() != 3 {
-        return err(ErrorCode::Internal, format!("unexpected version '{current}'"));
+fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = s.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
     }
-    let major: u64 = parts[0].parse().map_err(|_| CoreError::new(ErrorCode::Internal, "invalid major version"))?;
-    let minor: u64 = parts[1].parse().map_err(|_| CoreError::new(ErrorCode::Internal, "invalid minor version"))?;
-    let mut patch: u64 = parts[2].parse().map_err(|_| CoreError::new(ErrorCode::Internal, "invalid patch version"))?;
+    Some((major, minor, patch))
+}
+
+/// Versions already published: every line of `HISTORY` and `ACTIVE`, plus every
+/// `major.minor.patch` directory on disk. This replaces the old hardcoded skips.
+fn known_versions(base_dir: &Path) -> std::collections::HashSet<String> {
+    let mut known = std::collections::HashSet::new();
+    for file in ["HISTORY", "ACTIVE"] {
+        if let Ok(text) = std::fs::read_to_string(base_dir.join(file)) {
+            for line in text.lines() {
+                let v = line.trim();
+                if parse_version(v).is_some() {
+                    known.insert(v.to_string());
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(base_dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if let Some(name) = entry.file_name().to_str() {
+                    if parse_version(name).is_some() {
+                        known.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    known
+}
+
+/// Bump the patch of `current` until it names no known version. Pure: the caller
+/// supplies the set, so the rule is unit-testable without touching the filesystem.
+fn next_free_patch(current: &str, known: &std::collections::HashSet<String>) -> Result<String> {
+    let (major, minor, start) = parse_version(current)
+        .ok_or_else(|| CoreError::new(ErrorCode::Internal, format!("unexpected version '{current}'")))?;
+    let mut patch = start;
     loop {
         patch += 1;
         let cand = format!("{major}.{minor}.{patch}");
-        // Never collide with 2.12.0 or 2.13.0 or any existing directory.
-        if cand != "2.12.0" && cand != "2.13.0" && !base_dir.join(&cand).exists() {
+        if !known.contains(&cand) {
             return Ok(cand);
         }
     }
 }
 
+fn next_patch_version(base_dir: &Path, current: &str) -> Result<String> {
+    next_free_patch(current, &known_versions(base_dir))
+}
+
 /// Promote verified corrections since `since` into a new `experts/listing-rules/<version>` package.
 /// Never edits an existing package in place; never promotes `pending` or `rejected` corrections.
-pub fn promote(cfg: &Config, root: &Path, since: &str) -> Result<Value> {
+pub fn promote(cfg: &Config, root: &Path, since: &str, actor: &str) -> Result<Value> {
+    let actor = actor.trim();
+    if actor.is_empty() {
+        return err(ErrorCode::BadRequest, "actor is required");
+    }
     let since_ts = parse_since(since)?;
     let parsed = load_log(cfg)?;
 
@@ -572,7 +616,7 @@ pub fn promote(cfg: &Config, root: &Path, since: &str) -> Result<Value> {
         cfg,
         json!({
             "event": "feedback.promote",
-            "actor": "operator",
+            "actor": actor,
             "from": prev_version,
             "to": new_version,
             "count": verified.len(),
@@ -711,7 +755,7 @@ mod tests {
         assert_eq!(verify(&cfg, &id_ok, "operator verified", "operator").unwrap()["state"], "verified");
         assert_eq!(reject(&cfg, &id_rej, "wrong type", "operator").unwrap()["state"], "rejected");
 
-        let prom = promote(&cfg, &root, "2023-01-01").unwrap();
+        let prom = promote(&cfg, &root, "2023-01-01", "operator").unwrap();
         assert_eq!(prom["promoted"], 1);
         assert_eq!(prom["to_version"], "2.12.1");
 
@@ -729,6 +773,91 @@ mod tests {
         assert!(reg.contains("دار عائلية 150م"));
         assert!(reg.contains("فيلا للبيع في وهران 300م"));
         assert!(!reg.contains(&id_rej));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn next_patch_version_skips_every_version_named_in_history_active_or_on_disk() {
+        // Pure rule: every version in the supplied set is skipped, regardless of which
+        // ones the old code hardcoded.
+        let known: std::collections::HashSet<String> =
+            ["3.0.1", "3.0.3"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(next_free_patch("3.0.0", &known).unwrap(), "3.0.2");
+        assert_eq!(next_free_patch("3.0.3", &known).unwrap(), "3.0.4");
+
+        // Filesystem rule: HISTORY, ACTIVE and existing package directories all count.
+        let base = std::env::temp_dir().join(format!(
+            "aco-fb-versions-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("HISTORY"), "2.11.0\n2.12.0\n2.12.1\n").unwrap();
+        std::fs::write(base.join("ACTIVE"), "2.12.1\n").unwrap();
+        std::fs::create_dir_all(base.join("2.12.2")).unwrap();
+        assert_eq!(next_patch_version(&base, "2.12.1").unwrap(), "2.12.3");
+
+        assert!(next_patch_version(&base, "not-a-version").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn promotion_writes_component_model_and_regression_for_a_verified_case() {
+        // A5: seed one verified correction, promote against a temp root, and prove the new
+        // version directory carries the bumped component.json, the promoted model and the
+        // generated regression case (the previous version stays untouched).
+        let (root, cfg) = temp_cfg("a5-e2e");
+        let exp = cfg.data_dir.join("experts").join("real-estate");
+        std::fs::create_dir_all(&exp).unwrap();
+
+        let pkg_base = root.join("experts").join("listing-rules");
+        let prev_dir = pkg_base.join("2.12.0");
+        std::fs::create_dir_all(prev_dir.join("model")).unwrap();
+        std::fs::write(pkg_base.join("ACTIVE"), "2.12.0\n").unwrap();
+        std::fs::write(pkg_base.join("HISTORY"), "2.11.0\n2.12.0\n").unwrap();
+        std::fs::write(
+            prev_dir.join("component.json"),
+            r#"{"id":"listing-rules","version":"2.12.0","description":"prev"}"#,
+        ).unwrap();
+
+        let text = "دار عائلية 150م";
+        let id = correction_id(text, "property_type", &json!("فيلا"));
+        let rec = json!({
+            "id": id,
+            "at": 1700000100u64,
+            "source": "crm-ui",
+            "text": text,
+            "corrections": [{"field": "property_type", "chosen": "فيلا"}]
+        });
+        std::fs::write(exp.join("feedback.jsonl"), format!("{rec}\n")).unwrap();
+        assert_eq!(verify(&cfg, &id, "operator verified", "operator").unwrap()["state"], "verified");
+
+        let prom = promote(&cfg, &root, "all", "operator").unwrap();
+        assert_eq!(prom["promoted"], 1);
+        assert_eq!(prom["to_version"], "2.12.1");
+        let new_dir = pkg_base.join(prom["to_version"].as_str().unwrap());
+
+        let comp: Value =
+            serde_json::from_str(&std::fs::read_to_string(new_dir.join("component.json")).unwrap()).unwrap();
+        assert_eq!(comp["version"], "2.12.1");
+        assert!(comp["description"].as_str().unwrap().contains("promoted 1 verified"));
+
+        let model: Value = serde_json::from_str(
+            &std::fs::read_to_string(new_dir.join("model").join("promoted-corrections.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(model["version"], "2.12.1");
+        assert_eq!(model["rules"][0]["id"], id);
+
+        let reg = std::fs::read_to_string(new_dir.join("tests").join("promoted_regression.jsonl")).unwrap();
+        let first: Value = serde_json::from_str(reg.lines().next().unwrap()).unwrap();
+        assert_eq!(first["kind"], "promoted");
+        assert_eq!(first["id"], id);
+        assert_eq!(first["expected"]["property_type"], "فيلا");
+        assert!(reg.contains("فيلا للبيع في وهران 300م"));
+
+        // The previous package is never edited in place.
+        assert!(!prev_dir.join("model").join("promoted-corrections.json").exists());
+        assert!(!prev_dir.join("tests").join("promoted_regression.jsonl").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

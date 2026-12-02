@@ -1545,9 +1545,9 @@ impl Engine {
         crate::feedback::reject(&self.cfg, id, reason, actor)
     }
 
-    pub fn feedback_promote(&self, since: &str) -> Result<Value> {
+    pub fn feedback_promote(&self, since: &str, actor: &str) -> Result<Value> {
         let root = self.project_root();
-        crate::feedback::promote(&self.cfg, &root, since)
+        crate::feedback::promote(&self.cfg, &root, since, actor)
     }
 }
 
