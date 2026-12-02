@@ -29,18 +29,31 @@ agency.
 
 ## 3. Behaviour required
 
-1. **Pack layout.** `lexicon/regions/<code>/` with `region.json` (`code`, `name`,
-   `version`, `parent`, `languages`), and the existing Algeria content moved there as
-   `dz` v1 **without behaviour change**. The old path keeps working (a shim or a
-   materialised copy) for one release.
+1. **Two layouts, both defined.** *Source:* `lexicon/regions/<code>/` holding
+   `region.json` (`code`, `name`, `version`, `parent`, `languages`),
+   `property-types.json` and `prices.json`; the Algeria content moves there as `dz`
+   v1 **byte-identical** (same git blob hashes, shown in the report), and
+   `lexicon/real-estate/` keeps working as a shim for one release.
+   *Package:* the expert reads only its own `model/` directory — today
+   `experts-src/listing-rules-native/src/main.rs` reads `places.json`,
+   `property-types.json` and `prices.json` flat from `model_dir`. A release therefore
+   copies the pack to `model/regions/<code>/`, and the loader resolves
+   `model/regions/<code>/` → flat `model/` (one-release fallback) → built-in defaults.
+   A test must prove an old package with a flat `model/` still loads.
 2. **Overlays.** `data/overlays/<workspace>/` with the same schema, restricted to
    additive keys (aliases, place names, price notes). An overlay can add and refine,
    never redefine a shared rule; a conflicting key is refused at load with the key name.
-3. **Resolution.** Deterministic order: base → region → overlay; the resolved chain is
-   reported in the response metadata (`packs: ["base@1", "dz@1", "ws_x@3"]`).
-4. **Second country.** Ship one non-Algeria pack as proof (minimal: types, generic price
-   expressions, no colloquial notes) and show the same listing read under both packs
-   with different, explainable output.
+3. **Resolution — the expert owns it.** The expert resolves the chain, because it owns
+   the lexicon. The Core writes `region` (default `"dz"`) and `overlay` (default none)
+   into the model state it already hands the expert (`data/models/active.json`, written
+   by `sync()` in `core/src/models.rs`) — no new channel, no new side file.
+   Deterministic order: base → region → overlay; the resolved chain is reported in the
+   response metadata (`packs: ["base@1", "dz@1", "ws_x@3"]`).
+4. **Second country — `fr`, minimal.** Ship `lexicon/regions/fr` (France) as the proof pack:
+   a handful of property types (`maison`, `appartement`, `terrain`), the same generic
+   price expressions the parser already reads, **no** Darija notes, no parser changes.
+   Show the same listing read under `dz` and `fr` with different, explainable output.
+   Do not add a second language's colloquial layer; that is a future pack, not this one.
 5. **Tests.** A pack can be added, removed and upgraded without touching Rust code;
    removing a pack falls back to base with a stated reason.
 
