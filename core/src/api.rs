@@ -26,9 +26,9 @@
 //! | POST   | /v1/eval/results                       | {"label": s, "report": {...}} |
 //! | GET    | /v1/audit?limit=200                    |                               |
 //! | GET    | /v1/feedback/queue                     |                               |
-//! | POST   | /v1/feedback/{id}/verify               | {"reason": s, "actor"?}       |
-//! | POST   | /v1/feedback/{id}/reject               | {"reason": s, "actor"?}       |
-//! | POST   | /v1/feedback/promote                   | {"since": s}                  |
+//! | POST   | /v1/feedback/{id}/verify               | {"reason": s, "actor": s}     |
+//! | POST   | /v1/feedback/{id}/reject               | {"reason": s, "actor": s}     |
+//! | POST   | /v1/feedback/promote                   | {"since": s, "actor": s}      |
 //! | POST   | /v1/shutdown                           |                               |
 //!
 //! Loopback only (`127.0.0.1`). When `api_token` (or `AURIOUN_API_TOKEN`) is set,
@@ -313,6 +313,38 @@ pub fn check_auth(cfg: &crate::config::Config, req: &Request) -> std::result::Re
     Ok(())
 }
 
+/// Operator actions are only meaningful when an API token protects them. Refuse clearly
+/// (and name the remedy) when none is configured, so a loopback caller cannot silently
+/// act as the operator.
+fn require_operator_token(cfg: &crate::config::Config, req: &Request) -> std::result::Result<(), String> {
+    let Some(expected) = cfg.effective_api_token() else {
+        return Err("operator actions require an API token, but none is configured; set api_token in config/aurioun.json (or AURIOUN_API_TOKEN), then send 'Authorization: Bearer <token>'".into());
+    };
+    let Some(given) = extract_bearer(req.authorization.as_deref()) else {
+        return Err("operator actions require 'Authorization: Bearer <api_token>' (set api_token in config/aurioun.json or AURIOUN_API_TOKEN if none is configured)".into());
+    };
+    if !const_time_token_eq(expected, given) {
+        return Err("operator action refused: the bearer token does not match the configured api_token".into());
+    }
+    Ok(())
+}
+
+/// Read the mandatory `actor` and, when the action is the operator's (or the route is
+/// operator-only, like promotion), require the configured bearer token.
+fn feedback_actor(cfg: &crate::config::Config, req: &Request, operator_only: bool) -> Result<String> {
+    let actor = req.body.get("actor").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if actor.is_empty() {
+        return Err(CoreError::new(
+            ErrorCode::BadRequest,
+            "body needs a non-empty string 'actor' (operator verification/rejection/promotion must name who is acting)",
+        ));
+    }
+    if operator_only || crate::feedback::is_operator(actor) {
+        require_operator_token(cfg, req).map_err(|why| CoreError::new(ErrorCode::Unauthorized, why))?;
+    }
+    Ok(actor.to_string())
+}
+
 fn respond_raw(stream: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) {
     let head = format!(
         "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n",
@@ -484,17 +516,17 @@ pub fn handle(engine: &Engine, req: &Request) -> (Result<Value>, bool) {
         }
         ("GET", ["v1", "feedback", "queue"]) => engine.feedback_queue(),
         ("POST", ["v1", "feedback", id, "verify"]) => body_str(req, "reason").and_then(|reason| {
-            let actor = req.body.get("actor").and_then(Value::as_str).unwrap_or("operator");
-            engine.feedback_verify(id, reason, actor)
+            let actor = feedback_actor(&engine.cfg, req, false)?;
+            engine.feedback_verify(id, reason, &actor)
         }),
         ("POST", ["v1", "feedback", id, "reject"]) => body_str(req, "reason").and_then(|reason| {
-            let actor = req.body.get("actor").and_then(Value::as_str).unwrap_or("operator");
-            engine.feedback_reject(id, reason, actor)
+            let actor = feedback_actor(&engine.cfg, req, false)?;
+            engine.feedback_reject(id, reason, &actor)
         }),
-        ("POST", ["v1", "feedback", "promote"]) => {
+        ("POST", ["v1", "feedback", "promote"]) => feedback_actor(&engine.cfg, req, true).and_then(|actor| {
             let since = req.body.get("since").and_then(Value::as_str).unwrap_or("all");
-            engine.feedback_promote(since)
-        }
+            engine.feedback_promote(since, &actor)
+        }),
         ("POST", ["v1", "shutdown"]) => return (Ok(json!({"shutting_down": true})), true),
         _ => Err(CoreError::new(ErrorCode::NotFound, format!("no route {m} {}", req.path))),
     };
@@ -749,14 +781,102 @@ mod tests {
         assert_eq!(q_val["pending"], 1);
         assert_eq!(q_val["items"][0]["id"], fb_id);
 
+        // No token is configured here, so a non-operator needs two independent confirmations.
+        let (res_v1, _) = handle(&engine, &Request {
+            method: "POST".into(),
+            path: format!("/v1/feedback/{fb_id}/verify"),
+            query: vec![],
+            body: json!({"reason": "confirmed via api", "actor": "llm-local"}),
+            host: None, origin: None, content_type: None, authorization: None,
+        });
+        assert_eq!(res_v1.unwrap()["state"], "pending");
         let (res_v, _) = handle(&engine, &Request {
             method: "POST".into(),
             path: format!("/v1/feedback/{fb_id}/verify"),
             query: vec![],
-            body: json!({"reason": "confirmed via api"}),
+            body: json!({"reason": "confirmed by rules", "actor": "real-estate"}),
             host: None, origin: None, content_type: None, authorization: None,
         });
         assert_eq!(res_v.unwrap()["state"], "verified");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn post_feedback(path: &str, body: Value, auth: Option<&str>) -> Request {
+        Request {
+            method: "POST".into(),
+            path: path.into(),
+            query: vec![],
+            body,
+            host: None,
+            origin: None,
+            content_type: Some("application/json".into()),
+            authorization: auth.map(String::from),
+        }
+    }
+
+    #[test]
+    fn feedback_actions_require_an_actor_and_an_operator_token() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aco-fb-auth-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let mut cfg = crate::config::Config::default();
+        cfg.experts_dir = tmp.join("experts");
+        cfg.data_dir = tmp.join("data");
+        cfg.source = tmp.join("config").join("aurioun.json");
+        let exp = cfg.data_dir.join("experts").join("real-estate");
+        std::fs::create_dir_all(&exp).unwrap();
+
+        let text = "فيلا 250م";
+        let id = crate::feedback::correction_id(text, "property_type", &json!("فيلا"));
+        let rec = json!({
+            "id": id, "at": 1700000000u64, "source": "crm-ui", "text": text,
+            "corrections": [{"field": "property_type", "chosen": "فيلا", "old_value": null}]
+        });
+        std::fs::write(exp.join("feedback.jsonl"), format!("{rec}\n")).unwrap();
+
+        // No token configured: an omitted actor is a bad request on every route.
+        let engine = Engine::new(cfg.clone()).unwrap();
+        let verify_path = format!("/v1/feedback/{id}/verify");
+        let reject_path = format!("/v1/feedback/{id}/reject");
+        for (path, body) in [
+            (verify_path.as_str(), json!({"reason": "x"})),
+            (reject_path.as_str(), json!({"reason": "x"})),
+            ("/v1/feedback/promote", json!({"since": "all"})),
+        ] {
+            let (res, _) = handle(&engine, &post_feedback(path, body, None));
+            assert_eq!(res.unwrap_err().code, ErrorCode::BadRequest, "actor must be mandatory on {path}");
+        }
+
+        // No token configured: an operator action is refused and names the remedy.
+        for (path, body) in [
+            (verify_path.as_str(), json!({"reason": "x", "actor": "OPERATOR"})),
+            (reject_path.as_str(), json!({"reason": "x", "actor": "Operator"})),
+            ("/v1/feedback/promote", json!({"since": "all", "actor": "operator"})),
+        ] {
+            let err = handle(&engine, &post_feedback(path, body, None)).0.unwrap_err();
+            assert_eq!(err.code, ErrorCode::Unauthorized, "operator must be refused without a token on {path}");
+            assert!(err.message.contains("api_token"), "remedy must name api_token: {}", err.message);
+        }
+
+        // Token configured: operator without the bearer is still refused.
+        let mut secured = cfg.clone();
+        secured.api_token = Some("feedback-token-123456".into());
+        let secured_engine = Engine::new(secured).unwrap();
+
+        let err = handle(&secured_engine, &post_feedback(&verify_path, json!({"reason": "x", "actor": "operator"}), None)).0.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthorized);
+        let err = handle(&secured_engine, &post_feedback(&verify_path, json!({"reason": "x", "actor": "operator"}), Some("Bearer wrong-token"))).0.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthorized);
+
+        // Correct bearer: the operator action succeeds, and the audit names the actor.
+        let (ok, _) = handle(&secured_engine, &post_feedback(&verify_path, json!({"reason": "ok", "actor": "operator"}), Some("Bearer feedback-token-123456")));
+        assert_eq!(ok.unwrap()["state"], "verified");
+        let (rej, _) = handle(&secured_engine, &post_feedback(&reject_path, json!({"reason": "no", "actor": "operator"}), Some("Bearer feedback-token-123456")));
+        assert_eq!(rej.unwrap()["state"], "rejected");
+        let audit = std::fs::read_to_string(cfg.data_dir.join("audit.jsonl")).unwrap();
+        assert!(audit.contains("\"actor\":\"operator\""), "{audit}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -186,7 +186,8 @@ fn main() {
                         eprintln!("missing --since <date>\n\n{USAGE}");
                         std::process::exit(2);
                     });
-                    ok(engine.feedback_promote(&since))
+                    let actor = flag("--actor").unwrap_or_else(|| "operator".into());
+                    ok(engine.feedback_promote(&since, &actor))
                 }
                 Some(other) => {
                     eprintln!("unknown feedback command '{other}'\n\n{USAGE}");
